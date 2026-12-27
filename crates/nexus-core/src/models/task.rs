@@ -105,7 +105,11 @@ impl DownloadTask {
     /// overflow. Unknown size is represented by zero unless already complete.
     pub fn progress_percent(&self) -> u8 {
         if self.total_size == 0 {
-            return u8::from(self.status == DownloadStatus::Completed);
+            return if self.status == DownloadStatus::Completed {
+                100
+            } else {
+                0
+            };
         }
         let progress = (u128::from(self.downloaded_bytes) * 100) / u128::from(self.total_size);
         progress.min(100) as u8
