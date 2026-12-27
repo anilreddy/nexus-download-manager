@@ -308,10 +308,10 @@ fn load_configuration(paths: &LocalApplicationPaths) -> (UserSettings, Option<St
 }
 
 fn ensure_default_directory(settings: &mut UserSettings) {
-    if settings.default_directory.as_os_str().is_empty() {
-        if let Some(directory) = LocalFileSystem.default_download_directory() {
-            settings.default_directory = directory;
-        }
+    if settings.default_directory.as_os_str().is_empty()
+        && let Some(directory) = LocalFileSystem.default_download_directory()
+    {
+        settings.default_directory = directory;
     }
 }
 
