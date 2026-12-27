@@ -73,9 +73,7 @@ jobs:
 
       - name: Test zbus security backport
         if: runner.os == 'Linux'
-        run: |
-          cargo fmt --manifest-path vendor/zbus/zbus/Cargo.toml -- --check
-          cargo test --manifest-path vendor/zbus/zbus/Cargo.toml --lib message::tests
+        run: bash .github/scripts/zbus-backport-check.sh
 
       - name: Release build
         run: cargo build --workspace --release
