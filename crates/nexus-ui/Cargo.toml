@@ -1,0 +1,19 @@
+[package]
+name = "nexus-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+nexus-core.workspace = true
+gpui-kit.workspace = true
+tokio.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }
+
+[lints]
+workspace = true

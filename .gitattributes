@@ -1,0 +1,2 @@
+# SQLx migration checksums must be stable across checkout platforms.
+*.sql text eol=lf

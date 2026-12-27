@@ -1,0 +1,593 @@
+use super::{
+    NavigationDestination, RemoveDownload, TaskOrigin, UiCommand, UiCommandSink, UiSnapshot,
+};
+use crate::theme::{apply_theme, system_appearance_is_dark};
+use gpui_kit::component::{
+    ActiveTheme as _, h_flex,
+    input::{InputEvent, InputState},
+    v_flex,
+};
+use gpui_kit::{
+    AnyElement, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, div,
+};
+use nexus_core::{
+    DownloadProtocol, DownloadTask, TaskValidationError, UserSettings, calculate_statistics_from,
+};
+use std::{path::PathBuf, sync::Arc};
+use tokio::sync::watch;
+use uuid::Uuid;
+
+pub struct NexusView {
+    pub(crate) settings: UserSettings,
+    pub(crate) tasks: Vec<DownloadTask>,
+    pub(crate) demo_tasks: Vec<DownloadTask>,
+    pub(crate) hidden_demo_tasks: Vec<Uuid>,
+    pub(crate) storage_ready: bool,
+    pub(crate) destination: NavigationDestination,
+    pub(crate) selected_task: Option<Uuid>,
+    pub(crate) search_query: SharedString,
+    pub(crate) show_add_dialog: bool,
+    pub(crate) dialog_error: Option<String>,
+    pub(crate) notice: Option<String>,
+    pub(crate) error: Option<String>,
+    pub(crate) directory_draft: SharedString,
+    pub(crate) directory_dirty: bool,
+    pub(crate) directory_save_pending: Option<Uuid>,
+    pub(crate) search_input: Entity<InputState>,
+    pub(crate) source_input: Entity<InputState>,
+    pub(crate) destination_input: Entity<InputState>,
+    pub(crate) filename_input: Entity<InputState>,
+    pub(crate) directory_input: Entity<InputState>,
+    pub(crate) commands: Arc<dyn UiCommandSink>,
+    _subscriptions: Vec<Subscription>,
+    _snapshot_task: Option<gpui_kit::Task<()>>,
+}
+
+impl NexusView {
+    pub fn new(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        snapshot: UiSnapshot,
+        commands: Arc<dyn UiCommandSink>,
+        snapshots: Option<watch::Receiver<UiSnapshot>>,
+    ) -> Self {
+        let UiSnapshot {
+            settings,
+            tasks,
+            demo_tasks,
+            storage_ready,
+            error,
+            notice,
+            settings_save: _,
+        } = snapshot;
+        let directory = settings.default_directory.to_string_lossy().into_owned();
+        let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("Search downloads"));
+        let source_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("https://… or magnet:?xt=…"));
+        let destination_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Destination folder"));
+        let filename_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Optional filename"));
+        let directory_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Default download directory"));
+        // InputState::set_value deliberately does not emit InputEvent::Change.
+        // Initialize the draft explicitly; only subsequent user edits mark it dirty.
+        directory_input.update(cx, |state, cx| {
+            state.set_value(directory.clone(), window, cx);
+        });
+        destination_input.update(cx, |state, cx| {
+            state.set_value(directory.clone(), window, cx);
+        });
+
+        let search_subscription = {
+            let input = search_input.clone();
+            cx.subscribe_in(
+                &search_input,
+                window,
+                move |this, _, event: &InputEvent, _, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        this.search_query = input.read(cx).value();
+                        cx.notify();
+                    }
+                },
+            )
+        };
+        let directory_subscription = {
+            let input = directory_input.clone();
+            cx.subscribe_in(
+                &directory_input,
+                window,
+                move |this, _, event: &InputEvent, _, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        this.directory_draft = input.read(cx).value();
+                        this.directory_dirty = true;
+                        // A newer edit supersedes any save acknowledgement.
+                        this.directory_save_pending = None;
+                        cx.notify();
+                    }
+                },
+            )
+        };
+
+        let mut view = Self {
+            settings,
+            tasks,
+            demo_tasks,
+            hidden_demo_tasks: Vec::new(),
+            storage_ready,
+            destination: NavigationDestination::Overview,
+            selected_task: None,
+            search_query: SharedString::default(),
+            show_add_dialog: false,
+            dialog_error: None,
+            notice,
+            error,
+            directory_draft: directory.into(),
+            directory_dirty: false,
+            directory_save_pending: None,
+            search_input,
+            source_input,
+            destination_input,
+            filename_input,
+            directory_input,
+            commands,
+            _subscriptions: vec![search_subscription, directory_subscription],
+            _snapshot_task: None,
+        };
+        apply_theme(
+            view.settings.theme,
+            system_appearance_is_dark(window.appearance()),
+            Some(&mut *window),
+            cx,
+        );
+        cx.set_reduce_motion(view.settings.reduce_motion);
+
+        if let Some(mut receiver) = snapshots {
+            view._snapshot_task = Some(cx.spawn_in(window, async move |this, cx| {
+                while receiver.changed().await.is_ok() {
+                    let snapshot = receiver.borrow_and_update().clone();
+                    let updated = this.update_in(cx, |this, window, cx| {
+                        this.apply_snapshot(snapshot);
+                        this.sync_directory_input(window, cx);
+                        apply_theme(
+                            this.settings.theme,
+                            system_appearance_is_dark(window.appearance()),
+                            Some(&mut *window),
+                            cx,
+                        );
+                        cx.set_reduce_motion(this.settings.reduce_motion);
+                        cx.notify();
+                    });
+                    if updated.is_err() {
+                        break;
+                    }
+                }
+            }));
+        }
+        view
+    }
+
+    pub fn apply_snapshot(&mut self, snapshot: UiSnapshot) {
+        match directory_save_outcome(self.directory_save_pending, &snapshot) {
+            Some(true) => {
+                self.directory_save_pending = None;
+                self.directory_dirty = false;
+            }
+            Some(false) => {
+                self.directory_save_pending = None;
+                // Keep the draft dirty so a failed save cannot erase it.
+                self.directory_dirty = true;
+                self.notice = None;
+            }
+            None => {}
+        }
+
+        self.settings = snapshot.settings;
+        self.tasks = snapshot.tasks;
+        self.demo_tasks = snapshot.demo_tasks;
+        self.storage_ready = snapshot.storage_ready;
+        self.error = snapshot.error;
+        if snapshot.notice.is_some() {
+            self.notice = snapshot.notice;
+        }
+        if !self.directory_dirty {
+            self.directory_draft = self
+                .settings
+                .default_directory
+                .to_string_lossy()
+                .into_owned()
+                .into();
+        }
+        if self.selected_task.is_some_and(|id| {
+            !self.tasks.iter().any(|task| task.id == id)
+                && !self.demo_tasks.iter().any(|task| task.id == id)
+        }) {
+            self.selected_task = None;
+        }
+    }
+
+    fn sync_directory_input(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.directory_dirty {
+            return;
+        }
+        let directory = self
+            .settings
+            .default_directory
+            .to_string_lossy()
+            .into_owned();
+        let input = self.directory_input.clone();
+        input.update(cx, |state, cx| {
+            state.set_value(directory, window, cx);
+        });
+    }
+
+    pub fn visible_tasks(&self) -> Vec<(&DownloadTask, TaskOrigin)> {
+        let query = self.search_query.to_string().to_lowercase();
+        let mut tasks: Vec<_> = self
+            .demo_tasks
+            .iter()
+            .filter(|task| !self.hidden_demo_tasks.contains(&task.id))
+            .map(|task| (task, TaskOrigin::Demo))
+            .chain(self.tasks.iter().map(|task| (task, TaskOrigin::Persisted)))
+            .filter(|(task, _)| self.matches_destination(task))
+            .filter(|(task, _)| {
+                query.is_empty()
+                    || task.filename.to_lowercase().contains(&query)
+                    || task.source_uri.to_lowercase().contains(&query)
+                    || task
+                        .destination
+                        .to_string_lossy()
+                        .to_lowercase()
+                        .contains(&query)
+            })
+            .collect();
+        tasks.sort_by(|left, right| right.0.updated_at.cmp(&left.0.updated_at));
+        tasks
+    }
+
+    fn matches_destination(&self, task: &DownloadTask) -> bool {
+        match self.destination {
+            NavigationDestination::Overview | NavigationDestination::AllDownloads => true,
+            NavigationDestination::HttpDownloads => matches!(
+                task.protocol,
+                DownloadProtocol::Http | DownloadProtocol::Https
+            ),
+            NavigationDestination::Torrents => task.protocol == DownloadProtocol::BitTorrent,
+            NavigationDestination::Active => task.status.is_active(),
+            NavigationDestination::Queued => task.status.is_queued(),
+            NavigationDestination::Completed => {
+                task.status == nexus_core::DownloadStatus::Completed
+            }
+            NavigationDestination::History => task.status.is_terminal(),
+            NavigationDestination::Settings => false,
+        }
+    }
+
+    pub(crate) fn overview_statistics(&self) -> nexus_core::DownloadStatistics {
+        calculate_statistics_from(
+            self.demo_tasks
+                .iter()
+                .filter(|task| !self.hidden_demo_tasks.contains(&task.id))
+                .chain(self.tasks.iter()),
+        )
+    }
+
+    pub(crate) fn persist_settings(&mut self) {
+        let _ = self.try_persist_settings();
+    }
+
+    fn try_persist_settings(&mut self) -> bool {
+        let settings = self.settings.clone();
+        self.try_persist_settings_value(settings, None)
+    }
+
+    fn try_persist_settings_value(
+        &mut self,
+        settings: UserSettings,
+        request_id: Option<Uuid>,
+    ) -> bool {
+        if self.commands.send(UiCommand::SaveSettings {
+            settings,
+            request_id,
+        }) {
+            true
+        } else {
+            self.error = Some("The settings service is unavailable.".to_owned());
+            false
+        }
+    }
+
+    pub(crate) fn navigate(&mut self, destination: NavigationDestination, cx: &mut Context<Self>) {
+        self.destination = destination;
+        self.selected_task = None;
+        cx.notify();
+    }
+
+    pub(crate) fn open_add_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let destination = self
+            .settings
+            .default_directory
+            .to_string_lossy()
+            .into_owned();
+        self.destination_input.update(cx, |state, cx| {
+            state.set_value(destination, window, cx);
+        });
+        self.show_add_dialog = true;
+        self.dialog_error = None;
+        self.notice = None;
+        cx.notify();
+    }
+
+    pub(crate) fn close_add_dialog(&mut self, cx: &mut Context<Self>) {
+        self.show_add_dialog = false;
+        self.dialog_error = None;
+        cx.notify();
+    }
+
+    pub(crate) fn confirm_add(&mut self, cx: &mut Context<Self>) {
+        let source = self.source_input.read(cx).value().to_string();
+        let source = source.trim();
+        let Some(protocol) = DownloadProtocol::from_source_uri(source) else {
+            self.dialog_error = Some("Enter a valid HTTP, HTTPS, or magnet source.".to_owned());
+            cx.notify();
+            return;
+        };
+        let entered_destination = self.destination_input.read(cx).value().to_string();
+        let destination = if entered_destination.trim().is_empty() {
+            self.settings.default_directory.clone()
+        } else {
+            PathBuf::from(entered_destination.trim())
+        };
+        if destination.as_os_str().is_empty() {
+            self.dialog_error = Some("Choose a destination folder.".to_owned());
+            cx.notify();
+            return;
+        }
+        let entered_filename = self.filename_input.read(cx).value().to_string();
+        let filename = if entered_filename.trim().is_empty() {
+            fallback_filename(source)
+        } else {
+            entered_filename.trim().to_owned()
+        };
+        let task = match DownloadTask::new(filename, source, protocol, destination) {
+            Ok(task) => task,
+            Err(error) => {
+                self.dialog_error = Some(validation_message(error));
+                cx.notify();
+                return;
+            }
+        };
+        if !self.commands.send(UiCommand::CreateTask(task)) {
+            self.dialog_error = Some("The storage service is unavailable.".to_owned());
+            cx.notify();
+            return;
+        }
+        self.show_add_dialog = false;
+        self.dialog_error = None;
+        self.notice = Some("Metadata queued. No network transfer starts in Phase 1.".to_owned());
+        cx.notify();
+    }
+
+    pub(crate) fn remove_selected(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.selected_task else {
+            return;
+        };
+        let is_demo = self.demo_tasks.iter().any(|task| task.id == id);
+        if is_demo {
+            if !self.hidden_demo_tasks.contains(&id) {
+                self.hidden_demo_tasks.push(id);
+            }
+            self.notice = Some("Demo record hidden from this view.".to_owned());
+        } else if self.commands.send(UiCommand::DeleteTask(id)) {
+            self.tasks.retain(|task| task.id != id);
+            self.notice = Some("Saved metadata removed; files were not changed.".to_owned());
+        } else {
+            self.error = Some("The storage service is unavailable.".to_owned());
+        }
+        self.selected_task = None;
+        cx.notify();
+    }
+
+    pub(crate) fn set_theme(
+        &mut self,
+        preference: nexus_core::ThemePreference,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.settings.theme = preference;
+        apply_theme(
+            preference,
+            system_appearance_is_dark(window.appearance()),
+            Some(&mut *window),
+            cx,
+        );
+        self.persist_settings();
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let preference = if cx.theme().is_dark() {
+            nexus_core::ThemePreference::Light
+        } else {
+            nexus_core::ThemePreference::Dark
+        };
+        self.set_theme(preference, window, cx);
+    }
+
+    pub(crate) fn save_directory(&mut self, cx: &mut Context<Self>) {
+        let previous_settings = self.settings.clone();
+        let next_settings = UserSettings {
+            default_directory: PathBuf::from(self.directory_draft.to_string()),
+            ..previous_settings.clone()
+        };
+        if let Err(error) = next_settings.validate() {
+            self.directory_dirty = true;
+            self.directory_save_pending = None;
+            self.error = Some(error.to_string());
+            self.notice = None;
+        } else {
+            // Keep subsequent preference saves from replacing this queued
+            // directory value. The dirty draft still waits for the worker's
+            // correlated result before the input is synchronized.
+            self.settings = next_settings.clone();
+            let request_id = Uuid::new_v4();
+            self.directory_save_pending = Some(request_id);
+            self.directory_dirty = true;
+            self.notice = Some("Saving settings…".to_owned());
+            if !self.try_persist_settings_value(next_settings, Some(request_id)) {
+                self.settings = previous_settings;
+                self.directory_save_pending = None;
+                self.directory_dirty = true;
+                self.notice = None;
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn remove_download_action(
+        &mut self,
+        _: &RemoveDownload,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.remove_selected(cx);
+    }
+}
+
+/// Return `Some(true)` only for the worker result belonging to the pending
+/// write. A stale snapshot must never make a newer draft look saved.
+fn directory_save_outcome(pending_request: Option<Uuid>, snapshot: &UiSnapshot) -> Option<bool> {
+    let request_id = pending_request?;
+    let result = snapshot.settings_save.as_ref()?;
+    (result.request_id == request_id).then_some(result.succeeded && snapshot.error.is_none())
+}
+
+fn fallback_filename(source: &str) -> String {
+    let without_query = source.split(['?', '#']).next().unwrap_or(source);
+    without_query
+        .rsplit('/')
+        .next()
+        .filter(|name| !name.is_empty() && !name.contains("magnet:"))
+        .unwrap_or("Untitled download")
+        .to_owned()
+}
+
+fn validation_message(error: TaskValidationError) -> String {
+    match error {
+        TaskValidationError::EmptyFilename => "Enter a filename.".to_owned(),
+        TaskValidationError::EmptySource => "Enter a source URI.".to_owned(),
+        TaskValidationError::EmptyDestination => "Choose a destination folder.".to_owned(),
+        TaskValidationError::ProtocolMismatch => "The source and protocol do not match.".to_owned(),
+        TaskValidationError::InvalidProgress => "Invalid download progress.".to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{directory_save_outcome, fallback_filename, validation_message};
+    use crate::state::{SettingsSaveResult, UiSnapshot};
+    use nexus_core::TaskValidationError;
+    use uuid::Uuid;
+
+    fn snapshot_with_result(request_id: Uuid, succeeded: bool) -> UiSnapshot {
+        let mut snapshot = UiSnapshot::demo();
+        snapshot.settings_save = Some(SettingsSaveResult {
+            request_id,
+            succeeded,
+        });
+        snapshot
+    }
+
+    #[test]
+    fn stale_save_result_does_not_acknowledge_pending_draft() {
+        let pending = Uuid::new_v4();
+        let snapshot = snapshot_with_result(Uuid::new_v4(), true);
+        assert_eq!(directory_save_outcome(Some(pending), &snapshot), None);
+    }
+
+    #[test]
+    fn matching_save_result_distinguishes_success_and_failure() {
+        let request_id = Uuid::new_v4();
+        let mut success = snapshot_with_result(request_id, true);
+        assert_eq!(
+            directory_save_outcome(Some(request_id), &success),
+            Some(true)
+        );
+        success.error = Some("write failed".to_owned());
+        assert_eq!(
+            directory_save_outcome(Some(request_id), &success),
+            Some(false)
+        );
+        let failure = snapshot_with_result(request_id, false);
+        assert_eq!(
+            directory_save_outcome(Some(request_id), &failure),
+            Some(false)
+        );
+        assert_eq!(directory_save_outcome(None, &failure), None);
+    }
+
+    #[test]
+    fn fallback_filenames_are_stable_and_nonempty() {
+        assert_eq!(
+            fallback_filename("https://example.com/archive.zip?download=1"),
+            "archive.zip"
+        );
+        assert_eq!(
+            fallback_filename("https://example.com/"),
+            "Untitled download"
+        );
+        assert_eq!(
+            fallback_filename("magnet:?xt=urn:btih:abcdef"),
+            "Untitled download"
+        );
+    }
+
+    #[test]
+    fn validation_messages_are_user_facing() {
+        assert_eq!(
+            validation_message(TaskValidationError::EmptyFilename),
+            "Enter a filename."
+        );
+    }
+}
+
+impl Render for NexusView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let content: AnyElement = match self.destination {
+            NavigationDestination::Overview => self.render_overview(cx).into_any_element(),
+            NavigationDestination::Settings => self.render_settings(cx).into_any_element(),
+            _ => self.render_download_screen(cx).into_any_element(),
+        };
+        let sidebar = self.render_sidebar(cx).into_any_element();
+        let toolbar = self.render_toolbar(cx).into_any_element();
+        let status = self.render_status(cx).into_any_element();
+        let palette = crate::theme::NexusTokens::for_mode(cx.theme().is_dark()).palette;
+        let mut root = h_flex()
+            .size_full()
+            .bg(palette.background)
+            .text_color(palette.text)
+            .child(sidebar)
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(toolbar)
+                    .child(status)
+                    .child(
+                        div()
+                            .id("main-content")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .child(content),
+                    ),
+            )
+            .on_action(cx.listener(Self::remove_download_action));
+        if self.show_add_dialog {
+            let dialog = self.render_add_dialog(cx).into_any_element();
+            root = root.child(dialog);
+        }
+        root
+    }
+}

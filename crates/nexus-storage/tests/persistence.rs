@@ -1,0 +1,108 @@
+use nexus_core::{DownloadProtocol, DownloadStatus, DownloadTask, TaskError, UserSettings};
+use nexus_storage::{Database, DownloadRepository, SettingsRepository};
+
+fn task() -> DownloadTask {
+    DownloadTask::new(
+        "example.iso",
+        "https://example.com/example.iso",
+        DownloadProtocol::Https,
+        "/tmp",
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn initializes_and_applies_migrations_idempotently() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("nexus.db");
+    let database = Database::connect(&path).await.unwrap();
+    let journal_mode = sqlx::query_scalar::<_, String>("PRAGMA journal_mode")
+        .fetch_one(database.pool())
+        .await
+        .unwrap();
+    assert_eq!(journal_mode.to_ascii_lowercase(), "wal");
+    database.close().await;
+
+    // Reopening runs the migrator again without duplicating schema objects.
+    let database = Database::connect(&path).await.unwrap();
+    database.close().await;
+}
+
+#[tokio::test]
+async fn settings_survive_reopening_the_database() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("nexus.db");
+    let database = Database::connect(&path).await.unwrap();
+    let settings = SettingsRepository::new(database.clone());
+    let expected = UserSettings {
+        theme: nexus_core::ThemePreference::Dark,
+        ui_update_interval_ms: 100,
+        ..UserSettings::default()
+    };
+    settings.save_settings(&expected).await.unwrap();
+    assert_eq!(settings.get_settings().await.unwrap(), Some(expected));
+    database.close().await;
+
+    let database = Database::connect(&path).await.unwrap();
+    let settings = SettingsRepository::new(database.clone());
+    assert_eq!(
+        settings.get_settings().await.unwrap().unwrap().theme,
+        nexus_core::ThemePreference::Dark
+    );
+    database.close().await;
+}
+
+#[tokio::test]
+async fn task_metadata_round_trips_and_status_is_validated() {
+    let database = Database::connect(":memory:").await.unwrap();
+    let repository = DownloadRepository::new(database.clone());
+    let mut task = task();
+    task.set_progress(25, 100).unwrap();
+    repository.insert_task(&task).await.unwrap();
+
+    let stored = repository.get_task(task.id).await.unwrap().unwrap();
+    assert_eq!(stored.filename, "example.iso");
+    assert_eq!(stored.downloaded_bytes, 25);
+    assert_eq!(stored.progress_percent(), 25);
+
+    assert!(
+        repository
+            .update_status(task.id, DownloadStatus::Queued)
+            .await
+            .unwrap()
+    );
+    let stored = repository.get_task(task.id).await.unwrap().unwrap();
+    assert_eq!(stored.status, DownloadStatus::Queued);
+
+    // Pending -> Completed is not a valid lifecycle transition.
+    assert!(
+        repository
+            .update_status(task.id, DownloadStatus::Completed)
+            .await
+            .is_err()
+    );
+
+    let mut failed = stored;
+    failed.fail(TaskError::new("test_error", "test failure"));
+    repository.update_task(&failed).await.unwrap();
+    assert_eq!(
+        repository.get_task(task.id).await.unwrap().unwrap().error,
+        Some(TaskError::new("test_error", "test failure"))
+    );
+    database.close().await;
+}
+
+#[tokio::test]
+async fn corrupt_database_is_reported_without_overwriting_it() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("corrupt.db");
+    tokio::fs::write(&path, b"not a sqlite database")
+        .await
+        .unwrap();
+    let result = Database::connect(&path).await;
+    assert!(result.is_err());
+    assert_eq!(
+        tokio::fs::read(&path).await.unwrap(),
+        b"not a sqlite database"
+    );
+}
