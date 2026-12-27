@@ -74,18 +74,16 @@ impl Database {
     pub async fn connect(path: impl AsRef<Path>) -> Result<Self, StorageError> {
         let path = path.as_ref();
         let in_memory = path == Path::new(":memory:");
-        if !in_memory {
-            if let Some(parent) = path
-                .parent()
-                .filter(|parent| !parent.as_os_str().is_empty())
-            {
-                tokio::fs::create_dir_all(parent)
-                    .await
-                    .map_err(|source| StorageError::Io {
-                        path: parent.to_path_buf(),
-                        source,
-                    })?;
-            }
+        if let Some(parent) = path
+            .parent()
+            .filter(|parent| !in_memory && !parent.as_os_str().is_empty())
+        {
+            tokio::fs::create_dir_all(parent)
+                .await
+                .map_err(|source| StorageError::Io {
+                    path: parent.to_path_buf(),
+                    source,
+                })?;
         }
 
         let mut options = SqliteConnectOptions::new()
