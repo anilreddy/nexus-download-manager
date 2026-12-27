@@ -1,7 +1,7 @@
 use nexus_core::config::ConfigValidationError;
 use sqlx::{
-    SqlitePool, SqlitePoolOptions,
-    sqlite::{SqliteConnectOptions, SqliteJournalMode, SqliteSynchronous},
+    SqlitePool,
+    sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous},
 };
 use std::{
     path::{Path, PathBuf},
