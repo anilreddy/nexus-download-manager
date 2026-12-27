@@ -1,5 +1,5 @@
 use anyhow::Context as _;
-use gpui_kit::{KeyBinding, WindowBounds, WindowOptions, px, size};
+use gpui_kit::{AppContext as _, KeyBinding, TaskExt as _, WindowBounds, WindowOptions, px, size};
 use nexus_core::{AppConfig, DownloadTask, LogLevel, UserSettings};
 use nexus_platform::{FileSystem as _, LocalApplicationPaths, LocalFileSystem};
 use nexus_storage::{Database, DownloadRepository, SettingsRepository};
