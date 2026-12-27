@@ -1,0 +1,19 @@
+# Rust build output
+/target/
+**/*.rs.bk
+
+# Local application data and configuration
+/.nexus/
+*.db
+*.db-shm
+*.db-wal
+
+# Editor and OS files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# Generated screenshots and local verification output
+/docs/screenshots/*.png
+/artifacts/
