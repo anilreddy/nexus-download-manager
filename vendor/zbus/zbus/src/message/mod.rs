@@ -430,6 +430,11 @@ mod tests {
     fn ignores_unknown_header_flags() {
         // 0x1 is known; 0x8 is unknown to zbus 5.19 and must not close the connection.
         let message = received_with(&[], 0x9).unwrap();
-        assert!(message.primary_header().flags().contains(Flags::NoReplyExpected));
+        assert!(
+            message
+                .primary_header()
+                .flags()
+                .contains(Flags::NoReplyExpected)
+        );
     }
 }
