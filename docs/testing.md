@@ -1,6 +1,6 @@
 # Testing plan and status
 
-## Implemented test sources (not executed locally)
+## Implemented test sources and CI status
 
 The workspace includes unit tests for task validation, progress and statistics,
 configuration parsing/validation, protocol/status serialization, scheduler
@@ -11,26 +11,16 @@ navigation, filtering, visible saved/demo rows, formatting and command handling,
 including stale/matching directory-save acknowledgement cases and byte-format
 boundaries.
 
-These are source-level tests only until a full Rust toolchain, registry access
-and native dependencies are available. **No test pass is claimed.**
-
-The sandbox did pass `cargo metadata --no-deps` for all seven workspace members
-and a Rust 2024 parser/format pass over every `.rs` file. A temporary Rust
-1.99.0 compiler also passed a standalone native smoke test, but it is not the
-project's pinned 1.100.0 toolchain. An attempted workspace `cargo check` stopped
-while downloading the crates.io index because the sandbox's TLS connection to
-crates.io failed; it did not resolve dependencies or type-check the project.
-Those checks do not type-check GPUI/SQLx APIs or execute the tests.
+GitHub Actions run `52136322789` executed `cargo test --workspace --all-targets`
+successfully on Windows, Ubuntu and macOS with Rust 1.100.0. The same run passed
+`cargo clippy --workspace --all-targets -- -D warnings` and
+`cargo fmt --all -- --check` on all three operating systems. These are CI test
+passes; the sandbox itself still cannot resolve crates.io dependencies directly.
 
 ## Required validation
 
-```sh
-cargo test --workspace --all-targets
-cargo clippy --workspace --all-targets -- -D warnings
-cargo fmt --all -- --check
-```
-
-On a machine with a graphical session, additionally validate:
+The commands above are the CI validation commands. On a machine with a graphical
+session, additionally validate:
 
 1. Dark, light and System appearance, including persistence after restart.
 2. All nine sidebar destinations and their empty/loaded states.

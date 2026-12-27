@@ -1,8 +1,10 @@
 # Cross-platform validation
 
-NEXUS targets Windows 10/11, Linux and macOS, but those targets are **not yet
-validated in the development sandbox**. No Windows, Linux or macOS build or
-screenshot result is claimed here.
+NEXUS targets Windows 10/11, Linux and macOS. GitHub Actions has compiled and
+tested the workspace on hosted Windows, Ubuntu 24.04 and macOS 15 runners; the
+development sandbox itself cannot perform those builds. Hosted-runner results
+are not a substitute for validation on each shipped OS version or a graphical
+UI smoke test, and no screenshot result is claimed here.
 
 ## Native prerequisites
 
@@ -49,6 +51,8 @@ build and record the OS, architecture, Rust version and GPUI Kit version.
 
 | Target | Compile | Tests | Manual UI | Screenshots |
 |---|---|---|---|---|
-| Windows 10/11 | Pending CI | Pending CI | Pending | Pending |
-| Linux | Pending CI | Pending CI | Pending | Pending |
-| macOS | Pending CI | Pending CI | Pending | Pending |
+| Windows 10/11 | CI build passed on `windows-latest`; shipped versions pending | CI tests passed on `windows-latest` | Pending | Pending |
+| Linux | CI build passed on `ubuntu-24.04`; shipped versions pending | CI tests passed on `ubuntu-24.04` | Pending | Pending |
+| macOS | CI build passed on `macos-15`; shipped versions pending | CI tests passed on `macos-15` | Pending | Pending |
+
+These CI results are from run `52136322789` on Rust 1.100.0.

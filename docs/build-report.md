@@ -20,32 +20,33 @@
 
 | Check | Status |
 |---|---|
-| Official GPUI Kit, GPUI, SQLx and tracing source API inspection | Reference source inspected; not equivalent to compilation |
+| Official GPUI Kit, GPUI, SQLx and tracing source API inspection | Reference source inspected and used to resolve CI API mismatches |
 | Workspace manifest/target metadata | Passed with Cargo 1.99.0 using `cargo metadata --no-deps` (7 members) |
-| Rust 2024 parser/format pass | Passed for all 41 Rust files with a temporary rustfmt 1.99.1 WASM build; pinned `cargo fmt` was not run |
-| Temporary compiler smoke test | Passed with Rust 1.99.0 on Linux; not the pinned toolchain or a project build |
-| Full pinned Rust toolchain/dependency resolution | Blocked: crates.io and static.crates.io are unavailable in the sandbox |
-| `cargo check` / `cargo build` | `cargo check` attempted with temporary Rust 1.99.0; stopped before dependency resolution because the crates.io index download failed TLS. No project type checking or build completed |
-| `cargo test` | Not run |
-| Clippy | Not run |
-| Windows build/test/UI | Pending CI and manual validation |
-| Linux build/test/UI | Pending CI and manual validation |
-| macOS build/test/UI | Pending CI and manual validation |
+| Pinned Rust formatting | Passed in GitHub Actions with Rust 1.100.0 on Windows, Ubuntu and macOS |
+| Pinned Rust dependency resolution and compilation | Passed in GitHub Actions on all three operating systems |
+| `cargo test --workspace --all-targets` | Passed in GitHub Actions on Windows, Ubuntu and macOS |
+| Clippy with warnings denied | Passed in GitHub Actions on Windows, Ubuntu and macOS |
+| Release build | Passed in GitHub Actions on Windows, Ubuntu and macOS |
+| Windows graphical UI | Build and tests passed in CI; manual UI validation remains pending |
+| Linux graphical UI | Build and tests passed in CI; manual UI validation remains pending |
+| macOS graphical UI | Build and tests passed in CI; manual UI validation remains pending |
 | Screenshots | Not captured |
 
-No successful build, test pass, platform support claim, benchmark or screenshot
-is asserted. The next phase must begin with actual dependency resolution and
-incremental `cargo check` on a machine with Rust 1.100+ and native prerequisites.
+GitHub Actions run `52136322789` passed the formatting, Clippy, test and release
+checks on Rust 1.100.0 for all three operating systems. The sandbox still cannot
+resolve crates.io dependencies directly, so these results are CI results rather
+than a claim of a successful local build. Graphical interaction validation,
+platform-specific notification validation, benchmarks and screenshots remain
+outstanding.
 
 ## Outstanding work
 
-1. Install Rust and native dependencies; generate and review `Cargo.lock`.
-2. Compile each crate incrementally and fix GPUI Kit/SQLx API mismatches.
-3. Run unit/integration tests and Clippy with warnings denied.
-4. Launch the native app in a graphical environment; test every visible
+1. Generate and review `Cargo.lock` for reproducible local and release builds.
+2. Launch the native app in a graphical environment; test every visible
    interaction and both themes.
-5. Capture validated screenshots and complete the platform matrix.
-6. Review dependency advisories and add reproducible release artifacts only
+3. Capture validated screenshots and complete the platform matrix, including
+   native notification behavior where applicable.
+4. Review dependency advisories and add reproducible release artifacts only
    after validation.
-7. Later phases: real transfer engines, resumption, networking and progress
+5. Later phases: real transfer engines, resumption, networking and progress
    event integration. None of those behaviors is implemented here.
