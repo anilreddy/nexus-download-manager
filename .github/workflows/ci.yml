@@ -49,8 +49,6 @@ jobs:
       - name: Select MSVC environment
         if: runner.os == 'Windows'
         uses: ilammy/msvc-dev-cmd@v1
-        with:
-          vsversion: '2022'
 
       - name: Check macOS command-line tools
         if: runner.os == 'macOS'
