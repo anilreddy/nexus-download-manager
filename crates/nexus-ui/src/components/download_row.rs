@@ -1,11 +1,12 @@
 use super::format_bytes;
 use crate::state::{RemoveDownload, TaskOrigin};
 use gpui_kit::component::{
-    ActiveTheme as _, IconName, StyledExt as _, menu::ContextMenuExt as _, progress::Progress,
+    ActiveTheme as _, IconName, StyledExt as _, h_flex, menu::ContextMenuExt as _,
+    progress::Progress, v_flex,
 };
 use gpui_kit::{
-    Context, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _, div, h_flex,
-    px, v_flex,
+    Context, InteractiveElement as _, IntoElement, ParentElement as _,
+    StatefulInteractiveElement as _, Styled as _, div, px,
 };
 use nexus_core::{DownloadProtocol, DownloadStatus, DownloadTask};
 
