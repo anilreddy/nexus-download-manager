@@ -24,3 +24,12 @@ Phase 1 establishes the performance boundaries before adding transfer work.
 These are design foundations, not benchmark claims. Measure frame time,
 startup latency, database lock wait and shutdown duration on each supported OS
 before optimizing or claiming production performance.
+
+## Limited CI observation
+
+GitHub Actions run `52149107142` completed Ubuntu's native X11 smoke test with
+`startup_to_visible_window_ms = 1050`, `shutdown_after_window_close_ms = 284`,
+and application exit code `0`. The window title was `NEXUS`, and the script
+confirmed that a screenshot was created. This is one hosted-runner observation,
+not a repeatable benchmark or a Windows/macOS measurement. Frame time, database
+lock wait, interaction latency and repeatability remain unmeasured.
