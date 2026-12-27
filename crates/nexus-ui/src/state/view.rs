@@ -243,7 +243,7 @@ impl NexusView {
                         .contains(&query)
             })
             .collect();
-        tasks.sort_by(|left, right| right.0.updated_at.cmp(&left.0.updated_at));
+        tasks.sort_by_key(|(task, _)| std::cmp::Reverse(task.updated_at));
         tasks
     }
 
@@ -484,6 +484,46 @@ fn validation_message(error: TaskValidationError) -> String {
     }
 }
 
+impl Render for NexusView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let content: AnyElement = match self.destination {
+            NavigationDestination::Overview => self.render_overview(cx).into_any_element(),
+            NavigationDestination::Settings => self.render_settings(cx).into_any_element(),
+            _ => self.render_download_screen(cx).into_any_element(),
+        };
+        let sidebar = self.render_sidebar(cx).into_any_element();
+        let toolbar = self.render_toolbar(cx).into_any_element();
+        let status = self.render_status(cx).into_any_element();
+        let palette = crate::theme::NexusTokens::for_mode(cx.theme().is_dark()).palette;
+        let mut root = h_flex()
+            .size_full()
+            .bg(palette.background)
+            .text_color(palette.text)
+            .child(sidebar)
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(toolbar)
+                    .child(status)
+                    .child(
+                        div()
+                            .id("main-content")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .child(content),
+                    ),
+            )
+            .on_action(cx.listener(Self::remove_download_action));
+        if self.show_add_dialog {
+            let dialog = self.render_add_dialog(cx).into_any_element();
+            root = root.child(dialog);
+        }
+        root
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{directory_save_outcome, fallback_filename, validation_message};
@@ -550,45 +590,5 @@ mod tests {
             validation_message(TaskValidationError::EmptyFilename),
             "Enter a filename."
         );
-    }
-}
-
-impl Render for NexusView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let content: AnyElement = match self.destination {
-            NavigationDestination::Overview => self.render_overview(cx).into_any_element(),
-            NavigationDestination::Settings => self.render_settings(cx).into_any_element(),
-            _ => self.render_download_screen(cx).into_any_element(),
-        };
-        let sidebar = self.render_sidebar(cx).into_any_element();
-        let toolbar = self.render_toolbar(cx).into_any_element();
-        let status = self.render_status(cx).into_any_element();
-        let palette = crate::theme::NexusTokens::for_mode(cx.theme().is_dark()).palette;
-        let mut root = h_flex()
-            .size_full()
-            .bg(palette.background)
-            .text_color(palette.text)
-            .child(sidebar)
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .child(toolbar)
-                    .child(status)
-                    .child(
-                        div()
-                            .id("main-content")
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .child(content),
-                    ),
-            )
-            .on_action(cx.listener(Self::remove_download_action));
-        if self.show_add_dialog {
-            let dialog = self.render_add_dialog(cx).into_any_element();
-            root = root.child(dialog);
-        }
-        root
     }
 }
