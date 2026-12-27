@@ -50,7 +50,7 @@ jobs:
         if: runner.os == 'Windows'
         uses: ilammy/msvc-dev-cmd@v1
         with:
-          vs_env: vs2022
+          vsversion: '2022'
 
       - name: Check macOS command-line tools
         if: runner.os == 'macOS'
@@ -68,6 +68,33 @@ jobs:
 
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
+
+      # Temporary diagnostics: expose compiler messages through check-run annotations.
+      - name: Report Rust diagnostics
+        if: failure()
+        shell: python
+        continue-on-error: true
+        run: |
+          import os
+          import subprocess
+
+          result = subprocess.run(
+              [
+                  "cargo", "clippy", "--workspace", "--all-targets",
+                  "--message-format", "short", "--", "-D", "warnings",
+              ],
+              stdout=subprocess.PIPE,
+              stderr=subprocess.STDOUT,
+              text=True,
+              env=os.environ,
+          )
+          output = result.stdout or ""
+          print(output)
+          for line in output.splitlines():
+              lowered = line.lower()
+              if "error" in lowered or "warning" in lowered:
+                  message = line.replace("%", "%25").replace("\r", "%0D")
+                  print(f"::error::{message}")
 
       - name: Unit and integration tests
         run: cargo test --workspace --all-targets
