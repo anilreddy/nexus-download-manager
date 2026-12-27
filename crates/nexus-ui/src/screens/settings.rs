@@ -65,7 +65,7 @@ impl NexusView {
             .gap_2()
             .child(
                 Checkbox::new("start-minimized")
-                    .label("Start minimized")
+                    .label("Start minimized (preference)")
                     .checked(self.settings.start_minimized)
                     .on_change(cx.listener(|this, value, _, cx| {
                         this.settings.start_minimized = *value;
@@ -87,11 +87,11 @@ impl NexusView {
                 div()
                     .text_xs()
                     .text_color(palette.text_muted)
-                    .child("Login integration remains a platform-specific follow-up."),
+                    .child("Both values are saved preferences only. Native window and login integration are not included in Phase 1."),
             );
         page = page.child(Self::settings_section(
             "Startup",
-            "Startup preferences are persisted independently of runtime configuration.",
+            "Startup preferences persist; native window and login behavior is a follow-up.",
             startup.into_any_element(),
         ));
 

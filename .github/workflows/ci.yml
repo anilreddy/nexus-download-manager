@@ -81,6 +81,18 @@ jobs:
           NEXUS_UI_ARTIFACTS: ${{ runner.temp }}/nexus-ui-smoke
         run: bash .github/scripts/ui-smoke.sh "$NEXUS_UI_BINARY" "$NEXUS_UI_ARTIFACTS"
 
+      - name: Publish Linux graphical UI smoke summary
+        if: always() && runner.os == 'Linux'
+        env:
+          NEXUS_UI_ARTIFACTS: ${{ runner.temp }}/nexus-ui-smoke
+        run: |
+          if [[ -f "$NEXUS_UI_ARTIFACTS/metrics.json" ]]; then
+            {
+              echo '### NEXUS Linux graphical UI smoke'
+              cat "$NEXUS_UI_ARTIFACTS/metrics.json"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
       - name: Upload Linux graphical UI evidence
         if: always() && runner.os == 'Linux'
         uses: actions/upload-artifact@v4
@@ -89,3 +101,23 @@ jobs:
           path: |
             ${{ runner.temp }}/nexus-ui-smoke/
           if-no-files-found: warn
+
+  security:
+    name: Locked dependency advisory scan
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.100.0'
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --version 0.23.0 --locked
+
+      - name: Audit the locked dependency graph
+        run: cargo audit --file Cargo.lock

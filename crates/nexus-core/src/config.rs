@@ -331,4 +331,17 @@ level = "debug"
         );
         assert_eq!(ThemePreference::Dark.resolve(false), ThemePreference::Dark);
     }
+
+    #[test]
+    fn startup_preferences_round_trip() {
+        let settings = UserSettings {
+            start_minimized: true,
+            launch_at_login: true,
+            ..UserSettings::default()
+        };
+        let json = serde_json::to_string(&settings).unwrap();
+        let restored: UserSettings = serde_json::from_str(&json).unwrap();
+        assert!(restored.start_minimized);
+        assert!(restored.launch_at_login);
+    }
 }
