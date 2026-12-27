@@ -99,3 +99,33 @@ jobs:
 
       - name: Release build
         run: cargo build --workspace --release
+
+      # Temporary failure diagnostics for stages after Clippy. These steps are
+      # removed once formatting, Clippy, tests, and release builds are green.
+      - name: Report test and release diagnostics
+        if: failure()
+        shell: python
+        continue-on-error: true
+        run: |
+          import subprocess
+
+          commands = [
+              ["cargo", "test", "--workspace", "--all-targets", "--", "--nocapture"],
+              ["cargo", "build", "--workspace", "--release"],
+          ]
+          for command in commands:
+              result = subprocess.run(
+                  command,
+                  stdout=subprocess.PIPE,
+                  stderr=subprocess.STDOUT,
+                  text=True,
+              )
+              output = result.stdout or ""
+              if result.returncode == 0:
+                  continue
+              print(output)
+              for line in output.splitlines():
+                  lowered = line.lower()
+                  if "error" in lowered or "failed" in lowered or "panicked" in lowered:
+                      message = line.replace("%", "%25").replace("\r", "%0D")
+                      print(f"::error::{message}")
