@@ -71,6 +71,12 @@ jobs:
       - name: Unit and integration tests
         run: cargo test --workspace --all-targets
 
+      - name: Test zbus security backport
+        if: runner.os == 'Linux'
+        run: |
+          cargo fmt --manifest-path vendor/zbus/zbus/Cargo.toml -- --check
+          cargo test --manifest-path vendor/zbus/zbus/Cargo.toml --lib message::tests
+
       - name: Release build
         run: cargo build --workspace --release
 
@@ -127,6 +133,24 @@ jobs:
       - name: Install cargo-audit
         run: cargo install cargo-audit --version 0.23.0 --locked
 
+      - name: Verify the local zbus security patch
+        run: |
+          python3 - <<'PY'
+          import tomllib
+          from pathlib import Path
+
+          lock = tomllib.loads(Path("Cargo.lock").read_text())
+          packages = lock["package"]
+          zbus5 = [p for p in packages if p["name"] == "zbus" and p["version"] == "5.19.0"]
+          zbus6 = [p for p in packages if p["name"] == "zbus" and p["version"] == "6.9.0"]
+          assert len(zbus5) == 1, zbus5
+          assert len(zbus6) == 1, zbus6
+          assert "source" not in zbus5[0] and "checksum" not in zbus5[0], zbus5[0]
+          assert zbus6[0]["source"].startswith("registry+"), zbus6[0]
+          assert Path("vendor/zbus/zbus/src/message/fields.rs").is_file()
+          print("zbus 5.19.0 is the reviewed local backport; zbus 6.9.0 remains registry-locked")
+          PY
+
       - name: Audit the locked dependency graph
         run: |
           set +e
@@ -136,6 +160,8 @@ jobs:
           {
             echo '### NEXUS locked dependency advisory scan'
             cat "$RUNNER_TEMP/cargo-audit.log"
+            echo
+            echo 'cargo-audit scans crates.io registry sources. The zbus 5.19.0 path patch is reviewed and tested separately by the Linux zbus security-backport job; it is not hidden with an advisory ignore.'
           } >> "$GITHUB_STEP_SUMMARY"
           python3 - "$RUNNER_TEMP/cargo-audit.log" "$status" <<'PY'
           import sys
