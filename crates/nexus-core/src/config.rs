@@ -209,7 +209,7 @@ impl AppConfig {
         };
         let config: Self = toml::from_str(&source).map_err(|source| ConfigError::Parse {
             path: path.to_path_buf(),
-            source,
+            source: Box::new(source),
         })?;
         config
             .validate()
