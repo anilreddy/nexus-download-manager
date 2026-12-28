@@ -2,12 +2,13 @@
 
 ## Scope
 
-NEXUS Phase 3 is a working HTTP/HTTPS and BitTorrent download manager built on
-the Phase 1 foundation. `nexus-http` implements real single-stream and
-segmented HTTP transfers, while `nexus-torrent` adapts the pinned `librqbit`
-engine for validated BitTorrent v1 metainfo and magnets. Both engines support
-lifecycle state, persistence and paused startup recovery; see
-`docs/http-engine.md` and `docs/torrent-engine.md`.
+NEXUS Phase 3 implements HTTP/HTTPS and BitTorrent download engines on the
+Phase 1 foundation. `nexus-http` implements single-stream and segmented HTTP
+transfers, while `nexus-torrent` adapts the pinned `librqbit` engine for strict
+BitTorrent v1 metainfo and magnet parsing. Both engines support lifecycle
+state, persistence and paused startup recovery; see `docs/http-engine.md` and
+`docs/torrent-engine.md`. These implementation statements are distinct from
+current CI results and outstanding acceptance in [Testing and acceptance](testing.md).
 
 ## Crate boundaries
 

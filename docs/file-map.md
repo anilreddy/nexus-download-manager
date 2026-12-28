@@ -1,57 +1,60 @@
-# Testing plan and status
+# Repository file map
 
-## Implemented test sources and CI status
+This map describes the current Phase 3 code layout. Design and validation status
+are documented separately; the presence of a file does not imply that its
+behavior has received real-network or hands-on graphical acceptance.
 
-The workspace includes unit tests for task validation, progress and statistics,
-configuration parsing/validation, protocol/status serialization, scheduler
-limits, event delivery, and platform filesystem behavior. Phase 2 adds unit
-tests for URL validation/redaction, Content-Disposition and Content-Range
-parsing, segment boundaries, retry policy, speed tracking, filename
-sanitisation and safe paths, plus 18 integration tests against a local mock
-HTTP server (normal, segmented, redirects, chunked, no-length, range
-rejection, invalid Content-Range, ETag change on resume, disconnect/retry,
-pause/resume, cancel, concurrent, restart recovery, unicode filename,
-progress events, disk-write failure) and two benchmark tests. SQLx integration tests
-cover migrations, settings round trips, task insert/update/list/delete,
-transactions and corrupt database detection. UI state code has pure helpers for
-navigation, filtering, visible saved/demo rows, formatting and command handling,
-including stale/matching directory-save acknowledgement cases and byte-format
-boundaries.
+## Workspace and application
 
-The vendored zbus tests additionally cover received messages with unknown header
-fields, invalid field code zero, and unknown primary-header flags. The dedicated
-Linux zbus backport step passed in GitHub Actions run `52149107142`.
+| Path | Responsibility |
+| --- | --- |
+| `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml` | Workspace membership, pinned Rust toolchain and reproducible dependency versions. |
+| `.github/workflows/ci.yml` | Cross-platform format, lint, test, build, native smoke, zbus-backport and advisory checks. |
+| `.github/workflows/phase-3-toolchain.yml` | Phase 3 toolchain/job configuration; consult the workflow itself for dispatched jobs. |
+| `.github/scripts/ui-smoke.sh` | Ubuntu native startup/window/screenshot/close smoke; not a BitTorrent lifecycle test. |
+| `.github/scripts/zbus-backport-check.sh` | Regression checks for the reviewed local zbus security patch. |
+| `crates/nexus-app/src/main.rs` | Native application entry point. |
+| `crates/nexus-app/src/app.rs` | Application lifecycle and coordination. |
+| `crates/nexus-app/src/engines.rs` | HTTP/BitTorrent engine ownership and per-task recovery isolation. |
 
-That run executed `cargo test --workspace --all-targets` successfully on Windows,
-Ubuntu and macOS with Rust 1.100.0. It also passed `cargo clippy --workspace
---all-targets -- -D warnings`, `cargo fmt --all -- --check`, and release builds on
-all three operating systems. These are CI test passes; the sandbox itself still
-cannot resolve crates.io dependencies directly.
+## Domain, transfer and platform crates
 
-Ubuntu's native graphical smoke step also passed in that run. It launched the
-real application on a private X11 server, found a visible window titled `NEXUS`,
-captured a nonempty screenshot, sent a native window-close request, and observed
-exit code `0`. This is an automated smoke test, not the manual interaction
-checklist below or validation on every shipped OS version.
+| Path | Responsibility |
+| --- | --- |
+| `crates/nexus-core/src/config.rs` | TOML/user configuration, defaults and validation, including torrent limits. |
+| `crates/nexus-core/src/engine.rs`, `transfer.rs` | Transfer traits, task state and common engine types. |
+| `crates/nexus-core/src/queue.rs`, `scheduler.rs`, `events.rs` | Queue, scheduling and application events. |
+| `crates/nexus-http/src/engine.rs`, `client.rs` | HTTP/HTTPS transfer engine and client. |
+| `crates/nexus-http/src/range.rs`, `filename.rs`, `url.rs` | Range, safe filename and URL handling. |
+| `crates/nexus-http/src/limiter.rs` | HTTP transfer limiting. |
+| `crates/nexus-http/tests/` | Mock-server engine tests and benchmark harnesses; not real-network measurements. |
+| `crates/nexus-torrent/src/source.rs` | BitTorrent v1 magnet/metainfo parsing and the 16 MiB metainfo bound. |
+| `crates/nexus-torrent/src/engine.rs` | `librqbit` adapter, torrent lifecycle, recovery and session reconciliation. |
+| `crates/nexus-torrent/src/storage.rs` | Filesystem storage adapter and output-path safety. |
+| `crates/nexus-platform/src/` | Paths, safe paths, filesystem support and notification fallback. |
 
-## Required validation
+## Persistence and UI
 
-The commands above are the CI validation commands. On a machine with a graphical
-session, additionally validate:
+| Path | Responsibility |
+| --- | --- |
+| `crates/nexus-storage/src/database.rs` | SQLite connection and migration execution. |
+| `crates/nexus-storage/src/migrations/0001_initial.sql` | Initial application settings and download schema. |
+| `crates/nexus-storage/src/migrations/0002_phase2_resume.sql` | HTTP resume metadata. |
+| `crates/nexus-storage/src/migrations/0003_torrent_metadata.sql` | Torrent files, pieces, trackers and metainfo tables. |
+| `crates/nexus-storage/src/repository.rs` | Settings/download/torrent metadata queries. |
+| `crates/nexus-storage/tests/persistence.rs` | Persistence regression coverage; companion-cleanup and metadata-rollback failure coverage remain incomplete. |
+| `crates/nexus-ui/src/screens/` | Add, dashboard, downloads and settings screens. |
+| `crates/nexus-ui/src/components/`, `layout/`, `state/`, `theme/` | Rows, feedback, shell, UI state and appearance. |
 
-1. Dark, light and System appearance, including persistence after restart.
-2. All nine sidebar destinations and their empty/loaded states.
-3. Add Download validation for empty fields, bad directory and valid metadata; a valid HTTP URL starts a real download.
-4. Saved task survives restart; demo task does not. Paused downloads resume after restart.
-9. Pause stops network use and Resume completes the file byte-identically; Cancel removes the temp file.
-10. Segmented and single-stream downloads of the same file are byte-identical.
-5. Remove Download removes only persisted metadata and leaves files untouched.
-6. Settings and task errors return to the UI without a panic or blocked frame.
-7. Clean shutdown with a full/closed command channel and no worker leak.
-8. Small window sizes do not panic or hide essential controls.
+## Documentation and vendored code
 
-Screenshots must be captured from a running, validated build. The
-`docs/screenshots` directory is a destination for those artifacts, not evidence
-that screenshots exist. The Linux CI artifact was generated, but its contents
-were not visually reviewed in the development sandbox; Windows and macOS
-screenshots remain pending.
+| Path | Responsibility |
+| --- | --- |
+| `docs/architecture.md`, `http-engine.md`, `torrent-engine.md` | Engine design and limitations. |
+| `docs/configuration.md`, `dependencies.md`, `security.md` | Configuration and supply-chain references. |
+| `docs/testing.md`, `cross-platform.md`, `screenshots/README.md` | Current evidence and outstanding acceptance. |
+| `docs/build-report.md`, `performance.md` | Explicitly historical Phase 2 evidence, not Phase 3 benchmarks. |
+| `vendor/zbus/BACKPORT.md`, `vendor/zbus/zbus/` | Focused local zbus 5.19.0 security backport and its tests. |
+
+For implementation constraints, read [BitTorrent engine](torrent-engine.md) and
+[configuration](configuration.md) alongside this map.

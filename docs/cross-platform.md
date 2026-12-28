@@ -1,9 +1,8 @@
-# Cross-platform validation
+# Cross-platform support
 
-NEXUS targets Windows 10/11, Linux and macOS. GitHub Actions compiles and tests
-the workspace on hosted Windows, Ubuntu 24.04 and macOS 15 runners. Hosted-runner
-results are not a substitute for validation on each shipped OS version or a
-manual graphical UI review.
+NEXUS targets Windows 10/11, Linux and macOS. Hosted-runner results are not a
+substitute for validation on each shipped OS version or a manual graphical UI
+review.
 
 ## Native prerequisites
 
@@ -27,54 +26,51 @@ other distributions may require package-name substitutions.
 - CMake.
 - A supported 64-bit macOS release.
 
-## Verification matrix
+## Current Phase 3 evidence
 
-The workflow runs formatting, Clippy with warnings denied, all workspace tests
-and a release build on `windows-latest`, `ubuntu-24.04`, and `macos-15-intel`.
+PR #6 is open against `main`; it has not been merged or released.
+For implementation commit `b93877a`, CI run
+[`52264319285`](https://github.com/anilreddy/nexus-download-manager/actions/runs/52264319285)
+passed its Ubuntu, Windows, macOS Intel and locked-dependency advisory jobs.
+That is automated build/test evidence, not platform acceptance sign-off.
 
-```sh
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace --all-targets
-cargo build --workspace --release
-```
+| Platform | Current automated evidence | Acceptance limitation |
+| --- | --- | --- |
+| Ubuntu x86_64 | Tests, release build and native graphical startup/close smoke passed in CI. | No hands-on graphical acceptance or reviewed current screenshot. |
+| Windows x86_64 | Tests and release build passed in CI. | No hands-on graphical acceptance or current screenshot review. |
+| macOS x86_64 (Intel) | Tests and release build passed using `macos-15-intel`. | No hands-on graphical acceptance or current screenshot review. |
+| macOS arm64 | No successful current-branch run. Earlier runner-acquisition attempts were cancelled before test steps executed. | Still requires validation on an arm64 runner or device. |
 
-The Linux job additionally runs the vendored zbus regression tests and the
-native graphical smoke script. Windows and macOS do not currently run that
-Linux-only graphical step.
+Earlier Phase 1 runs `52150149734` and `52203719540` passed, but they cover
+older Phase 1/2 code. The cancelled arm64 attempts are infrastructure failures,
+not test assertions. The current workflow uses `macos-15-intel`; this does not
+provide arm64 coverage.
 
-For a graphical smoke test, launch `nexus` in a desktop session, exercise both
-themes, open Add Download, add and remove saved metadata, reload the app, and
-verify that demo records never appear in SQLite. Capture screenshots only from
-that validated build and record the OS, architecture, Rust version and GPUI Kit
-version.
+The Ubuntu smoke verifies startup, a visible window, a nonempty screenshot,
+native close handling and exit code `0`. It does **not** create, pause, resume
+or delete a torrent. Historical Phase 1/2 smoke timings are not current
+performance measurements.
 
-## Historical and current status
+## Verification and platform notes
 
-The historical Phase 1 PR run
-[#43](https://github.com/anilreddy/nexus-download-manager/actions/runs/52150149734)
-and subsequent main-branch run
-[#44](https://github.com/anilreddy/nexus-download-manager/actions/runs/52203719540)
-both passed formatting, Clippy, workspace tests, release builds and the locked
-dependency audit on all three hosted targets with Rust 1.100.0. The Linux job
-also passed the zbus regression tests and graphical smoke test. These are
-Phase 1 results, not validation of the later torrent implementation.
+The workflow runs the local commands listed in [Testing and acceptance](testing.md)
+on `windows-latest`, `ubuntu-24.04` and `macos-15-intel`. The Linux job
+additionally runs the vendored zbus regression tests and native graphical smoke;
+Windows and macOS do not run that Linux-only step.
 
-Phase 3 CI runs on the current branch; consult its pull-request checks for the
-latest result. The verification matrix remains:
-
-| Target | Historical CI evidence | Current Phase 3 status | Manual UI / visual review |
-|---|---|---|---|
-| Windows 10/11 | Build and tests passed on `windows-latest` | See current PR checks; shipped versions pending | Pending |
-| Linux | Build, tests and automated smoke passed on `ubuntu-24.04` | See current PR checks; shipped versions pending | Pending |
-| macOS Intel | No Intel-specific historical result | Current CI uses `macos-15-intel`; see PR checks | Pending |
-| macOS arm64 | Build and tests passed on `macos-15` | Not yet validated on the current branch | Pending |
-
-The arm64 `macos-15` runner repeatedly failed to acquire capacity, so the
-current workflow uses the Intel label rather than hiding that infrastructure
-failure. This does not claim arm64 validation.
-
-The historical Linux screenshot artifact was generated by CI but has not been
-visually reviewed here. Windows and macOS screenshots remain pending. Native
-auto-start, login-window visibility, and OS notification integrations are not
+For graphical acceptance, follow the manual checklist in [Testing and
+acceptance](testing.md). Capture screenshots only from a validated build and
+record the OS, architecture, Rust version and GPUI Kit version. Native
+auto-start, login-window visibility and OS notification integrations are not
 validated by these builds.
+
+- Filesystem paths use platform-aware components. Torrent output paths must
+  remain beneath the selected download directory; absolute paths, traversal
+  and platform-prefix escapes are rejected.
+- Atomic rename behavior differs by operating system and filesystem. The HTTP
+  engine relies on Rust's platform rename implementation rather than maintaining
+  a separate Windows backup/restore protocol.
+- The notification port currently has a tracing-only sink; it is not proof of
+  native operating-system notification delivery.
+- Native windowing and rendering dependencies come through GPUI Kit; use the
+  platform prerequisites listed above.

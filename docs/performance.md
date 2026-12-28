@@ -1,5 +1,10 @@
 # Performance and shutdown
 
+> **Historical Phase 2 evidence:** the measurements below are loopback
+> mock-server observations and an earlier graphical smoke run, not Phase 3
+> real-network benchmarks. Current Phase 3 CI and acceptance status are in
+> [Testing and acceptance](testing.md).
+
 ## Runtime boundaries
 
 - Network reads and file writes run asynchronously in the HTTP engine; GPUI

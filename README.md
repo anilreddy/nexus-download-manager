@@ -1,11 +1,12 @@
 # NEXUS Download Manager
 
 > **Current scope: Phase 3 — HTTP/HTTPS and BitTorrent.** The native Rust/GPUI
-> application performs real single-stream and segmented HTTP/HTTPS transfers,
+> application implements single-stream and segmented HTTP/HTTPS transfers,
 > including pause, resume, retry, cancellation and recovery. The Phase 3
-> BitTorrent adapter uses a pinned `rqbit` integration with validated v1
-> metainfo/magnet input, persistent metadata and paused startup recovery.
-> Phase 3 automated and graphical acceptance remains in progress.
+> BitTorrent adapter uses a pinned `rqbit` integration with strict v1
+> metainfo/magnet parsing, persistent metadata and paused startup recovery.
+> The Phase 3 CI baseline passed on Windows, Ubuntu and macOS Intel. Real-network
+> BitTorrent transfer and hands-on graphical acceptance remain outstanding.
 
 NEXUS is a modular, cross-platform desktop download manager built with Rust,
 GPUI Kit, Tokio and SQLite. It includes dark/light/system appearance, download
@@ -35,27 +36,39 @@ See [HTTP engine design](docs/http-engine.md),
 ## Phase 3 implementation
 
 - Validated BitTorrent v1 `.torrent` files, file URLs and magnet sources.
-- Magnet metadata resolution before managed-torrent creation and safe handling
-  of unresolved upstream handles.
+- Magnet metadata resolution before managed-torrent creation and a guard against
+  the upstream unresolved-metadata deletion panic.
 - SQLite persistence for torrent files, pieces, trackers and original metainfo.
 - Paused recovery for interrupted tasks without automatically starting active
   transfers; terminal records remain available for retry/cancel operations.
+- Session reconciliation, companion-file cleanup, per-task recovery isolation,
+  rollback safeguards and strict output-path validation.
 - Runtime torrent speed-limit settings and aggregate HTTP/BitTorrent speeds.
 
 ## Validation status
 
-The historical Phase 2 PR and post-merge runs
-[#58](https://github.com/anilreddy/nexus-download-manager/actions/runs/52225771649)
-and [#59](https://github.com/anilreddy/nexus-download-manager/actions/runs/52232253155)
-both passed. They validate the HTTP-era code, not the later BitTorrent changes.
-Phase 3 cross-platform CI runs on this branch; see the current pull-request
-checks for its latest result.
+PR #6, **Add Phase 3 BitTorrent engine and recovery validation**, is open against
+`main`; it has not been merged or released. CI run
+[`52264319285`](https://github.com/anilreddy/nexus-download-manager/actions/runs/52264319285)
+passed completely for implementation commit `b93877a`:
 
-Automated CI and mock-server tests do not replace hands-on desktop acceptance.
-Real-network performance measurements, graphical BitTorrent acceptance and
-visual review of desktop screenshots remain outstanding. See
-[testing status](docs/testing.md), [build report](docs/build-report.md) and
-[performance notes](docs/performance.md).
+- Ubuntu, Windows and macOS Intel jobs passed.
+- The locked-dependency advisory scan passed. It reported six allowed
+  unmaintained-crate warnings; a clean scan does not resolve those warnings.
+- Ubuntu's automated native graphical smoke passed startup, visible-window,
+  nonempty-screenshot, close-handling and exit-code checks. Earlier Phase 2
+  smoke timings remain historical, not current performance benchmarks.
+
+The historical Phase 1/2 runs `52150149734`, `52225771649`, `52232253155` and
+`52203719540` passed, but they validate earlier Phase 1/2 code rather than this
+BitTorrent revision. Successful CI and mock-server tests do not replace
+hands-on desktop acceptance.
+
+Real BitTorrent swarm transfer, real-network benchmarks, hands-on graphical
+acceptance with reviewed screenshots, macOS arm64 validation, and
+merge/release sign-off remain outstanding. See [testing status](docs/testing.md),
+[build report](docs/build-report.md), [performance notes](docs/performance.md)
+and [Phase 3 implementation status](docs/torrent-engine.md#implementation-and-validation-status).
 
 ## Quick start
 
@@ -80,8 +93,9 @@ cargo test --workspace --all-targets
 cargo build --workspace --release
 ```
 
-GitHub Actions runs these checks and release builds on Windows, Ubuntu and
-macOS.
+GitHub Actions runs these checks on Windows, Ubuntu and macOS Intel in the
+current Phase 3 workflow. Release candidates still require a separate release
+review; CI success is not merge or release sign-off.
 
 ## Phase boundaries
 
@@ -89,8 +103,8 @@ macOS.
 segmentation, pause/resume/cancel, retries, recovery, persistence, speed
 limits, UI integration and automated tests.
 
-**Included in Phase 3:** pinned `rqbit` BitTorrent v1 networking, magnet and
-metainfo validation, persistent torrent metadata, paused recovery and UI routing.
+**Included in Phase 3:** pinned `rqbit` BitTorrent v1 engine integration, magnet
+and metainfo parsing, persistent torrent metadata, paused recovery and UI routing.
 
 **Not included:** BitTorrent v2/hybrid input, HTTP web seeds, browser extensions,
 automatic updates and cloud sync. Known engine limitations and validation items

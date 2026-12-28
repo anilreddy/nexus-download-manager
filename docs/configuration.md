@@ -39,9 +39,15 @@ reports the problem instead of starting with an invalid configuration.
 | `torrent.seeding_ratio_per_mille` | u32 | 2000 | 0–1,000,000 | Reserved; ratio-based stopping is not enforced yet |
 | `torrent.seeding_duration_secs` | u64 | 0 | any | Reserved; duration-based stopping is not enforced yet |
 
-Existing upstream handles retain their original per-torrent limiter configuration
-when settings change. Session speed limits and future torrents receive the new
-values. See [BitTorrent engine design](torrent-engine.md) for recovery and
+`max_peer_connections` is passed to upstream as the session's **default
+per-torrent** peer limit; it is not a global cap across all torrents.
+`max_connections_per_torrent` is supplied when resolving a magnet and adding a
+new torrent. At runtime, changing either connection setting does not rewrite
+existing upstream handles.
+
+Speed-limit changes update the session limiter and future torrents. Existing
+upstream handles retain the speed-limiter configuration they received when
+added. See [BitTorrent engine design](torrent-engine.md) for recovery and
 lifecycle limitations.
 
 ## Performance

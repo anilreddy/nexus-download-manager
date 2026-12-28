@@ -36,16 +36,24 @@ Magnet metadata is resolved with a list-only request before a managed torrent is
 created. Cancellation and retry delete upstream handles without deleting files.
 Task deletion is refused when upstream cancellation fails so the saved task is
 not orphaned. The pinned upstream deletion implementation can panic for an
-unresolved magnet;
-NEXUS checks metadata first and returns a controlled error for that case instead
-of invoking the panic path.
+unresolved magnet. NEXUS checks metadata first and returns a controlled error
+for that case instead of invoking the panic path.
 
 Runtime speed-limit changes update the session limiter and future torrents.
-Existing upstream handles retain their original limiter configuration.
+Existing upstream handles retain their original speed-limiter configuration;
+runtime connection-limit changes are not applied retroactively to those handles.
 
-## Validation status
+## Implementation and validation status
 
 Parser, storage, lifecycle and session-reconciliation unit coverage is present.
-CI status is tracked in [testing status](testing.md). A real-swarm transfer and
-hands-on graphical acceptance remain required; unit tests and the launch smoke
-test do not claim either.
+For PR #6's implementation baseline commit `b93877a`, CI run
+[`52264319285`](https://github.com/anilreddy/nexus-download-manager/actions/runs/52264319285)
+passed Ubuntu, Windows, macOS Intel and the locked-dependency advisory scan.
+The PR is open against `main`, not merged or released.
+
+The Ubuntu native smoke passed application startup/window/close checks only; it
+does not create, pause, resume or delete a torrent. A controlled real-swarm
+transfer and restart test, hands-on graphical acceptance with reviewed
+screenshots, real-network benchmarks and macOS arm64 validation remain
+outstanding. Unit tests and CI do not establish those behaviors. See
+[testing status](testing.md) for the full acceptance boundary.
