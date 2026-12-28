@@ -1,0 +1,134 @@
+use nexus_core::{
+    BandwidthProfile, Category, DownloadProtocol, DownloadTask, Phase4Settings, Priority, Queue,
+    QueueItem, QuietHours, Schedule, ScheduleAction, ScheduleTarget, TaskOrganisation, Timestamp,
+};
+use nexus_storage::{Database, DownloadRepository, Phase4Repository};
+use uuid::Uuid;
+
+fn task(filename: &str) -> DownloadTask {
+    DownloadTask::new(
+        filename,
+        format!("https://example.com/{filename}"),
+        DownloadProtocol::Https,
+        "/tmp",
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn phase4_records_round_trip_and_queue_deletion_preserves_tasks() {
+    let database = Database::connect(":memory:").await.unwrap();
+    let downloads = DownloadRepository::new(database.clone());
+    let phase4 = Phase4Repository::new(database.clone());
+    let first = task("first.zip");
+    let second = task("second.zip");
+    downloads.insert_task(&first).await.unwrap();
+    downloads.insert_task(&second).await.unwrap();
+
+    let mut queue = Queue::new("Work").unwrap();
+    queue.position = 2;
+    queue.max_concurrent = Some(2);
+    queue.bandwidth_limit_bps = 1_000_000;
+    phase4.create_queue(&queue).await.unwrap();
+
+    let first_item = QueueItem {
+        task_id: first.id,
+        queue_id: queue.id,
+        position: 0,
+        priority: Priority::High,
+        added_at: Timestamp::from_unix_millis(10),
+    };
+    let second_item = QueueItem {
+        task_id: second.id,
+        queue_id: queue.id,
+        position: 1,
+        priority: Priority::Low,
+        added_at: Timestamp::from_unix_millis(20),
+    };
+    phase4.put_queue_item(&first_item).await.unwrap();
+    phase4.put_queue_item(&second_item).await.unwrap();
+    phase4
+        .reorder_queue_items(queue.id, &[(second.id, 0), (first.id, 1)])
+        .await
+        .unwrap();
+    let items = phase4.list_queue_items_for(queue.id).await.unwrap();
+    assert_eq!(items[0].task_id, second.id);
+    assert_eq!(items[0].position, 0);
+    assert_eq!(items[1].task_id, first.id);
+
+    let mut category = Category::new("Archives", "/tmp/archives").unwrap();
+    category.extensions = vec!["zip".to_owned()];
+    phase4.create_category(&category).await.unwrap();
+    let mut organisation = TaskOrganisation::new(first.id);
+    organisation.category_id = Some(category.id);
+    organisation.tags = vec!["backup".to_owned()];
+    phase4.upsert_organisation(&organisation).await.unwrap();
+    assert_eq!(
+        phase4.get_organisation(first.id).await.unwrap(),
+        Some(organisation)
+    );
+
+    let mut schedule = Schedule::new(
+        ScheduleTarget::Queue(queue.id),
+        ScheduleAction::Start,
+        Timestamp::from_unix_millis(1_700_000_000_000),
+        "UTC",
+    )
+    .unwrap();
+    schedule.quiet_hours = Some(QuietHours {
+        start_minute: 22 * 60,
+        end_minute: 6 * 60,
+    });
+    phase4.create_schedule(&schedule).await.unwrap();
+    assert_eq!(phase4.list_schedules().await.unwrap(), vec![schedule]);
+
+    let profile = BandwidthProfile::new("Night").unwrap();
+    phase4.save_bandwidth_profile(&profile).await.unwrap();
+    assert_eq!(
+        phase4.list_bandwidth_profiles().await.unwrap(),
+        vec![profile]
+    );
+
+    let settings = Phase4Settings::default();
+    phase4.save_settings(&settings).await.unwrap();
+    assert_eq!(phase4.get_settings().await.unwrap(), Some(settings));
+
+    assert!(phase4.delete_queue(queue.id).await.unwrap());
+    assert!(phase4.list_queue_items().await.unwrap().is_empty());
+    assert!(downloads.get_task(first.id).await.unwrap().is_some());
+    assert!(downloads.get_task(second.id).await.unwrap().is_some());
+    database.close().await;
+}
+
+#[tokio::test]
+async fn queue_reorder_rejects_unknown_members_without_partial_updates() {
+    let database = Database::connect(":memory:").await.unwrap();
+    let downloads = DownloadRepository::new(database.clone());
+    let phase4 = Phase4Repository::new(database.clone());
+    let first = task("first.zip");
+    let second = task("second.zip");
+    downloads.insert_task(&first).await.unwrap();
+    downloads.insert_task(&second).await.unwrap();
+    let queue = Queue::new("Work").unwrap();
+    phase4.create_queue(&queue).await.unwrap();
+    phase4
+        .put_queue_item(&QueueItem::new(first.id, queue.id, 0))
+        .await
+        .unwrap();
+    phase4
+        .put_queue_item(&QueueItem::new(second.id, queue.id, 1))
+        .await
+        .unwrap();
+
+    let unknown = Uuid::new_v4();
+    assert!(
+        phase4
+            .reorder_queue_items(queue.id, &[(second.id, 0), (unknown, 1)])
+            .await
+            .is_err()
+    );
+    let items = phase4.list_queue_items_for(queue.id).await.unwrap();
+    assert_eq!(items[0].task_id, first.id);
+    assert_eq!(items[1].task_id, second.id);
+    database.close().await;
+}
