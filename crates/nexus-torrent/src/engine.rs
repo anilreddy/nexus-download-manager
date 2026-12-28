@@ -310,7 +310,9 @@ impl TorrentEngine {
             };
             let existing = self.session_handle(info_hash);
             if let Some(handle) = existing {
-                if stored.is_none() && let Some(repository) = &self.repository {
+                if stored.is_none()
+                    && let Some(repository) = &self.repository
+                {
                     let bytes = handle
                         .with_metadata(|metadata| metadata.torrent_bytes.clone().to_vec())
                         .map_err(engine_error)?;
@@ -395,11 +397,7 @@ impl TorrentEngine {
                     return Err(EngineError::InvalidState);
                 }
                 if let Some(bytes) = recovered_metainfo {
-                    (
-                        bytes,
-                        Some(magnet.info_hash),
-                        magnet.only_files.clone(),
-                    )
+                    (bytes, Some(magnet.info_hash), magnet.only_files.clone())
                 } else {
                     let resolution_options = AddTorrentOptions {
                         list_only: true,

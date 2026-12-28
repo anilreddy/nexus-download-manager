@@ -834,7 +834,10 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(loaded.metadata, metadata);
-        assert_eq!(loaded.metainfo.as_deref(), Some(b"original metainfo".as_slice()));
+        assert_eq!(
+            loaded.metainfo.as_deref(),
+            Some(b"original metainfo".as_slice())
+        );
 
         let mut replacement = metadata;
         replacement.files[0].selected = false;
@@ -874,7 +877,13 @@ mod tests {
             .await
             .unwrap();
         assert!(repository.delete_task(task.id).await.unwrap());
-        assert!(repository.load_torrent_metadata(task.id).await.unwrap().is_none());
+        assert!(
+            repository
+                .load_torrent_metadata(task.id)
+                .await
+                .unwrap()
+                .is_none()
+        );
         database.close().await;
     }
 }
