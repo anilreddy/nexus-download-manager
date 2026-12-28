@@ -5395,6 +5395,7 @@ name = "nexus"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "gpui-kit",
  "image",
  "nexus-core",

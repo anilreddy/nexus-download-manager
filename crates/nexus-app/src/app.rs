@@ -1,15 +1,19 @@
-use crate::{engines::WorkerEngines, scheduling::run_due_schedules};
+use crate::{
+    engines::WorkerEngines, notifications::NotificationService, scheduling::run_due_schedules,
+};
 use anyhow::Context as _;
 use gpui_kit::{
     AppContext as _, KeyBinding, TaskExt as _, WindowBackgroundAppearance, WindowBounds,
     WindowOptions, px, size,
 };
 use nexus_core::{
-    AppConfig, DownloadTask, DownloadsConfig, EngineEvent, EngineEventKind, LogLevel, Schedule,
-    Timestamp, UserSettings, bounded_event_channel,
+    AppConfig, DownloadTask, DownloadsConfig, EngineEvent, EngineEventKind, LogLevel,
+    NotificationCategory, Phase4Settings, Schedule, Timestamp, UserSettings, bounded_event_channel,
 };
 use nexus_http::HttpEngine;
-use nexus_platform::{FileSystem as _, LocalApplicationPaths, LocalFileSystem};
+use nexus_platform::{
+    FileSystem as _, LocalApplicationPaths, LocalFileSystem, TracingNotificationSink,
+};
 use nexus_storage::{Database, DownloadRepository, Phase4Repository, SettingsRepository};
 use nexus_torrent::TorrentEngine;
 use nexus_ui::{NexusView, SettingsSaveResult, UiCommand, UiCommandSink, UiSnapshot};
@@ -143,6 +147,7 @@ struct WorkerState {
     settings: UserSettings,
     tasks: Vec<DownloadTask>,
     schedules: Vec<Schedule>,
+    phase4_settings: Phase4Settings,
     speeds: HashMap<Uuid, u64>,
     total_speed_bps: u64,
     notice: Option<String>,
@@ -204,6 +209,21 @@ async fn worker_main(
                 Some("Saved settings could not be read; file defaults are in use.".to_owned());
         }
     }
+    let phase4_settings = match phase4_repository.get_settings().await {
+        Ok(Some(saved)) => saved,
+        Ok(None) => Phase4Settings::default(),
+        Err(error) => {
+            tracing::warn!(error = %error, "Phase 4 settings could not be loaded");
+            warning.get_or_insert_with(|| {
+                "Phase 4 preferences could not be loaded; defaults are in use.".to_owned()
+            });
+            Phase4Settings::default()
+        }
+    };
+    let notifications = Arc::new(NotificationService::new(
+        Arc::new(TracingNotificationSink),
+        phase4_settings.notifications.clone(),
+    ));
     init_logging(settings.log_level);
     ensure_default_directory(&mut settings);
     let downloads_config = DownloadsConfig::from_settings(&settings);
@@ -311,6 +331,7 @@ async fn worker_main(
         settings,
         tasks,
         schedules,
+        phase4_settings,
         speeds: HashMap::new(),
         total_speed_bps: 0,
         notice: warning,
@@ -368,7 +389,7 @@ async fn worker_main(
             }
             event = event_receiver.recv() => {
                 let Some(event) = event else { break };
-                apply_event(&mut state, event);
+                apply_event(&mut state, event, &notifications).await;
                 // Throttle snapshot publication to the UI update interval;
                 // the view always receives the latest state, never a queue.
                 let interval = Duration::from_millis(
@@ -486,34 +507,68 @@ async fn handle_command(
     false
 }
 
-fn apply_event(state: &mut WorkerState, event: EngineEvent) {
-    let Some(task) = state.tasks.iter_mut().find(|task| task.id == event.task_id) else {
+async fn apply_event(
+    state: &mut WorkerState,
+    event: EngineEvent,
+    notifications: &NotificationService,
+) {
+    let category = match &event.kind {
+        EngineEventKind::Completed => Some(NotificationCategory::DownloadCompleted),
+        EngineEventKind::Error { .. } => Some(NotificationCategory::DownloadFailed),
+        EngineEventKind::StatusChanged {
+            status: nexus_core::DownloadStatus::Completed,
+        } => Some(NotificationCategory::DownloadCompleted),
+        EngineEventKind::StatusChanged {
+            status: nexus_core::DownloadStatus::Failed,
+        } => Some(NotificationCategory::DownloadFailed),
+        _ => None,
+    };
+    let (category, filename) = {
+        let Some(task) = state.tasks.iter_mut().find(|task| task.id == event.task_id) else {
+            return;
+        };
+        match event.kind {
+            EngineEventKind::Progress {
+                downloaded_bytes,
+                total_size,
+                ..
+            } => {
+                task.downloaded_bytes = downloaded_bytes;
+                task.total_size = total_size;
+                task.updated_at = Timestamp::now();
+            }
+            EngineEventKind::StatusChanged { status } => {
+                task.status = status;
+                task.updated_at = Timestamp::now();
+            }
+            EngineEventKind::Error { error } => {
+                task.status = nexus_core::DownloadStatus::Failed;
+                task.error = Some(error);
+                task.updated_at = Timestamp::now();
+            }
+            EngineEventKind::Completed => {
+                task.status = nexus_core::DownloadStatus::Completed;
+                task.downloaded_bytes = task.total_size;
+                task.updated_at = Timestamp::now();
+            }
+        }
+        (category, task.filename.clone())
+    };
+    let Some(category) = category else {
         return;
     };
-    match event.kind {
-        EngineEventKind::Progress {
-            downloaded_bytes,
-            total_size,
-            ..
-        } => {
-            task.downloaded_bytes = downloaded_bytes;
-            task.total_size = total_size;
-            task.updated_at = nexus_core::Timestamp::now();
-        }
-        EngineEventKind::StatusChanged { status } => {
-            task.status = status;
-            task.updated_at = nexus_core::Timestamp::now();
-        }
-        EngineEventKind::Error { error } => {
-            task.error = Some(error);
-            task.updated_at = nexus_core::Timestamp::now();
-        }
-        EngineEventKind::Completed => {
-            task.status = nexus_core::DownloadStatus::Completed;
-            task.downloaded_bytes = task.total_size;
-            task.updated_at = nexus_core::Timestamp::now();
-        }
-    }
+    let (title, message) = match category {
+        NotificationCategory::DownloadCompleted => (
+            "Download completed".to_owned(),
+            format!("{filename} completed"),
+        ),
+        NotificationCategory::DownloadFailed => (
+            "Download failed".to_owned(),
+            format!("{filename} could not be downloaded"),
+        ),
+        _ => return,
+    };
+    notifications.show(category, &title, &message).await;
 }
 
 fn init_logging(level: LogLevel) {

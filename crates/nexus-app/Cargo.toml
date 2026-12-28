@@ -13,6 +13,7 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow.workspace = true
+async-trait.workspace = true
 gpui-kit.workspace = true
 image.workspace = true
 nexus-core.workspace = true
