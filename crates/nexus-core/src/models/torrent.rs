@@ -24,7 +24,7 @@ impl InfoHash {
             return Err(InfoHashError::InvalidLength);
         }
         let mut bytes = [0_u8; 20];
-        for (index, pair) in value.as_bytes().chunks_exact(2).enumerate() {
+        for (index, pair) in value.as_bytes().as_chunks::<2>().0.iter().enumerate() {
             let high = hex_digit(pair[0]).ok_or(InfoHashError::InvalidHex)?;
             let low = hex_digit(pair[1]).ok_or(InfoHashError::InvalidHex)?;
             bytes[index] = (high << 4) | low;
@@ -148,18 +148,13 @@ pub enum TorrentVersion {
     Hybrid,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FilePriority {
     High,
+    #[default]
     Normal,
     Low,
-}
-
-impl Default for FilePriority {
-    fn default() -> Self {
-        Self::Normal
-    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
