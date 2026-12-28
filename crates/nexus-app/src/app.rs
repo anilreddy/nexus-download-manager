@@ -1,16 +1,16 @@
-use crate::engines::WorkerEngines;
+use crate::{engines::WorkerEngines, scheduling::run_due_schedules};
 use anyhow::Context as _;
 use gpui_kit::{
     AppContext as _, KeyBinding, TaskExt as _, WindowBackgroundAppearance, WindowBounds,
     WindowOptions, px, size,
 };
 use nexus_core::{
-    AppConfig, DownloadTask, DownloadsConfig, EngineEvent, EngineEventKind, LogLevel, UserSettings,
-    bounded_event_channel,
+    AppConfig, DownloadTask, DownloadsConfig, EngineEvent, EngineEventKind, LogLevel, Schedule,
+    Timestamp, UserSettings, bounded_event_channel,
 };
 use nexus_http::HttpEngine;
 use nexus_platform::{FileSystem as _, LocalApplicationPaths, LocalFileSystem};
-use nexus_storage::{Database, DownloadRepository, SettingsRepository};
+use nexus_storage::{Database, DownloadRepository, Phase4Repository, SettingsRepository};
 use nexus_torrent::TorrentEngine;
 use nexus_ui::{NexusView, SettingsSaveResult, UiCommand, UiCommandSink, UiSnapshot};
 use std::collections::HashMap;
@@ -142,6 +142,7 @@ pub fn run() -> anyhow::Result<()> {
 struct WorkerState {
     settings: UserSettings,
     tasks: Vec<DownloadTask>,
+    schedules: Vec<Schedule>,
     speeds: HashMap<Uuid, u64>,
     total_speed_bps: u64,
     notice: Option<String>,
@@ -192,6 +193,7 @@ async fn worker_main(
     };
     let settings_repository = SettingsRepository::new(database.clone());
     let download_repository = Arc::new(DownloadRepository::new(database.clone()));
+    let phase4_repository = Phase4Repository::new(database.clone());
 
     match settings_repository.get_settings().await {
         Ok(Some(saved)) => settings = saved,
@@ -296,9 +298,21 @@ async fn worker_main(
         }
     }
 
+    let schedules = match phase4_repository.list_schedules().await {
+        Ok(schedules) => schedules,
+        Err(error) => {
+            tracing::warn!(error = %error, "Saved schedules could not be loaded");
+            warning.get_or_insert_with(|| {
+                "Some saved schedules could not be loaded.".to_owned()
+            });
+            Vec::new()
+        }
+    };
+
     let mut state = WorkerState {
         settings,
         tasks,
+        schedules,
         speeds: HashMap::new(),
         total_speed_bps: 0,
         notice: warning,
@@ -312,6 +326,8 @@ async fn worker_main(
     }
 
     let mut last_publish = Instant::now();
+    let mut schedule_ticks = tokio::time::interval(Duration::from_secs(1));
+    schedule_ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tokio::select! {
             command = next_command(&mut commands, &mut shutdown) => {
@@ -325,6 +341,27 @@ async fn worker_main(
                 )
                 .await {
                     break;
+                }
+                if !publish_state(&snapshots, &state) {
+                    break;
+                }
+                last_publish = Instant::now();
+            }
+            _ = schedule_ticks.tick() => {
+                let now = Timestamp::now();
+                if let Err(error) = run_due_schedules(
+                    &mut state.schedules,
+                    now,
+                    &engine,
+                    &state.tasks,
+                    download_repository.as_ref(),
+                    &phase4_repository,
+                    u32::from(state.settings.max_concurrent_downloads),
+                )
+                .await
+                {
+                    tracing::warn!(error = %error, "Scheduled action failed");
+                    state.notice = Some("A scheduled action could not be completed.".to_owned());
                 }
                 if !publish_state(&snapshots, &state) {
                     break;

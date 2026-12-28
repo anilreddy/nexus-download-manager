@@ -883,6 +883,31 @@ pub fn plan_queue_starts(
     tasks: &[DownloadTask],
     global_limit: u32,
 ) -> Vec<Uuid> {
+    plan_queue(queues, items, tasks, global_limit, |status| {
+        matches!(status, DownloadStatus::Pending | DownloadStatus::Queued)
+    })
+}
+
+/// Return paused task IDs in deterministic priority/position order while
+/// respecting the same queue state and concurrency limits as [`plan_queue_starts`].
+pub fn plan_queue_resumes(
+    queues: &[Queue],
+    items: &[QueueItem],
+    tasks: &[DownloadTask],
+    global_limit: u32,
+) -> Vec<Uuid> {
+    plan_queue(queues, items, tasks, global_limit, |status| {
+        status == DownloadStatus::Paused
+    })
+}
+
+fn plan_queue(
+    queues: &[Queue],
+    items: &[QueueItem],
+    tasks: &[DownloadTask],
+    global_limit: u32,
+    predicate: impl Fn(DownloadStatus) -> bool,
+) -> Vec<Uuid> {
     let active_by_queue = active_counts(queues, items, tasks);
     let global_active = active_by_queue.values().sum::<u32>();
     let mut slots = global_limit.saturating_sub(global_active);
@@ -892,13 +917,9 @@ pub fn plan_queue_starts(
     let mut candidates: Vec<&QueueItem> = items
         .iter()
         .filter(|item| {
-            tasks.iter().any(|task| {
-                task.id == item.task_id
-                    && matches!(
-                        task.status,
-                        DownloadStatus::Pending | DownloadStatus::Queued
-                    )
-            })
+            tasks
+                .iter()
+                .any(|task| task.id == item.task_id && predicate(task.status))
         })
         .collect();
     candidates.sort_by(|left, right| {
@@ -1057,6 +1078,29 @@ mod tests {
         let mut active_tasks = tasks;
         active_tasks[0].status = DownloadStatus::Downloading;
         assert!(plan_queue_starts(&[queue], &items, &active_tasks, 2).is_empty());
+    }
+
+    #[test]
+    fn queue_resume_planner_respects_limits() {
+        let mut queue = Queue::new("Work").unwrap();
+        queue.max_concurrent = Some(1);
+        let first = Uuid::new_v4();
+        let second = Uuid::new_v4();
+        let items = vec![
+            QueueItem::new(first, queue.id, 0),
+            QueueItem::new(second, queue.id, 1),
+        ];
+        let tasks = vec![
+            task(first, DownloadStatus::Paused),
+            task(second, DownloadStatus::Paused),
+        ];
+        assert_eq!(
+            plan_queue_resumes(&[queue.clone()], &items, &tasks, 2),
+            vec![first]
+        );
+        let mut active_tasks = tasks;
+        active_tasks[0].status = DownloadStatus::Downloading;
+        assert!(plan_queue_resumes(&[queue], &items, &active_tasks, 2).is_empty());
     }
 
     #[test]
