@@ -41,10 +41,19 @@ jobs:
           from pathlib import Path
 
           text = Path(sys.argv[1]).read_text(errors="replace")
-          for offset in range(0, len(text), 1000):
-              chunk = text[offset : offset + 1000]
+          chunks = []
+          for block in text.split("Diff in "):
+              if not block.strip():
+                  continue
+              block = "Diff in " + block
+              while len(block) > 3000:
+                  split = block.rfind("\n", 0, 3000)
+                  chunks.append(block[: split + 1])
+                  block = block[split + 1 :]
+              chunks.append(block)
+          for index, chunk in enumerate(chunks):
               escaped = chunk.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
-              print(f"::error title=NEXUS formatting::{escaped}")
+              print(f"::error title=NEXUS formatting {index:02d}::{escaped}")
           PY
           fi
           exit "$status"
