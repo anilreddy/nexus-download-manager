@@ -41,12 +41,9 @@ impl NexusView {
             )
             .child(div().text_sm().child("Filename (optional)"))
             .child(Input::new(&self.filename_input).id("add-filename").w_full())
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(palette.warning)
-                    .child("Transfers start after source validation. Torrent metadata is saved for recovery."),
-            );
+            .child(div().text_xs().text_color(palette.warning).child(
+                "Transfers start after source validation. Torrent metadata is saved for recovery.",
+            ));
         if let Some(error) = &self.dialog_error {
             dialog = dialog.child(
                 div()
