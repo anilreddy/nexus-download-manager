@@ -491,10 +491,10 @@ impl Schedule {
         if self.timezone.trim().is_empty() {
             return Err(Phase4Error::EmptyTimezone);
         }
-        if let Some(quiet) = self.quiet_hours {
-            if quiet.start_minute >= 1_440 || quiet.end_minute >= 1_440 {
-                return Err(Phase4Error::InvalidQuietHours);
-            }
+        if let Some(quiet) = self.quiet_hours
+            && (quiet.start_minute >= 1_440 || quiet.end_minute >= 1_440)
+        {
+            return Err(Phase4Error::InvalidQuietHours);
         }
         Ok(())
     }
@@ -750,23 +750,13 @@ impl Default for NotificationPreferences {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Phase4Settings {
     pub notifications: NotificationPreferences,
     pub browser_integration_enabled: bool,
     /// Zero asks the operating system to select an available loopback port.
     pub browser_bridge_port: u16,
-}
-
-impl Default for Phase4Settings {
-    fn default() -> Self {
-        Self {
-            notifications: NotificationPreferences::default(),
-            browser_integration_enabled: false,
-            browser_bridge_port: 0,
-        }
-    }
 }
 
 impl NotificationPreferences {
