@@ -391,13 +391,18 @@ impl TorrentEngine {
             .to_str()
             .ok_or_else(|| EngineError::Internal("destination is not valid UTF-8".to_owned()))?
             .to_owned();
-        let (bytes, expected_info_hash, requested_files) = match source {
+        let (bytes, expected_info_hash, requested_files, magnet_uri) = match source {
             TorrentSource::Magnet(magnet) => {
                 if self.session_handle(magnet.info_hash).is_some() {
                     return Err(EngineError::InvalidState);
                 }
                 if let Some(bytes) = recovered_metainfo {
-                    (bytes, Some(magnet.info_hash), magnet.only_files.clone())
+                    (
+                        bytes,
+                        Some(magnet.info_hash),
+                        magnet.only_files.clone(),
+                        Some(magnet.uri.clone()),
+                    )
                 } else {
                     let resolution_options = AddTorrentOptions {
                         list_only: true,
@@ -438,6 +443,7 @@ impl TorrentEngine {
                         listed.torrent_bytes.to_vec(),
                         Some(magnet.info_hash),
                         magnet.only_files,
+                        Some(magnet.uri.clone()),
                     )
                 }
             }
@@ -449,7 +455,7 @@ impl TorrentEngine {
                         .map_err(engine_error)?
                         .ok_or_else(|| EngineError::Internal("missing metainfo".to_owned()))?,
                 };
-                (bytes, None, None)
+                (bytes, None, None, None)
             }
         };
         let parsed = parse_metainfo(&bytes).map_err(engine_error)?;
@@ -470,6 +476,15 @@ impl TorrentEngine {
         } else {
             selected_files(&parsed.metadata)?
         };
+        let mut persisted_metadata = parsed.metadata.clone();
+        persisted_metadata.magnet_uri = magnet_uri;
+        if let Some(files) = &only_files {
+            for (index, file) in persisted_metadata.files.iter_mut().enumerate() {
+                if !file.padding {
+                    file.selected = files.contains(&index);
+                }
+            }
+        }
         let options = AddTorrentOptions {
             output_folder: Some(destination),
             overwrite,
@@ -517,20 +532,38 @@ impl TorrentEngine {
         self.handles.write().await.insert(task.id, handle);
         self.tasks.write().await.insert(task.id, task.clone());
         if persist && let Some(repository) = &self.repository {
-            repository.insert_task(&task).await.map_err(engine_error)?;
-        }
-        if let Some(repository) = &self.repository
-            && let Err(error) = repository
-                .save_torrent_metadata(task.id, &parsed.metadata, Some(&bytes))
-                .await
-        {
-            // A newly inserted task must not be left without the metadata
-            // needed to recover it after a restart. Existing tasks are
-            // retained and reported as a failed metadata update.
-            if persist {
-                let _ = repository.delete_task(task.id).await;
+            if let Err(error) = repository.insert_task(&task).await {
+                self.rollback_new_handle(task.id, &handle).await;
+                return Err(engine_error(error));
             }
-            return Err(engine_error(error));
+        }
+        if let Some(repository) = &self.repository {
+            let stored = match repository.load_torrent_metadata(task.id).await {
+                Ok(stored) => stored,
+                Err(error) => {
+                    self.rollback_new_handle(task.id, &handle).await;
+                    return Err(engine_error(error));
+                }
+            };
+            let metadata_to_save = match stored {
+                Some(stored) if stored.metainfo.is_some() => None,
+                Some(stored) => Some(stored.metadata),
+                None => Some(persisted_metadata),
+            };
+            if let Some(metadata) = metadata_to_save
+                && let Err(error) = repository
+                    .save_torrent_metadata(task.id, &metadata, Some(&bytes))
+                    .await
+            {
+                self.rollback_new_handle(task.id, &handle).await;
+                // A newly inserted task must not be left without the metadata
+                // needed to recover it after a restart. Existing tasks are
+                // retained and reported as a failed metadata update.
+                if persist {
+                    let _ = repository.delete_task(task.id).await;
+                }
+                return Err(engine_error(error));
+            }
         }
         let _ = self
             .events
@@ -733,6 +766,16 @@ impl TorrentEngine {
             .delete(TorrentIdOrHash::Id(handle.id()), false)
             .await
             .map_err(engine_error)
+    }
+
+    async fn rollback_new_handle(&self, task_id: Uuid, handle: &ManagedTorrent) {
+        if let Err(error) = self.delete_handle(handle).await {
+            tracing::warn!(task_id = %task_id, %error, "could not roll back torrent handle");
+        }
+        self.handles.write().await.remove(&task_id);
+        self.tasks.write().await.remove(&task_id);
+        self.speeds.write().await.remove(&task_id);
+        self.last_persist.write().await.remove(&task_id);
     }
 
     fn session_handle(&self, info_hash: InfoHash) -> Option<Arc<ManagedTorrent>> {
