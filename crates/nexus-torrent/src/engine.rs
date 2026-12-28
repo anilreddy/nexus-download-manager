@@ -104,14 +104,11 @@ impl TorrentEngine {
         let storage = NexusStorageFactory::new(output_directory.clone());
         if let Some(directory) = persistence_directory.as_ref() {
             let tasks = if let Some(repository) = repository.as_ref() {
-                repository
-                    .list_tasks()
-                    .await
-                    .map_err(|error| {
-                        TorrentEngineError::Start(format!(
-                            "could not reconcile persisted torrent tasks: {error}"
-                        ))
-                    })?
+                repository.list_tasks().await.map_err(|error| {
+                    TorrentEngineError::Start(format!(
+                        "could not reconcile persisted torrent tasks: {error}"
+                    ))
+                })?
             } else {
                 Vec::new()
             };
@@ -1025,9 +1022,9 @@ async fn saved_task_info_hash(
     let source = parse_source(&task.source_uri).ok()?;
     match &source {
         TorrentSource::Magnet(magnet) => Some(magnet.info_hash),
-        TorrentSource::TorrentBytes(bytes) => parse_metainfo(bytes)
-            .ok()
-            .map(|parsed| parsed.info_hash),
+        TorrentSource::TorrentBytes(bytes) => {
+            parse_metainfo(bytes).ok().map(|parsed| parsed.info_hash)
+        }
         TorrentSource::TorrentFile(_) | TorrentSource::TorrentUrl(_) => {
             let bytes = match tokio::time::timeout(
                 Duration::from_secs(5),
@@ -1038,9 +1035,7 @@ async fn saved_task_info_hash(
                 Ok(Ok(Some(bytes))) => bytes,
                 _ => return None,
             };
-            parse_metainfo(&bytes)
-                .ok()
-                .map(|parsed| parsed.info_hash)
+            parse_metainfo(&bytes).ok().map(|parsed| parsed.info_hash)
         }
     }
 }
@@ -1071,10 +1066,7 @@ async fn prepare_session_persistence(
     // happens; unknown legacy entries are retained and forced paused below.
     let previous_len = torrents.len();
     torrents.retain(|_, torrent| {
-        let Some(hash) = torrent
-            .get("info_hash")
-            .and_then(serde_json::Value::as_str)
-        else {
+        let Some(hash) = torrent.get("info_hash").and_then(serde_json::Value::as_str) else {
             return true;
         };
         let Ok(hash) = hash.parse::<InfoHash>() else {
