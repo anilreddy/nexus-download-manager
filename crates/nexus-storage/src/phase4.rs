@@ -728,8 +728,11 @@ impl Phase4Repository {
         )
         .fetch_optional(self.database.pool())
         .await?;
-        row.map(|(json, _)| serde_json::from_str(&json).map_err(StorageError::from))
-            .transpose()
+        row.map(|(json, _)| {
+            serde_json::from_str::<Phase4Settings>(&json)
+                .map_err(StorageError::SettingsSerialization)
+        })
+        .transpose()
     }
 
     pub async fn save_settings(&self, settings: &Phase4Settings) -> Result<(), StorageError> {
