@@ -97,7 +97,13 @@ impl NexusView {
         panel = panel.child(
             h_flex()
                 .items_center()
-                .child(div().flex_1().font_bold().text_sm().child("Download details"))
+                .child(
+                    div()
+                        .flex_1()
+                        .font_bold()
+                        .text_sm()
+                        .child("Download details"),
+                )
                 .child(
                     div()
                         .text_xs()
@@ -128,19 +134,12 @@ impl NexusView {
                         ),
                         palette,
                     ))
-                    .child(detail_value(
-                        "Protocol",
-                        task.protocol.label(),
-                        palette,
-                    )),
+                    .child(detail_value("Protocol", task.protocol.label(), palette)),
             );
         } else {
-            panel = panel.child(
-                div()
-                    .text_xs()
-                    .text_color(palette.text_muted)
-                    .child("Select a download to inspect its source, destination, status and progress."),
-            );
+            panel = panel.child(div().text_xs().text_color(palette.text_muted).child(
+                "Select a download to inspect its source, destination, status and progress.",
+            ));
         }
         panel
     }
