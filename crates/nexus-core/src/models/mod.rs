@@ -14,8 +14,8 @@ pub use task::{
 };
 pub use timestamp::Timestamp;
 pub use torrent::{
-    FilePriority, InfoHash, InfoHashError, PeerStats, PieceHash, SeedingStats, TrackerInfo,
-    TrackerState, TrackerStatus, TorrentEvent, TorrentEventKind, TorrentFile, TorrentMetadata,
-    TorrentMetadataError, TorrentStatistics, TorrentStatus, TorrentStatusTransitionError,
-    TorrentVersion,
+    FilePriority, InfoHash, InfoHashError, PeerStats, PieceHash, SeedingStats, TorrentEvent,
+    TorrentEventKind, TorrentFile, TorrentMetadata, TorrentMetadataError, TorrentStatistics,
+    TorrentStatus, TorrentStatusTransitionError, TorrentVersion, TrackerInfo, TrackerState,
+    TrackerStatus,
 };

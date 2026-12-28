@@ -241,7 +241,11 @@ impl TorrentMetadata {
         if calculated_size != self.total_size || expected_offset != self.total_size {
             return Err(TorrentMetadataError::SizeMismatch);
         }
-        if self.trackers.iter().any(|tracker| tracker.url.trim().is_empty()) {
+        if self
+            .trackers
+            .iter()
+            .any(|tracker| tracker.url.trim().is_empty())
+        {
             return Err(TorrentMetadataError::EmptyTracker);
         }
         if self.pieces.iter().any(|piece| {
@@ -264,7 +268,9 @@ fn validate_relative_torrent_path(path: &str) -> Result<(), TorrentMetadataError
         || path.starts_with('\\')
         || path.contains('\\')
         || path.contains(['\0', '\r', '\n'])
-        || path.split('/').any(|part| part.is_empty() || part == "." || part == "..")
+        || path
+            .split('/')
+            .any(|part| part.is_empty() || part == "." || part == "..")
         || path.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
             && path.as_bytes().get(1) == Some(&b':')
     {
@@ -326,10 +332,9 @@ impl TorrentStatus {
             return true;
         }
         match self {
-            Self::MetadataResolving => matches!(
-                next,
-                Self::Checking | Self::Stopped | Self::Failed
-            ),
+            Self::MetadataResolving => {
+                matches!(next, Self::Checking | Self::Stopped | Self::Failed)
+            }
             Self::Checking => matches!(
                 next,
                 Self::Queued
@@ -342,11 +347,7 @@ impl TorrentStatus {
             ),
             Self::Queued => matches!(
                 next,
-                Self::Checking
-                    | Self::Downloading
-                    | Self::Paused
-                    | Self::Stopped
-                    | Self::Failed
+                Self::Checking | Self::Downloading | Self::Paused | Self::Stopped | Self::Failed
             ),
             Self::Downloading => matches!(
                 next,
@@ -359,11 +360,7 @@ impl TorrentStatus {
             ),
             Self::Paused => matches!(
                 next,
-                Self::Queued
-                    | Self::Checking
-                    | Self::Downloading
-                    | Self::Stopped
-                    | Self::Failed
+                Self::Queued | Self::Checking | Self::Downloading | Self::Stopped | Self::Failed
             ),
             Self::Completed => matches!(
                 next,

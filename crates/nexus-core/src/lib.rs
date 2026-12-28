@@ -27,9 +27,9 @@ pub use events::{
 pub use models::{
     DownloadProtocol, DownloadStatistics, DownloadStatus, DownloadTask, FilePriority, InfoHash,
     InfoHashError, PeerStats, PieceHash, ResumeMetadata, SeedingStats, Segment, TaskError,
-    TaskValidationError, Timestamp, TrackerInfo, TrackerState, TrackerStatus, TorrentEvent,
-    TorrentEventKind, TorrentFile, TorrentMetadata, TorrentMetadataError, TorrentStatistics,
-    TorrentStatus, TorrentStatusTransitionError, TorrentVersion, calculate_statistics,
+    TaskValidationError, Timestamp, TorrentEvent, TorrentEventKind, TorrentFile, TorrentMetadata,
+    TorrentMetadataError, TorrentStatistics, TorrentStatus, TorrentStatusTransitionError,
+    TorrentVersion, TrackerInfo, TrackerState, TrackerStatus, calculate_statistics,
     calculate_statistics_from, segment_boundaries,
 };
 pub use queue::DownloadQueue;

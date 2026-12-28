@@ -446,7 +446,9 @@ pub enum ConfigValidationError {
     InvalidUpdateInterval(u64),
     #[error("torrent.max_peer_connections must be between 1 and 4096, got {0}")]
     InvalidTorrentPeerConnections(u32),
-    #[error("torrent.max_connections_per_torrent must be between 1 and 256 and no greater than max_peer_connections, got {0}")]
+    #[error(
+        "torrent.max_connections_per_torrent must be between 1 and 256 and no greater than max_peer_connections, got {0}"
+    )]
     InvalidTorrentConnectionsPerTorrent(u32),
     #[error("torrent.max_concurrent_torrents must be between 1 and 64, got {0}")]
     InvalidConcurrentTorrents(u32),
@@ -563,7 +565,9 @@ level = "debug"
         };
         assert!(matches!(
             invalid.validate(),
-            Err(ConfigValidationError::InvalidTorrentConnectionsPerTorrent(0))
+            Err(ConfigValidationError::InvalidTorrentConnectionsPerTorrent(
+                0
+            ))
         ));
         let invalid = TorrentConfig {
             disk_io_concurrency: 0,
