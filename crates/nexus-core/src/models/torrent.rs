@@ -328,7 +328,7 @@ impl TorrentStatus {
     }
 
     pub const fn can_transition_to(self, next: Self) -> bool {
-        if self == next {
+        if self as u8 == next as u8 {
             return true;
         }
         match self {
