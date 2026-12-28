@@ -766,8 +766,50 @@ impl SettingsRepository {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_status;
-    use nexus_core::DownloadStatus;
+    use super::{DownloadRepository, parse_status};
+    use crate::Database;
+    use nexus_core::{
+        DownloadProtocol, DownloadStatus, DownloadTask, FilePriority, InfoHash, PieceHash,
+        TorrentFile, TorrentMetadata, TorrentVersion, TrackerInfo,
+    };
+
+    fn torrent_metadata() -> TorrentMetadata {
+        TorrentMetadata {
+            info_hash: InfoHash::from_bytes([7; 20]),
+            name: "example".to_owned(),
+            version: TorrentVersion::V1,
+            piece_length: 4,
+            pieces: vec![PieceHash::V1([9; 20])],
+            files: vec![TorrentFile {
+                path: "data.bin".to_owned(),
+                size: 4,
+                offset: 0,
+                priority: FilePriority::Normal,
+                selected: true,
+                padding: false,
+            }],
+            trackers: vec![TrackerInfo {
+                url: "udp://tracker.example:80/announce".to_owned(),
+                tier: 0,
+            }],
+            magnet_uri: None,
+            total_size: 4,
+        }
+    }
+
+    async fn repository_with_task() -> (Database, DownloadRepository, DownloadTask) {
+        let database = Database::connect(":memory:").await.unwrap();
+        let repository = DownloadRepository::new(database.clone());
+        let task = DownloadTask::new(
+            "example",
+            "magnet:?xt=urn:btih:0102030405060708090a0b0c0d0e0f1011121314",
+            DownloadProtocol::BitTorrent,
+            "downloads",
+        )
+        .unwrap();
+        repository.insert_task(&task).await.unwrap();
+        (database, repository, task)
+    }
 
     #[test]
     fn stored_status_names_are_explicit() {
@@ -776,5 +818,63 @@ mod tests {
             DownloadStatus::Downloading
         );
         assert!(parse_status("unknown").is_err());
+    }
+
+    #[tokio::test]
+    async fn torrent_metadata_round_trip_replaces_rows() {
+        let (database, repository, task) = repository_with_task().await;
+        let metadata = torrent_metadata();
+        repository
+            .save_torrent_metadata(task.id, &metadata, Some(b"original metainfo"))
+            .await
+            .unwrap();
+        let loaded = repository
+            .load_torrent_metadata(task.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(loaded.metadata, metadata);
+        assert_eq!(loaded.metainfo.as_deref(), Some(b"original metainfo".as_slice()));
+
+        let mut replacement = metadata;
+        replacement.files[0].selected = false;
+        repository
+            .save_torrent_metadata(task.id, &replacement, None)
+            .await
+            .unwrap();
+        let loaded = repository
+            .load_torrent_metadata(task.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(loaded.metadata, replacement);
+        assert_eq!(loaded.metainfo, None);
+        database.close().await;
+    }
+
+    #[tokio::test]
+    async fn torrent_metadata_rejects_corrupt_paths_and_cascades_with_task() {
+        let (database, repository, task) = repository_with_task().await;
+        let metadata = torrent_metadata();
+        repository
+            .save_torrent_metadata(task.id, &metadata, None)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE torrent_files SET path = '../escape' WHERE task_id = ?")
+            .bind(task.id.to_string())
+            .execute(database.pool())
+            .await
+            .unwrap();
+        assert!(repository.load_torrent_metadata(task.id).await.is_err());
+
+        // Restore a valid row before checking the foreign-key cascade.
+        sqlx::query("UPDATE torrent_files SET path = 'data.bin' WHERE task_id = ?")
+            .bind(task.id.to_string())
+            .execute(database.pool())
+            .await
+            .unwrap();
+        assert!(repository.delete_task(task.id).await.unwrap());
+        assert!(repository.load_torrent_metadata(task.id).await.unwrap().is_none());
+        database.close().await;
     }
 }

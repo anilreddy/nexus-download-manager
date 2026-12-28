@@ -243,7 +243,8 @@ impl TorrentEngine {
     /// Restore NEXUS task records to handles already restored by the session,
     /// adding missing nonterminal torrents in a paused state. Active records
     /// are never started automatically during recovery. Missing terminal
-    /// records remain saved without creating a new upstream torrent.
+    /// records remain saved without creating a new upstream torrent. Saved
+    /// metainfo takes precedence over fetching the original source again.
     pub async fn recover(
         &self,
         tasks: Vec<DownloadTask>,
@@ -256,26 +257,78 @@ impl TorrentEngine {
                 continue;
             }
             let source = parse_source(&task.source_uri).map_err(engine_error)?;
-            let info_hash = match &source {
-                TorrentSource::Magnet(magnet) => magnet.info_hash,
-                _ => {
-                    let bytes = read_source_bytes(&source, &self.client)
-                        .await
-                        .map_err(engine_error)?
-                        .ok_or_else(|| EngineError::Internal("missing metainfo".to_owned()))?;
-                    parse_metainfo(&bytes).map_err(engine_error)?.info_hash
+            let source_info_hash = match &source {
+                TorrentSource::Magnet(magnet) => Some(magnet.info_hash),
+                _ => None,
+            };
+            let stored = match &self.repository {
+                Some(repository) => repository
+                    .load_torrent_metadata(task.id)
+                    .await
+                    .map_err(engine_error)?,
+                None => None,
+            };
+            if let Some(stored) = &stored {
+                if source_info_hash.is_some_and(|hash| hash != stored.metadata.info_hash) {
+                    return Err(EngineError::Internal(
+                        "saved torrent metadata does not match the task source".to_owned(),
+                    ));
                 }
+                if let Some(bytes) = &stored.metainfo {
+                    let parsed = parse_metainfo(bytes).map_err(engine_error)?;
+                    if parsed.info_hash != stored.metadata.info_hash {
+                        return Err(EngineError::Internal(
+                            "saved metainfo does not match the torrent metadata".to_owned(),
+                        ));
+                    }
+                }
+            }
+            let terminal = matches!(
+                task.status,
+                DownloadStatus::Completed | DownloadStatus::Failed | DownloadStatus::Cancelled
+            );
+            let info_hash = if let Some(stored) = &stored {
+                stored.metadata.info_hash
+            } else if let Some(hash) = source_info_hash {
+                hash
+            } else {
+                let bytes = match read_source_bytes(&source, &self.client).await {
+                    Ok(Some(bytes)) => bytes,
+                    Ok(None) => {
+                        return Err(EngineError::Internal("missing metainfo".to_owned()));
+                    }
+                    Err(error) if terminal => {
+                        // A failed/completed record is still useful metadata
+                        // even when its original source is no longer available.
+                        tracing::warn!(task_id = %task.id, %error, "retaining terminal torrent without source");
+                        recovered.push(task);
+                        continue;
+                    }
+                    Err(error) => return Err(engine_error(error)),
+                };
+                parse_metainfo(&bytes).map_err(engine_error)?.info_hash
             };
             let existing = self.session_handle(info_hash);
             if let Some(handle) = existing {
-                let restore_paused = !matches!(
-                    task.status,
-                    DownloadStatus::Completed | DownloadStatus::Failed | DownloadStatus::Cancelled
-                );
-                if restore_paused && !handle.is_paused() {
+                if stored.is_none() && let Some(repository) = &self.repository {
+                    let bytes = handle
+                        .with_metadata(|metadata| metadata.torrent_bytes.clone().to_vec())
+                        .map_err(engine_error)?;
+                    let parsed = parse_metainfo(&bytes).map_err(engine_error)?;
+                    if parsed.info_hash != info_hash {
+                        return Err(EngineError::Internal(
+                            "restored handle has unexpected torrent metadata".to_owned(),
+                        ));
+                    }
+                    repository
+                        .save_torrent_metadata(task.id, &parsed.metadata, Some(&bytes))
+                        .await
+                        .map_err(engine_error)?;
+                }
+                if !terminal && !handle.is_paused() {
                     self.session.pause(&handle).await.map_err(engine_error)?;
                 }
-                if restore_paused {
+                if !terminal {
                     task.status = DownloadStatus::Paused;
                     task.updated_at = nexus_core::Timestamp::now();
                 }
@@ -285,16 +338,15 @@ impl TorrentEngine {
                 self.spawn_monitor(task.id);
                 recovered.push(task);
             } else {
-                if matches!(
-                    task.status,
-                    DownloadStatus::Completed | DownloadStatus::Failed
-                ) {
+                if terminal {
                     recovered.push(task);
                     continue;
                 }
                 task.status = DownloadStatus::Paused;
                 task.updated_at = nexus_core::Timestamp::now();
-                self.add_task(task.clone(), true, true, false).await?;
+                let metainfo = stored.and_then(|stored| stored.metainfo);
+                self.add_task_with_metainfo(task.clone(), true, true, false, metainfo)
+                    .await?;
                 recovered.push(task);
             }
         }
@@ -303,10 +355,22 @@ impl TorrentEngine {
 
     async fn add_task(
         &self,
+        task: DownloadTask,
+        overwrite: bool,
+        start_paused: bool,
+        persist: bool,
+    ) -> Result<(), EngineError> {
+        self.add_task_with_metainfo(task, overwrite, start_paused, persist, None)
+            .await
+    }
+
+    async fn add_task_with_metainfo(
+        &self,
         mut task: DownloadTask,
         overwrite: bool,
         start_paused: bool,
         persist: bool,
+        recovered_metainfo: Option<Vec<u8>>,
     ) -> Result<(), EngineError> {
         if task.protocol != DownloadProtocol::BitTorrent {
             return Err(EngineError::UnsupportedProtocol(task.protocol));
@@ -330,50 +394,63 @@ impl TorrentEngine {
                 if self.session_handle(magnet.info_hash).is_some() {
                     return Err(EngineError::InvalidState);
                 }
-                let resolution_options = AddTorrentOptions {
-                    list_only: true,
-                    paused: true,
-                    output_folder: Some(destination.clone()),
-                    only_files: magnet.only_files.clone(),
-                    peer_limit: Some(config.max_connections_per_torrent as usize),
-                    ratelimits: limits_config(&config)
-                        .map_err(|error| EngineError::Internal(error.to_string()))?,
-                    ..Default::default()
-                };
-                let response = tokio::time::timeout(
-                    MAGNET_RESOLUTION_TIMEOUT,
-                    self.session.add_torrent(
-                        AddTorrent::from_url(magnet.uri.clone()),
-                        Some(resolution_options),
-                    ),
-                )
-                .await
-                .map_err(|_| {
-                    EngineError::Internal("timed out while resolving magnet metadata".to_owned())
-                })?
-                .map_err(engine_error)?;
-                let listed = match response {
-                    AddTorrentResponse::ListOnly(listed) => listed,
-                    AddTorrentResponse::AlreadyManaged(_, _) => {
-                        return Err(EngineError::InvalidState);
-                    }
-                    AddTorrentResponse::Added(_, _) => {
-                        return Err(EngineError::Internal(
-                            "list-only magnet resolution started a managed torrent".to_owned(),
-                        ));
-                    }
-                };
-                (
-                    listed.torrent_bytes.to_vec(),
-                    Some(magnet.info_hash),
-                    magnet.only_files,
-                )
+                if let Some(bytes) = recovered_metainfo {
+                    (
+                        bytes,
+                        Some(magnet.info_hash),
+                        magnet.only_files.clone(),
+                    )
+                } else {
+                    let resolution_options = AddTorrentOptions {
+                        list_only: true,
+                        paused: true,
+                        output_folder: Some(destination.clone()),
+                        only_files: magnet.only_files.clone(),
+                        peer_limit: Some(config.max_connections_per_torrent as usize),
+                        ratelimits: limits_config(&config)
+                            .map_err(|error| EngineError::Internal(error.to_string()))?,
+                        ..Default::default()
+                    };
+                    let response = tokio::time::timeout(
+                        MAGNET_RESOLUTION_TIMEOUT,
+                        self.session.add_torrent(
+                            AddTorrent::from_url(magnet.uri.clone()),
+                            Some(resolution_options),
+                        ),
+                    )
+                    .await
+                    .map_err(|_| {
+                        EngineError::Internal(
+                            "timed out while resolving magnet metadata".to_owned(),
+                        )
+                    })?
+                    .map_err(engine_error)?;
+                    let listed = match response {
+                        AddTorrentResponse::ListOnly(listed) => listed,
+                        AddTorrentResponse::AlreadyManaged(_, _) => {
+                            return Err(EngineError::InvalidState);
+                        }
+                        AddTorrentResponse::Added(_, _) => {
+                            return Err(EngineError::Internal(
+                                "list-only magnet resolution started a managed torrent".to_owned(),
+                            ));
+                        }
+                    };
+                    (
+                        listed.torrent_bytes.to_vec(),
+                        Some(magnet.info_hash),
+                        magnet.only_files,
+                    )
+                }
             }
             other => {
-                let bytes = read_source_bytes(&other, &self.client)
-                    .await
-                    .map_err(engine_error)?
-                    .ok_or_else(|| EngineError::Internal("missing metainfo".to_owned()))?;
+                let bytes = match recovered_metainfo {
+                    Some(bytes) => bytes,
+                    None => read_source_bytes(&other, &self.client)
+                        .await
+                        .map_err(engine_error)?
+                        .ok_or_else(|| EngineError::Internal("missing metainfo".to_owned()))?,
+                };
                 (bytes, None, None)
             }
         };
@@ -444,19 +521,18 @@ impl TorrentEngine {
         if persist && let Some(repository) = &self.repository {
             repository.insert_task(&task).await.map_err(engine_error)?;
         }
-        if let Some(repository) = &self.repository {
-            if let Err(error) = repository
+        if let Some(repository) = &self.repository
+            && let Err(error) = repository
                 .save_torrent_metadata(task.id, &parsed.metadata, Some(&bytes))
                 .await
-            {
-                // A newly inserted task must not be left without the metadata
-                // needed to recover it after a restart. Existing tasks are
-                // retained and reported as a failed metadata update.
-                if persist {
-                    let _ = repository.delete_task(task.id).await;
-                }
-                return Err(engine_error(error));
+        {
+            // A newly inserted task must not be left without the metadata
+            // needed to recover it after a restart. Existing tasks are
+            // retained and reported as a failed metadata update.
+            if persist {
+                let _ = repository.delete_task(task.id).await;
             }
+            return Err(engine_error(error));
         }
         let _ = self
             .events
@@ -647,6 +723,20 @@ impl TorrentEngine {
         Err(EngineError::TaskNotFound(task_id))
     }
 
+    async fn delete_handle(&self, handle: &ManagedTorrent) -> Result<(), EngineError> {
+        // librqbit 9.1.0 expects resolved metadata in Session::delete and
+        // panics otherwise. Keep unresolved magnets out of that code path.
+        if handle.with_metadata(|_| ()).is_err() {
+            return Err(EngineError::Internal(
+                "cannot delete a torrent whose magnet metadata is unresolved".to_owned(),
+            ));
+        }
+        self.session
+            .delete(TorrentIdOrHash::Id(handle.id()), false)
+            .await
+            .map_err(engine_error)
+    }
+
     fn session_handle(&self, info_hash: InfoHash) -> Option<Arc<ManagedTorrent>> {
         self.session.with_torrents(|torrents| {
             for (_, handle) in torrents {
@@ -717,10 +807,7 @@ impl DownloadEngine for TorrentEngine {
         }
         if original.status == DownloadStatus::Failed {
             if let Some(handle) = self.handles.read().await.get(&task_id).cloned() {
-                self.session
-                    .delete(TorrentIdOrHash::Id(handle.id()), false)
-                    .await
-                    .map_err(engine_error)?;
+                self.delete_handle(&handle).await?;
             }
             self.handles.write().await.remove(&task_id);
             self.speeds.write().await.remove(&task_id);
@@ -770,10 +857,7 @@ impl DownloadEngine for TorrentEngine {
     async fn cancel(&self, task_id: Uuid) -> Result<(), EngineError> {
         let mut task = self.task(task_id).await?;
         if let Some(handle) = self.handles.read().await.get(&task_id).cloned() {
-            self.session
-                .delete(TorrentIdOrHash::Id(handle.id()), false)
-                .await
-                .map_err(engine_error)?;
+            self.delete_handle(&handle).await?;
         }
         if task.status != DownloadStatus::Cancelled {
             task.status = DownloadStatus::Cancelled;

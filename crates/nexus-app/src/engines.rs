@@ -133,20 +133,32 @@ impl WorkerEngines {
             .cloned()
             .collect::<Vec<_>>();
         let mut recovered = Vec::new();
+        let mut errors = Vec::new();
         if !http_tasks.is_empty() {
-            recovered.extend(
-                self.http
-                    .recover(http_tasks)
-                    .await
-                    .map_err(|error| EngineError::Internal(error.to_string()))?,
-            );
+            match self.http.recover(http_tasks).await {
+                Ok(tasks) => recovered.extend(tasks),
+                Err(error) => {
+                    tracing::warn!(error = %error, "HTTP startup recovery failed");
+                    errors.push(error.to_string());
+                }
+            }
         }
         if let Some(torrent) = &self.torrent
             && !torrent_tasks.is_empty()
         {
-            recovered.extend(torrent.recover(torrent_tasks).await?);
+            match torrent.recover(torrent_tasks).await {
+                Ok(tasks) => recovered.extend(tasks),
+                Err(error) => {
+                    tracing::warn!(error = %error, "BitTorrent startup recovery failed");
+                    errors.push(error.to_string());
+                }
+            }
         }
-        Ok(recovered)
+        if recovered.is_empty() && !errors.is_empty() {
+            Err(EngineError::Internal(errors.join("; ")))
+        } else {
+            Ok(recovered)
+        }
     }
 
     pub async fn speeds(&self) -> HashMap<Uuid, u64> {
