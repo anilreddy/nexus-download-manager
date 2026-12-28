@@ -7,7 +7,8 @@
 
 use async_trait::async_trait;
 use axum::{
-    extract::{rejection::JsonRejection, State},
+    Json, Router,
+    extract::{State, rejection::JsonRejection},
     http::{
         HeaderValue, Method, StatusCode,
         header::{ACCESS_CONTROL_ALLOW_HEADERS, ACCESS_CONTROL_ALLOW_ORIGIN, ORIGIN, VARY},
@@ -15,7 +16,6 @@ use axum::{
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
-    Json, Router,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -125,7 +125,10 @@ impl fmt::Debug for ValidatedDownload {
             .field("category_id", &self.category_id)
             .field("destination", &self.destination)
             .field("tags", &self.tags)
-            .field("duplicate_key", &self.duplicate_key.as_ref().map(|_| "<redacted>"))
+            .field(
+                "duplicate_key",
+                &self.duplicate_key.as_ref().map(|_| "<redacted>"),
+            )
             .field("headers", &self.headers.keys().collect::<Vec<_>>())
             .finish()
     }
@@ -177,7 +180,10 @@ impl fmt::Debug for DownloadPayload {
             .field("category_id", &self.category_id)
             .field("destination", &self.destination)
             .field("tags", &self.tags)
-            .field("duplicate_key", &self.duplicate_key.as_ref().map(|_| "<redacted>"))
+            .field(
+                "duplicate_key",
+                &self.duplicate_key.as_ref().map(|_| "<redacted>"),
+            )
             .field("headers", &"<redacted>")
             .field("approve_sensitive_headers", &self.approve_sensitive_headers)
             .finish()
@@ -342,7 +348,9 @@ impl BrowserBridge {
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
         {
-            return Err(invalid("bridge token must be 32..=256 safe ASCII characters"));
+            return Err(invalid(
+                "bridge token must be 32..=256 safe ASCII characters",
+            ));
         }
         Ok(Self {
             handler,
@@ -364,14 +372,8 @@ impl BrowserBridge {
         });
         Router::new()
             .route("/v1/health", get(health))
-            .route(
-                "/v1/capture",
-                post(capture).options(preflight),
-            )
-            .route(
-                "/v1/download",
-                post(download).options(preflight),
-            )
+            .route("/v1/capture", post(capture).options(preflight))
+            .route("/v1/download", post(download).options(preflight))
             .layer(axum::extract::DefaultBodyLimit::max(MAX_BODY_BYTES))
             .layer(middleware::from_fn(cors))
             .layer(middleware::from_fn_with_state(state.clone(), authenticate))
@@ -440,7 +442,9 @@ async fn cors(request: axum::extract::Request, next: Next) -> Response {
     let mut response = next.run(request).await;
     if let Some(origin) = origin.filter(|origin| is_extension_origin(origin)) {
         if let Ok(value) = HeaderValue::from_str(&origin) {
-            response.headers_mut().insert(ACCESS_CONTROL_ALLOW_ORIGIN, value);
+            response
+                .headers_mut()
+                .insert(ACCESS_CONTROL_ALLOW_ORIGIN, value);
             response
                 .headers_mut()
                 .insert(VARY, HeaderValue::from_static("Origin"));
@@ -519,7 +523,10 @@ mod tests {
             Ok(())
         }
 
-        async fn submit(&self, _request: ValidatedDownload) -> Result<SubmissionResponse, BridgeError> {
+        async fn submit(
+            &self,
+            _request: ValidatedDownload,
+        ) -> Result<SubmissionResponse, BridgeError> {
             Ok(SubmissionResponse {
                 task_id: Uuid::nil(),
                 duplicate: false,
@@ -575,7 +582,9 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
-        let body = to_bytes(response.into_body(), MAX_BODY_BYTES).await.unwrap();
+        let body = to_bytes(response.into_body(), MAX_BODY_BYTES)
+            .await
+            .unwrap();
         let response: SubmissionResponse = serde_json::from_slice(&body).unwrap();
         assert_eq!(response.task_id, Uuid::nil());
     }
