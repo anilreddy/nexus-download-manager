@@ -8,7 +8,24 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+anyhow.workspace = true
+async-trait.workspace = true
+bencode = { package = "librqbit-bencode", version = "=9.1.0", default-features = false }
+librqbit = { version = "=9.1.0", default-features = false, features = ["rust-tls"] }
+librqbit-core = { version = "=9.1.0", default-features = false, features = ["sha1-ring"] }
 nexus-core.workspace = true
+nexus-platform.workspace = true
+nexus-storage.workspace = true
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
+serde.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url = "2.5"
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile = "3.27.0"
 
 [lints]
 workspace = true

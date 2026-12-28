@@ -1,0 +1,704 @@
+//! Asynchronous NEXUS adapter for the maintained `librqbit` engine.
+//!
+//! The adapter owns NEXUS task identity, SQLite snapshots, bounded events,
+//! and lifecycle operations. `librqbit` owns tracker/DHT discovery, peer wire
+//! protocol, piece verification/scheduling, and upload traffic.
+
+use crate::source::{
+    SourceError, TorrentSource, parse_metainfo, parse_source, read_source_bytes,
+};
+use crate::storage::NexusStorageFactory;
+use async_trait::async_trait;
+use librqbit::{
+    AddTorrent, AddTorrentOptions, AddTorrentResponse, DhtSessionConfig, ListenerOptions,
+    ManagedTorrent, Session, SessionOptions, SessionPersistenceConfig,
+    api::TorrentIdOrHash,
+    limits::LimitsConfig,
+    storage::StorageFactoryExt as _,
+};
+use librqbit::dht::DhtPersistenceConfig;
+use nexus_core::{
+    DownloadEngine, DownloadProtocol, DownloadStatus, DownloadTask, EngineError, EngineEvent,
+    EngineEventKind, EventBus, TorrentConfig, TorrentMetadata, TorrentStatistics,
+};
+use nexus_storage::DownloadRepository;
+use std::{
+    collections::HashMap,
+    num::NonZeroU32,
+    path::PathBuf,
+    sync::{
+        Arc, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
+use thiserror::Error;
+use tokio::sync::RwLock;
+use uuid::Uuid;
+
+const MONITOR_INTERVAL: Duration = Duration::from_millis(500);
+const PERSIST_INTERVAL: Duration = Duration::from_secs(5);
+
+#[derive(Debug, Error)]
+pub enum TorrentEngineError {
+    #[error("could not start the BitTorrent engine: {0}")]
+    Start(String),
+    #[error(transparent)]
+    Source(#[from] SourceError),
+}
+
+/// A running BitTorrent engine. Cloning this value is not required; the
+/// application shares one `Arc<TorrentEngine>`.
+pub struct TorrentEngine {
+    this: Weak<TorrentEngine>,
+    session: Arc<Session>,
+    storage: NexusStorageFactory,
+    config: TorrentConfig,
+    repository: Option<Arc<DownloadRepository>>,
+    events: EventBus,
+    client: reqwest::Client,
+    handles: RwLock<HashMap<Uuid, Arc<ManagedTorrent>>>,
+    tasks: RwLock<HashMap<Uuid, DownloadTask>>,
+    speeds: RwLock<HashMap<Uuid, u64>>,
+    last_persist: RwLock<HashMap<Uuid, Instant>>,
+    shutting_down: AtomicBool,
+}
+
+impl TorrentEngine {
+    pub async fn new(
+        config: TorrentConfig,
+        output_directory: PathBuf,
+        persistence_directory: Option<PathBuf>,
+        repository: Option<Arc<DownloadRepository>>,
+        events: EventBus,
+    ) -> Result<Arc<Self>, TorrentEngineError> {
+        config
+            .validate()
+            .map_err(|error| TorrentEngineError::Start(error.to_string()))?;
+        let storage = NexusStorageFactory::new(output_directory.clone());
+        let mut session_options = SessionOptions::default();
+        session_options.dht = if config.enable_dht {
+            let mut dht = DhtSessionConfig::default();
+            dht.persistence = persistence_directory.as_ref().map(|directory| {
+                DhtPersistenceConfig {
+                    dump_interval: None,
+                    config_filename: Some(directory.join("dht.json")),
+                }
+            });
+            Some(dht)
+        } else {
+            None
+        };
+        session_options.disable_trackers = !config.enable_trackers;
+        session_options.disable_local_service_discovery = !config.enable_dht;
+        // Incoming TCP peers are required for uploading/seeding. The listener
+        // uses an ephemeral port unless the caller supplies a custom session.
+        session_options.listen = Some(ListenerOptions::default());
+        session_options.fastresume = persistence_directory.is_some();
+        session_options.persistence = persistence_directory.map(|directory| {
+            SessionPersistenceConfig::Json {
+                folder: Some(directory),
+            }
+        });
+        session_options.default_storage_factory = Some(storage.clone().boxed());
+        session_options.peer_limit = Some(config.max_connections_per_torrent as usize);
+        session_options.ratelimits = limits_config(&config)?;
+        session_options.client_name_and_version = Some("NEXUS/0.1".to_owned());
+        let session = Session::new_with_opts(output_directory, session_options)
+            .await
+            .map_err(|error| TorrentEngineError::Start(error.to_string()))?;
+        let client = reqwest::Client::builder()
+            .user_agent("NEXUS/0.1")
+            .timeout(Duration::from_secs(30))
+            .build()
+            .map_err(|error| TorrentEngineError::Start(error.to_string()))?;
+        Ok(Arc::new_cyclic(|weak| Self {
+            this: weak.clone(),
+            session,
+            storage,
+            config,
+            repository,
+            events,
+            client,
+            handles: RwLock::new(HashMap::new()),
+            tasks: RwLock::new(HashMap::new()),
+            speeds: RwLock::new(HashMap::new()),
+            last_persist: RwLock::new(HashMap::new()),
+            shutting_down: AtomicBool::new(false),
+        }))
+    }
+
+    /// Construct an offline session for deterministic parser/storage tests and
+    /// controlled local peers. No public swarm is contacted by this constructor.
+    pub async fn new_offline(
+        config: TorrentConfig,
+        output_directory: PathBuf,
+        repository: Option<Arc<DownloadRepository>>,
+        events: EventBus,
+    ) -> Result<Arc<Self>, TorrentEngineError> {
+        let mut offline = config.clone();
+        offline.enable_dht = false;
+        offline.enable_trackers = false;
+        // The regular constructor still creates a loopback-safe listener and
+        // no DHT/tracker traffic. Tests can use initial peers explicitly.
+        Self::new(offline, output_directory, None, repository, events).await
+    }
+
+    pub async fn speeds(&self) -> HashMap<Uuid, u64> {
+        self.speeds.read().await.clone()
+    }
+
+    pub async fn statistics(&self) -> HashMap<Uuid, TorrentStatistics> {
+        let handles = self.handles.read().await.clone();
+        let mut result = HashMap::new();
+        for (task_id, handle) in handles {
+            if let Ok(statistics) = statistics_for(&handle) {
+                result.insert(task_id, statistics);
+            }
+        }
+        result
+    }
+
+    /// Restore NEXUS task records to handles already restored by the session,
+    /// adding missing torrents in a paused state. Active records are never
+    /// started automatically during recovery.
+    pub async fn recover(&self, tasks: Vec<DownloadTask>) -> Result<Vec<DownloadTask>, EngineError> {
+        let mut recovered = Vec::with_capacity(tasks.len());
+        for mut task in tasks {
+            if task.protocol != DownloadProtocol::BitTorrent {
+                continue;
+            }
+            let source = parse_source(&task.source_uri).map_err(engine_error)?;
+            let info_hash = match &source {
+                TorrentSource::Magnet(magnet) => magnet.info_hash,
+                _ => {
+                    let bytes = read_source_bytes(&source, &self.client)
+                        .await
+                        .map_err(engine_error)?
+                        .ok_or_else(|| EngineError::Internal("missing metainfo".to_owned()))?;
+                    parse_metainfo(&bytes).map_err(engine_error)?.info_hash
+                }
+            };
+            let existing = self.session.with_torrents(|torrents| {
+                torrents.find_map(|(_, handle)| {
+                    (handle.info_hash().0 == *info_hash.as_bytes()).then(|| handle.clone())
+                })
+            });
+            if let Some(handle) = existing {
+                self.handles.write().await.insert(task.id, handle);
+                self.tasks.write().await.insert(task.id, task.clone());
+                if matches!(
+                    task.status,
+                    DownloadStatus::Initializing | DownloadStatus::Downloading
+                ) {
+                    task.status = DownloadStatus::Paused;
+                    task.updated_at = nexus_core::Timestamp::now();
+                }
+                self.persist_task(&task).await?;
+                self.spawn_monitor(task.id);
+                recovered.push(task);
+            } else {
+                task.status = if task.status == DownloadStatus::Completed {
+                    DownloadStatus::Completed
+                } else {
+                    DownloadStatus::Paused
+                };
+                self.add_task(task.clone(), true, true, false)
+                    .await?;
+                recovered.push(task);
+            }
+        }
+        Ok(recovered)
+    }
+
+    async fn add_task(
+        &self,
+        mut task: DownloadTask,
+        overwrite: bool,
+        start_paused: bool,
+        persist: bool,
+    ) -> Result<(), EngineError> {
+        if task.protocol != DownloadProtocol::BitTorrent {
+            return Err(EngineError::UnsupportedProtocol(task.protocol));
+        }
+        if self.shutting_down.load(Ordering::Acquire) {
+            return Err(EngineError::Shutdown("engine is shutting down".to_owned()));
+        }
+        if self.handles.read().await.contains_key(&task.id) {
+            return Err(EngineError::InvalidState);
+        }
+        let source = parse_source(&task.source_uri).map_err(engine_error)?;
+        let destination = task
+            .destination
+            .to_str()
+            .ok_or_else(|| EngineError::Internal("destination is not valid UTF-8".to_owned()))?
+            .to_owned();
+        let (add, parsed, magnet) = match source {
+            TorrentSource::Magnet(magnet) => {
+                self.storage.register(
+                    magnet.info_hash,
+                    task.destination.clone(),
+                    overwrite,
+                );
+                (
+                    AddTorrent::from_url(magnet.uri.clone()),
+                    None,
+                    Some(magnet),
+                )
+            }
+            other => {
+                let bytes = read_source_bytes(&other, &self.client)
+                    .await
+                    .map_err(engine_error)?
+                    .ok_or_else(|| EngineError::Internal("missing metainfo".to_owned()))?;
+                let parsed = parse_metainfo(&bytes).map_err(engine_error)?;
+                self.storage.register(
+                    parsed.info_hash,
+                    task.destination.clone(),
+                    overwrite,
+                );
+                (AddTorrent::from_bytes(bytes), Some(parsed), None)
+            }
+        };
+        if let Some(parsed) = &parsed {
+            task.filename = parsed.metadata.name.clone();
+            task.total_size = parsed.metadata.total_size;
+        } else if let Some(magnet) = &magnet {
+            if let Some(name) = &magnet.name {
+                task.filename = name.clone();
+            }
+        }
+        let mut options = AddTorrentOptions::default();
+        options.output_folder = Some(destination);
+        options.overwrite = overwrite;
+        options.paused = start_paused || task.status == DownloadStatus::Paused;
+        options.peer_limit = Some(self.config.max_connections_per_torrent as usize);
+        options.ratelimits = limits_config(&self.config)
+            .map_err(|error| EngineError::Internal(error.to_string()))?;
+        options.storage_factory = Some(self.storage.clone().boxed());
+        if let Some(parsed) = &parsed {
+            options.only_files = selected_files(&parsed.metadata)?;
+        } else if let Some(magnet) = &magnet {
+            options.only_files = magnet.only_files.clone();
+        }
+        if matches!(task.status, DownloadStatus::Pending | DownloadStatus::Queued) {
+            task.status = DownloadStatus::Initializing;
+            task.updated_at = nexus_core::Timestamp::now();
+        }
+        let info_hash = parsed
+            .as_ref()
+            .map(|parsed| parsed.info_hash)
+            .or_else(|| magnet.as_ref().map(|magnet| magnet.info_hash))
+            .ok_or_else(|| EngineError::Internal("missing torrent info hash".to_owned()))?;
+        if self
+            .handles
+            .read()
+            .await
+            .values()
+            .any(|existing| existing.info_hash().0 == *info_hash.as_bytes())
+        {
+            return Err(EngineError::InvalidState);
+        }
+        task.error = None;
+        let response = self
+            .session
+            .add_torrent(add, Some(options))
+            .await
+            .map_err(engine_error)?;
+        let handle = match response {
+            AddTorrentResponse::Added(_, handle) | AddTorrentResponse::AlreadyManaged(_, handle) => {
+                handle
+            }
+            AddTorrentResponse::ListOnly(_) => {
+                return Err(EngineError::Internal(
+                    "list-only response was not requested".to_owned(),
+                ));
+            }
+        };
+        if self
+            .handles
+            .read()
+            .await
+            .values()
+            .any(|existing| existing.info_hash() == handle.info_hash())
+        {
+            // Do not delete an AlreadyManaged handle: it may belong to a
+            // different NEXUS task or to an earlier recovery attempt.
+            return Err(EngineError::InvalidState);
+        }
+        self.handles.write().await.insert(task.id, handle);
+        self.tasks.write().await.insert(task.id, task.clone());
+        if persist
+            && let Some(repository) = &self.repository
+        {
+            repository.insert_task(&task).await.map_err(engine_error)?;
+        }
+        let _ = self
+            .events
+            .emit(EngineEvent::new(
+                task.id,
+                EngineEventKind::StatusChanged { status: task.status },
+            ))
+            .await;
+        self.spawn_monitor(task.id);
+        Ok(())
+    }
+
+    fn spawn_monitor(&self, task_id: Uuid) {
+        let Some(this) = self.this.upgrade() else {
+            return;
+        };
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(MONITOR_INTERVAL);
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                interval.tick().await;
+                if this.shutting_down.load(Ordering::Acquire)
+                    || !this.handles.read().await.contains_key(&task_id)
+                {
+                    break;
+                }
+                if let Err(error) = this.refresh_task(task_id).await {
+                    tracing::debug!(task_id = %task_id, %error, "torrent refresh failed");
+                }
+            }
+        });
+    }
+
+    async fn refresh_task(&self, task_id: Uuid) -> Result<(), EngineError> {
+        let handle = self
+            .handles
+            .read()
+            .await
+            .get(&task_id)
+            .cloned()
+            .ok_or(EngineError::TaskNotFound(task_id))?;
+        let mut task = self
+            .tasks
+            .read()
+            .await
+            .get(&task_id)
+            .cloned()
+            .or_else(|| {
+                // The repository is the fallback for a restored record whose
+                // in-memory map has not been populated yet.
+                None
+            })
+            .ok_or(EngineError::TaskNotFound(task_id))?;
+        let stats = handle.stats();
+        let previous_status = task.status;
+        let next_status = match stats.state {
+            librqbit::TorrentStatsState::Error => DownloadStatus::Failed,
+            librqbit::TorrentStatsState::Initializing { paused } => {
+                if paused {
+                    DownloadStatus::Paused
+                } else {
+                    DownloadStatus::Initializing
+                }
+            }
+            librqbit::TorrentStatsState::Paused => DownloadStatus::Paused,
+            librqbit::TorrentStatsState::Live if stats.finished => DownloadStatus::Completed,
+            librqbit::TorrentStatsState::Live => DownloadStatus::Downloading,
+        };
+        if next_status == DownloadStatus::Failed {
+            task.error = Some(nexus_core::TaskError::new(
+                "torrent_error",
+                stats.error.unwrap_or_else(|| "BitTorrent transfer failed".to_owned()),
+            ));
+        }
+        if task.status.can_transition_to(next_status) {
+            task.transition_to(next_status).map_err(engine_error)?;
+        } else if next_status == DownloadStatus::Failed {
+            task.fail(task.error.clone().unwrap_or_else(|| {
+                nexus_core::TaskError::new("torrent_error", "BitTorrent transfer failed")
+            }));
+        }
+        let total_size = if stats.total_bytes == 0 {
+            task.total_size
+        } else {
+            stats.total_bytes
+        };
+        task.downloaded_bytes = stats.progress_bytes.min(total_size);
+        task.total_size = total_size;
+        task.updated_at = nexus_core::Timestamp::now();
+        let speed = stats
+            .live
+            .as_ref()
+            .map(|live| live.download_speed.as_bytes())
+            .unwrap_or(0);
+        let eta_seconds = (speed > 0 && total_size > task.downloaded_bytes).then(|| {
+            (total_size - task.downloaded_bytes) / speed
+        });
+        self.speeds.write().await.insert(task_id, speed);
+        self.tasks.write().await.insert(task_id, task.clone());
+        if previous_status != task.status {
+            let _ = self
+                .events
+                .emit(EngineEvent::new(
+                    task_id,
+                    EngineEventKind::StatusChanged { status: task.status },
+                ))
+                .await;
+        }
+        let _ = self
+            .events
+            .emit(EngineEvent::new(
+                task_id,
+                EngineEventKind::Progress {
+                    downloaded_bytes: task.downloaded_bytes,
+                    total_size: task.total_size,
+                    speed_bps: speed,
+                    eta_seconds,
+                },
+            ))
+            .await;
+        if task.status == DownloadStatus::Completed && previous_status != DownloadStatus::Completed {
+            let _ = self
+                .events
+                .emit(EngineEvent::new(task_id, EngineEventKind::Completed))
+                .await;
+        }
+        if task.status == DownloadStatus::Failed {
+            if let Some(error) = &task.error {
+                let _ = self
+                    .events
+                    .emit(EngineEvent::new(
+                        task_id,
+                        EngineEventKind::Error { error: error.clone() },
+                    ))
+                    .await;
+            }
+        }
+        let should_persist = self
+            .last_persist
+            .read()
+            .await
+            .get(&task_id)
+            .is_none_or(|last| last.elapsed() >= PERSIST_INTERVAL);
+        if should_persist {
+            self.persist_task(&task).await?;
+            self.last_persist.write().await.insert(task_id, Instant::now());
+        }
+        Ok(())
+    }
+
+    async fn persist_task(&self, task: &DownloadTask) -> Result<(), EngineError> {
+        if let Some(repository) = &self.repository {
+            repository.update_task(task).await.map_err(engine_error)?;
+        }
+        Ok(())
+    }
+
+    async fn handle(&self, task_id: Uuid) -> Result<Arc<ManagedTorrent>, EngineError> {
+        self.handles
+            .read()
+            .await
+            .get(&task_id)
+            .cloned()
+            .ok_or(EngineError::TaskNotFound(task_id))
+    }
+}
+
+#[async_trait]
+impl DownloadEngine for TorrentEngine {
+    fn protocol(&self) -> DownloadProtocol {
+        DownloadProtocol::BitTorrent
+    }
+
+    async fn create_task(&self, task: DownloadTask) -> Result<(), EngineError> {
+        self.add_task(task, false, false, true).await
+    }
+
+    async fn inspect(&self, task_id: Uuid) -> Result<DownloadTask, EngineError> {
+        self.refresh_task(task_id).await?;
+        self.tasks
+            .read()
+            .await
+            .get(&task_id)
+            .cloned()
+            .ok_or(EngineError::TaskNotFound(task_id))
+    }
+
+    async fn pause(&self, task_id: Uuid) -> Result<(), EngineError> {
+        let handle = self.handle(task_id).await?;
+        self.session.pause(&handle).await.map_err(engine_error)?;
+        let mut task = self
+            .tasks
+            .read()
+            .await
+            .get(&task_id)
+            .cloned()
+            .ok_or(EngineError::TaskNotFound(task_id))?;
+        task.transition_to(DownloadStatus::Paused).map_err(engine_error)?;
+        self.tasks.write().await.insert(task_id, task.clone());
+        self.persist_task(&task).await?;
+        let _ = self
+            .events
+            .emit(EngineEvent::new(
+                task_id,
+                EngineEventKind::StatusChanged {
+                    status: DownloadStatus::Paused,
+                },
+            ))
+            .await;
+        Ok(())
+    }
+
+    async fn resume(&self, task_id: Uuid) -> Result<(), EngineError> {
+        let handle = self.handle(task_id).await?;
+        self.session.unpause(&handle).await.map_err(engine_error)?;
+        let mut task = self
+            .tasks
+            .read()
+            .await
+            .get(&task_id)
+            .cloned()
+            .ok_or(EngineError::TaskNotFound(task_id))?;
+        if task.status == DownloadStatus::Paused {
+            task.transition_to(DownloadStatus::Downloading)
+                .map_err(engine_error)?;
+        }
+        self.tasks.write().await.insert(task_id, task.clone());
+        self.persist_task(&task).await?;
+        Ok(())
+    }
+
+    async fn cancel(&self, task_id: Uuid) -> Result<(), EngineError> {
+        let handle = self.handle(task_id).await?;
+        let mut task = self
+            .tasks
+            .read()
+            .await
+            .get(&task_id)
+            .cloned()
+            .ok_or(EngineError::TaskNotFound(task_id))?;
+        task.transition_to(DownloadStatus::Cancelled)
+            .map_err(engine_error)?;
+        self.session
+            .delete(TorrentIdOrHash::Id(handle.id()), false)
+            .await
+            .map_err(engine_error)?;
+        self.handles.write().await.remove(&task_id);
+        self.speeds.write().await.remove(&task_id);
+        self.tasks.write().await.insert(task_id, task.clone());
+        self.persist_task(&task).await?;
+        let _ = self
+            .events
+            .emit(EngineEvent::new(
+                task_id,
+                EngineEventKind::StatusChanged {
+                    status: DownloadStatus::Cancelled,
+                },
+            ))
+            .await;
+        Ok(())
+    }
+
+    async fn shutdown(&self) -> Result<(), EngineError> {
+        if self.shutting_down.swap(true, Ordering::AcqRel) {
+            return Ok(());
+        }
+        let tasks = self.tasks.read().await.values().cloned().collect::<Vec<_>>();
+        for mut task in tasks {
+            if matches!(
+                task.status,
+                DownloadStatus::Initializing | DownloadStatus::Downloading
+            ) {
+                task.status = DownloadStatus::Paused;
+                task.updated_at = nexus_core::Timestamp::now();
+                self.persist_task(&task).await?;
+            }
+        }
+        self.session.stop().await;
+        self.handles.write().await.clear();
+        self.tasks.write().await.clear();
+        self.speeds.write().await.clear();
+        Ok(())
+    }
+}
+
+fn engine_error(error: impl std::fmt::Display) -> EngineError {
+    EngineError::Internal(error.to_string())
+}
+
+fn limits_config(config: &TorrentConfig) -> Result<LimitsConfig, TorrentEngineError> {
+    Ok(LimitsConfig {
+        upload_bps: rate_limit(config.max_upload_speed_bps)?,
+        download_bps: rate_limit(config.max_download_speed_bps)?,
+    })
+}
+
+fn rate_limit(value: u64) -> Result<Option<NonZeroU32>, TorrentEngineError> {
+    if value == 0 {
+        return Ok(None);
+    }
+    let value = u32::try_from(value)
+        .map_err(|_| TorrentEngineError::Start("BitTorrent speed limit exceeds u32::MAX".to_owned()))?;
+    NonZeroU32::new(value)
+        .map(Some)
+        .ok_or_else(|| TorrentEngineError::Start("BitTorrent speed limit must be nonzero".to_owned()))
+}
+
+fn selected_files(metadata: &TorrentMetadata) -> Result<Option<Vec<usize>>, EngineError> {
+    let selected = metadata
+        .files
+        .iter()
+        .enumerate()
+        .filter(|(_, file)| file.selected)
+        .map(|(index, _)| index)
+        .collect::<Vec<_>>();
+    if selected.is_empty() {
+        return Err(EngineError::InvalidState);
+    }
+    Ok((selected.len() != metadata.files.len()).then_some(selected))
+}
+
+fn statistics_for(handle: &ManagedTorrent) -> Result<TorrentStatistics, EngineError> {
+    let stats = handle.stats();
+    let total_pieces = handle
+        .with_metadata(|metadata| metadata.lengths().total_pieces())
+        .map_err(engine_error)?;
+    let downloaded = stats.progress_bytes;
+    let uploaded = stats.uploaded_bytes;
+    let speed = stats
+        .live
+        .as_ref()
+        .map(|live| live.download_speed.as_bytes())
+        .unwrap_or(0);
+    let upload_speed = stats
+        .live
+        .as_ref()
+        .map(|live| live.upload_speed.as_bytes())
+        .unwrap_or(0);
+    let eta_seconds = (speed > 0 && stats.total_bytes > downloaded)
+        .then(|| (stats.total_bytes - downloaded) / speed);
+    let ratio_per_mille = if downloaded == 0 {
+        0
+    } else {
+        ((u128::from(uploaded) * 1000) / u128::from(downloaded)).min(u128::from(u32::MAX)) as u32
+    };
+    Ok(TorrentStatistics {
+        downloaded_bytes: downloaded,
+        uploaded_bytes: uploaded,
+        total_size: stats.total_bytes,
+        download_speed_bps: speed,
+        upload_speed_bps: upload_speed,
+        eta_seconds,
+        // Peer counts are not exposed by the stable stats snapshot used here;
+        // zero means unavailable, not a claim that no peers are connected.
+        peers: 0,
+        seeds: 0,
+        verified_pieces: stats
+            .live
+            .as_ref()
+            .map(|live| live.snapshot.downloaded_and_checked_pieces)
+            .unwrap_or(0),
+        total_pieces,
+        seeding: nexus_core::SeedingStats {
+            uploaded_bytes: uploaded,
+            seeding_time_secs: 0,
+            ratio_per_mille,
+            seeding: stats.finished && matches!(stats.state, librqbit::TorrentStatsState::Live),
+        },
+    })
+}

@@ -33,18 +33,75 @@ impl DownloadProtocol {
 
     /// Infer a protocol from a source URI without performing network I/O.
     /// This is deliberately a small metadata validator, not a URL resolver.
+    /// HTTP(S) URLs ending in `.torrent` are BitTorrent metadata sources;
+    /// callers which explicitly want the HTTP engine can use
+    /// [`DownloadProtocol::accepts_source`] to retain that compatibility.
     pub fn from_source_uri(source: &str) -> Option<Self> {
         let source = source.trim().to_ascii_lowercase();
         if let Some(rest) = source.strip_prefix("https://") {
-            valid_web_authority(rest).then_some(Self::Https)
+            if !valid_web_authority(rest) {
+                return None;
+            }
+            Some(if is_torrent_web_source(rest) {
+                Self::BitTorrent
+            } else {
+                Self::Https
+            })
         } else if let Some(rest) = source.strip_prefix("http://") {
-            valid_web_authority(rest).then_some(Self::Http)
+            if !valid_web_authority(rest) {
+                return None;
+            }
+            Some(if is_torrent_web_source(rest) {
+                Self::BitTorrent
+            } else {
+                Self::Http
+            })
+        } else if let Some(rest) = source.strip_prefix("file://") {
+            is_torrent_file_source(rest).then_some(Self::BitTorrent)
         } else if valid_magnet_source(&source) {
             Some(Self::BitTorrent)
         } else {
             None
         }
     }
+
+    /// Check whether an explicitly selected engine accepts a source. The
+    /// HTTP exception is intentional: existing API users and old SQLite rows
+    /// may explicitly download a `.torrent` URL as an ordinary HTTP file.
+    pub fn accepts_source(self, source: &str) -> bool {
+        let inferred = Self::from_source_uri(source);
+        if inferred == Some(self) {
+            return true;
+        }
+        let source = source.trim().to_ascii_lowercase();
+        let scheme_matches = match self {
+            Self::Http => source.starts_with("http://"),
+            Self::Https => source.starts_with("https://"),
+            Self::BitTorrent => false,
+        };
+        scheme_matches && inferred == Some(Self::BitTorrent) && is_torrent_web_source(&source)
+    }
+}
+
+fn is_torrent_web_source(source: &str) -> bool {
+    let source = source.trim().to_ascii_lowercase();
+    let rest = source
+        .strip_prefix("https://")
+        .or_else(|| source.strip_prefix("http://"))
+        .unwrap_or(&source);
+    rest.split(['?', '#'])
+        .next()
+        .is_some_and(|path| path.ends_with(".torrent"))
+}
+
+fn is_torrent_file_source(source: &str) -> bool {
+    let source = source.trim().to_ascii_lowercase();
+    !source.is_empty()
+        && !source.chars().any(char::is_whitespace)
+        && source
+            .split(['?', '#'])
+            .next()
+            .is_some_and(|path| path.ends_with(".torrent"))
 }
 
 fn valid_web_authority(rest: &str) -> bool {
@@ -114,6 +171,15 @@ mod tests {
             Some(DownloadProtocol::BitTorrent)
         );
         assert_eq!(DownloadProtocol::from_source_uri("file:///tmp/a"), None);
+        assert_eq!(
+            DownloadProtocol::from_source_uri("https://example.com/file.torrent"),
+            Some(DownloadProtocol::BitTorrent)
+        );
+        assert_eq!(
+            DownloadProtocol::from_source_uri("file:///tmp/file.torrent"),
+            Some(DownloadProtocol::BitTorrent)
+        );
+        assert!(DownloadProtocol::Https.accepts_source("https://example.com/file.torrent"));
         assert_eq!(DownloadProtocol::from_source_uri("https://"), None);
         assert_eq!(
             DownloadProtocol::from_source_uri("https://exa mple.com"),

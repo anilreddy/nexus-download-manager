@@ -86,7 +86,7 @@ impl DownloadTask {
         if destination.as_os_str().is_empty() {
             return Err(TaskValidationError::EmptyDestination);
         }
-        if DownloadProtocol::from_source_uri(&source_uri) != Some(protocol) {
+        if !protocol.accepts_source(&source_uri) {
             return Err(TaskValidationError::ProtocolMismatch);
         }
         let now = Timestamp::now();

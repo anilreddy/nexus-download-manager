@@ -49,7 +49,7 @@ impl TaskRow {
         if self.destination.is_empty() {
             return Err(StorageError::InvalidTask("empty destination".to_owned()));
         }
-        if DownloadProtocol::from_source_uri(&self.source_uri) != Some(protocol) {
+        if !protocol.accepts_source(&self.source_uri) {
             return Err(StorageError::InvalidTask(
                 "source URI and protocol do not match".to_owned(),
             ));
@@ -103,7 +103,7 @@ impl TaskRow {
                 "task filename, source and destination must be present".to_owned(),
             ));
         }
-        if DownloadProtocol::from_source_uri(&task.source_uri) != Some(task.protocol) {
+        if !task.protocol.accepts_source(&task.source_uri) {
             return Err(StorageError::InvalidTask(
                 "source URI and protocol do not match".to_owned(),
             ));
