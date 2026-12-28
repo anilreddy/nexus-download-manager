@@ -71,7 +71,7 @@ jobs:
           AppVersion=$version
           DefaultDirName={autopf}\NEXUS Download Manager
           DefaultGroupName=NEXUS Download Manager
-          OutputDir=..
+          OutputDir=.
           OutputBaseFilename=NEXUS-$version-windows-x64-setup
           ArchitecturesInstallIn64BitMode=x64
           UninstallDisplayIcon={app}\NEXUS.exe
@@ -95,6 +95,8 @@ jobs:
           choco install innosetup --no-progress -y
           & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "dist/nexus-beta.iss"
           if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed" }
+          $installer = "dist/NEXUS-$version-windows-x64-setup.exe"
+          if (-not (Test-Path $installer)) { throw "Expected installer was not created: $installer" }
       - uses: actions/upload-artifact@v4
         with:
           name: beta-windows-x64
@@ -259,6 +261,10 @@ jobs:
           target_commitish: ${{ github.sha }}
           name: NEXUS Download Manager ${{ github.event.inputs.version || (github.event_name == 'pull_request' && format('0.0.0-ci.{0}', github.run_number)) || github.ref_name }}
           prerelease: true
+          files: |
+            dist/NEXUS-*
+            dist/SHA256SUMS.txt
+          fail_on_unmatched_files: true
           generate_release_notes: true
           body: |
             ## NEXUS Download Manager beta
