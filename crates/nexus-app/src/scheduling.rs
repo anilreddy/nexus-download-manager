@@ -1,7 +1,7 @@
 use crate::engines::WorkerEngines;
 use nexus_core::{
-    DownloadStatus, DownloadTask, QueueState, ScheduledOccurrence, Schedule, ScheduleAction,
-    ScheduleTarget, Timestamp, due_occurrence, plan_queue_resumes, plan_queue_starts,
+    DownloadStatus, DownloadTask, QueueState, Schedule, ScheduleAction, ScheduleTarget,
+    ScheduledOccurrence, Timestamp, due_occurrence, plan_queue_resumes, plan_queue_starts,
 };
 use nexus_storage::{DownloadRepository, Phase4Repository};
 use uuid::Uuid;
@@ -148,9 +148,10 @@ async fn execute_queue(
     match occurrence.action {
         ScheduleAction::Pause => {
             for item in &items {
-                if tasks.iter().any(|task| {
-                    task.id == item.task_id && task.status.is_active()
-                }) {
+                if tasks
+                    .iter()
+                    .any(|task| task.id == item.task_id && task.status.is_active())
+                {
                     engine
                         .pause(item.task_id, tasks, downloads)
                         .await
@@ -182,4 +183,3 @@ async fn execute_queue(
         .map_err(|error| error.to_string())?;
     Ok(())
 }
-

@@ -302,9 +302,7 @@ async fn worker_main(
         Ok(schedules) => schedules,
         Err(error) => {
             tracing::warn!(error = %error, "Saved schedules could not be loaded");
-            warning.get_or_insert_with(|| {
-                "Some saved schedules could not be loaded.".to_owned()
-            });
+            warning.get_or_insert_with(|| "Some saved schedules could not be loaded.".to_owned());
             Vec::new()
         }
     };
