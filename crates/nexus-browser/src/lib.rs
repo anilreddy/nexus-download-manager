@@ -504,9 +504,8 @@ async fn capture(
     State(state): State<Arc<BridgeState>>,
     payload: Result<Json<CapturePayload>, JsonRejection>,
 ) -> Result<Json<CaptureResponse>, BridgeError> {
-    let Json(payload) = payload.map_err(|rejection| {
-        json_rejection(rejection, "invalid JSON capture payload")
-    })?;
+    let Json(payload) =
+        payload.map_err(|rejection| json_rejection(rejection, "invalid JSON capture payload"))?;
     let request = payload.validate()?;
     state
         .handler
@@ -520,9 +519,8 @@ async fn download(
     State(state): State<Arc<BridgeState>>,
     payload: Result<Json<DownloadPayload>, JsonRejection>,
 ) -> Result<Json<SubmissionResponse>, BridgeError> {
-    let Json(payload) = payload.map_err(|rejection| {
-        json_rejection(rejection, "invalid JSON download payload")
-    })?;
+    let Json(payload) =
+        payload.map_err(|rejection| json_rejection(rejection, "invalid JSON download payload"))?;
     let request = payload.validate()?;
     state
         .handler
