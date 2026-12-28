@@ -606,10 +606,7 @@ impl TorrentEngine {
             return Ok(task);
         }
         if let Some(repository) = &self.repository
-            && let Some(task) = repository
-                .get_task(task_id)
-                .await
-                .map_err(engine_error)?
+            && let Some(task) = repository.get_task(task_id).await.map_err(engine_error)?
         {
             return Ok(task);
         }
@@ -1037,10 +1034,7 @@ fn statistics_for(handle: &ManagedTorrent) -> Result<TorrentStatistics, EngineEr
     } else {
         ((u128::from(uploaded) * 1000) / u128::from(downloaded)).min(u128::from(u32::MAX)) as u32
     };
-    let peer_stats = stats
-        .live
-        .as_ref()
-        .map(|live| &live.snapshot.peer_stats);
+    let peer_stats = stats.live.as_ref().map(|live| &live.snapshot.peer_stats);
     Ok(TorrentStatistics {
         downloaded_bytes: downloaded,
         uploaded_bytes: uploaded,
