@@ -5395,6 +5395,7 @@ dependencies = [
  "nexus-http",
  "nexus-platform",
  "nexus-storage",
+ "nexus-torrent",
  "nexus-ui",
  "tokio",
  "tracing",

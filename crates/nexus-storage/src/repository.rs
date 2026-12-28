@@ -507,9 +507,7 @@ impl DownloadRepository {
         metainfo: Option<&[u8]>,
     ) -> Result<(), StorageError> {
         const MAX_METAINFO_BYTES: usize = 16 * 1024 * 1024;
-        metadata
-            .validate()
-            .map_err(invalid_torrent_metadata)?;
+        metadata.validate().map_err(invalid_torrent_metadata)?;
         if metainfo.is_some_and(|bytes| bytes.is_empty() || bytes.len() > MAX_METAINFO_BYTES) {
             return Err(invalid_torrent_metadata(
                 "original metainfo is empty or exceeds the safety limit",
@@ -547,8 +545,9 @@ impl DownloadRepository {
         .execute(&mut *transaction)
         .await?;
         for (index, file) in metadata.files.iter().enumerate() {
-            let index = i64::try_from(index)
-                .map_err(|_| StorageError::ValueOutOfRange { field: "torrent file index" })?;
+            let index = i64::try_from(index).map_err(|_| StorageError::ValueOutOfRange {
+                field: "torrent file index",
+            })?;
             let priority = match file.priority {
                 FilePriority::High => "high",
                 FilePriority::Normal => "normal",
@@ -569,30 +568,27 @@ impl DownloadRepository {
             .await?;
         }
         for (index, piece) in metadata.pieces.iter().enumerate() {
-            let index = i64::try_from(index)
-                .map_err(|_| StorageError::ValueOutOfRange { field: "torrent piece index" })?;
+            let index = i64::try_from(index).map_err(|_| StorageError::ValueOutOfRange {
+                field: "torrent piece index",
+            })?;
             let hash = match piece {
                 PieceHash::V1(hash) => hash.as_slice(),
                 PieceHash::V2(hash) => hash.as_slice(),
             };
-            sqlx::query(
-                "INSERT INTO torrent_pieces (task_id, piece_index, hash) VALUES (?, ?, ?)",
-            )
-            .bind(&id)
-            .bind(index)
-            .bind(hash)
-            .execute(&mut *transaction)
-            .await?;
+            sqlx::query("INSERT INTO torrent_pieces (task_id, piece_index, hash) VALUES (?, ?, ?)")
+                .bind(&id)
+                .bind(index)
+                .bind(hash)
+                .execute(&mut *transaction)
+                .await?;
         }
         for tracker in &metadata.trackers {
-            sqlx::query(
-                "INSERT INTO torrent_trackers (task_id, tier, url) VALUES (?, ?, ?)",
-            )
-            .bind(&id)
-            .bind(i64::from(tracker.tier))
-            .bind(&tracker.url)
-            .execute(&mut *transaction)
-            .await?;
+            sqlx::query("INSERT INTO torrent_trackers (task_id, tier, url) VALUES (?, ?, ?)")
+                .bind(&id)
+                .bind(i64::from(tracker.tier))
+                .bind(&tracker.url)
+                .execute(&mut *transaction)
+                .await?;
         }
         transaction.commit().await?;
         Ok(())
@@ -669,25 +665,26 @@ impl DownloadRepository {
                     "torrent piece indices are not contiguous",
                 ));
             }
-            let piece = match row.hash.len() {
-                20 => {
-                    let hash = row.hash.try_into().map_err(|_| {
-                        invalid_torrent_metadata("invalid v1 piece hash length")
-                    })?;
-                    PieceHash::V1(hash)
-                }
-                32 => {
-                    let hash = row.hash.try_into().map_err(|_| {
-                        invalid_torrent_metadata("invalid v2 piece hash length")
-                    })?;
-                    PieceHash::V2(hash)
-                }
-                _ => {
-                    return Err(invalid_torrent_metadata(
-                        "piece hash must contain 20 or 32 bytes",
-                    ));
-                }
-            };
+            let piece =
+                match row.hash.len() {
+                    20 => {
+                        let hash = row.hash.try_into().map_err(|_| {
+                            invalid_torrent_metadata("invalid v1 piece hash length")
+                        })?;
+                        PieceHash::V1(hash)
+                    }
+                    32 => {
+                        let hash = row.hash.try_into().map_err(|_| {
+                            invalid_torrent_metadata("invalid v2 piece hash length")
+                        })?;
+                        PieceHash::V2(hash)
+                    }
+                    _ => {
+                        return Err(invalid_torrent_metadata(
+                            "piece hash must contain 20 or 32 bytes",
+                        ));
+                    }
+                };
             pieces.push(piece);
         }
 
@@ -719,9 +716,7 @@ impl DownloadRepository {
             magnet_uri: row.magnet_uri,
             total_size,
         };
-        metadata
-            .validate()
-            .map_err(invalid_torrent_metadata)?;
+        metadata.validate().map_err(invalid_torrent_metadata)?;
         Ok(Some(StoredTorrentMetadata {
             metadata,
             metainfo: row.metainfo,

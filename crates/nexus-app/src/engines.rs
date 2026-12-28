@@ -33,7 +33,10 @@ impl WorkerEngines {
         })
     }
 
-    fn engine_for(&self, protocol: DownloadProtocol) -> Result<Arc<dyn DownloadEngine>, EngineError> {
+    fn engine_for(
+        &self,
+        protocol: DownloadProtocol,
+    ) -> Result<Arc<dyn DownloadEngine>, EngineError> {
         // HttpEngine intentionally serves both HTTP and HTTPS. The registry
         // stores one implementation under Http; the app supplies that alias.
         let registry_protocol = if protocol == DownloadProtocol::Https {
@@ -107,12 +110,17 @@ impl WorkerEngines {
         Ok(engine.inspect(task.id).await.unwrap_or(task))
     }
 
-    pub async fn recover(&self, tasks: Vec<DownloadTask>) -> Result<Vec<DownloadTask>, EngineError> {
+    pub async fn recover(
+        &self,
+        tasks: Vec<DownloadTask>,
+    ) -> Result<Vec<DownloadTask>, EngineError> {
         let http_tasks = tasks
             .iter()
             .filter(|task| {
-                matches!(task.protocol, DownloadProtocol::Http | DownloadProtocol::Https)
-                    && !task.status.is_terminal()
+                matches!(
+                    task.protocol,
+                    DownloadProtocol::Http | DownloadProtocol::Https
+                ) && !task.status.is_terminal()
             })
             .cloned()
             .collect::<Vec<_>>();

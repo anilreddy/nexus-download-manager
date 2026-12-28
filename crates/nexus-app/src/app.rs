@@ -2,8 +2,8 @@ use crate::engines::WorkerEngines;
 use anyhow::Context as _;
 use gpui_kit::{AppContext as _, KeyBinding, TaskExt as _, WindowBounds, WindowOptions, px, size};
 use nexus_core::{
-    AppConfig, DownloadTask, DownloadsConfig, EngineEvent, EngineEventKind,
-    LogLevel, UserSettings, bounded_event_channel,
+    AppConfig, DownloadTask, DownloadsConfig, EngineEvent, EngineEventKind, LogLevel, UserSettings,
+    bounded_event_channel,
 };
 use nexus_http::HttpEngine;
 use nexus_platform::{FileSystem as _, LocalApplicationPaths, LocalFileSystem};

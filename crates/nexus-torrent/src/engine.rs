@@ -219,11 +219,13 @@ impl TorrentEngine {
         config
             .validate()
             .map_err(|error| EngineError::Internal(error.to_string()))?;
-        let limits = limits_config(&config)
-            .map_err(|error| EngineError::Internal(error.to_string()))?;
+        let limits =
+            limits_config(&config).map_err(|error| EngineError::Internal(error.to_string()))?;
         *self.config.write().await = config;
         self.session.ratelimits.set_upload_bps(limits.upload_bps);
-        self.session.ratelimits.set_download_bps(limits.download_bps);
+        self.session
+            .ratelimits
+            .set_download_bps(limits.download_bps);
         Ok(())
     }
 
