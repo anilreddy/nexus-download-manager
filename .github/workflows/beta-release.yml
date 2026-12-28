@@ -95,6 +95,8 @@ jobs:
           choco install innosetup --no-progress -y
           & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "dist/nexus-beta.iss"
           if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed" }
+          $installer = "dist/NEXUS-$version-windows-x64-setup.exe"
+          if (-not (Test-Path $installer)) { throw "Expected installer was not created: $installer" }
       - uses: actions/upload-artifact@v4
         with:
           name: beta-windows-x64
