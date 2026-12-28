@@ -9,10 +9,7 @@ use crate::{
     Weekday,
 };
 use jiff::{
-    ToSpan,
-    civil::Weekday as JiffWeekday,
-    tz::TimeZone,
-    Timestamp as JiffTimestamp, Zoned,
+    Timestamp as JiffTimestamp, ToSpan, Zoned, civil::Weekday as JiffWeekday, tz::TimeZone,
 };
 use uuid::Uuid;
 
@@ -214,14 +211,12 @@ fn quiet_end(
     } else {
         date
     };
-    let hour = i8::try_from(quiet.end_minute / 60)
-        .map_err(|_| Phase4Error::ScheduleCalculationFailed)?;
-    let minute = i8::try_from(quiet.end_minute % 60)
-        .map_err(|_| Phase4Error::ScheduleCalculationFailed)?;
+    let hour =
+        i8::try_from(quiet.end_minute / 60).map_err(|_| Phase4Error::ScheduleCalculationFailed)?;
+    let minute =
+        i8::try_from(quiet.end_minute % 60).map_err(|_| Phase4Error::ScheduleCalculationFailed)?;
     Ok(Some(
-        end_date
-            .at(hour, minute, 0, 0)
-            .to_zoned(timezone.clone())?,
+        end_date.at(hour, minute, 0, 0).to_zoned(timezone.clone())?,
     ))
 }
 
@@ -333,12 +328,8 @@ mod tests {
         later.id = Uuid::from_u128(2);
         let mut earlier = schedule("2024-01-01T09:00:00Z", "UTC");
         earlier.id = Uuid::from_u128(1);
-        let upcoming = upcoming_occurrences(
-            &[later, earlier],
-            instant("2023-12-31T09:00:00Z"),
-            1,
-        )
-        .unwrap();
+        let upcoming =
+            upcoming_occurrences(&[later, earlier], instant("2023-12-31T09:00:00Z"), 1).unwrap();
         assert_eq!(upcoming.len(), 1);
         assert_eq!(upcoming[0].id, Uuid::from_u128(1));
 
