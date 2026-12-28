@@ -12,13 +12,17 @@ storage worker.
 
 ## Current validation status
 
-GitHub Actions run `52149107142` passed formatting, Clippy, workspace tests,
-release builds, the locked dependency scan, and the Ubuntu zbus regression and
-native graphical smoke steps on Rust 1.100.0. **This checkout has not been
-compiled or tested locally**: a full pinned Rust toolchain and crates.io
-dependency access were unavailable in the development sandbox. Manual graphical
-interaction review, Windows/macOS screenshots, and validation on each shipped
-OS version remain pending. See [the build report](docs/build-report.md) and
+PR #2 validation run
+[#43](https://github.com/anilreddy/nexus-download-manger/actions/runs/52150149734)
+passed formatting, Clippy, workspace tests, release builds, the locked
+dependency scan, and the Ubuntu zbus regression and native graphical smoke
+steps on Rust 1.100.0. The latest main-branch run
+[#44](https://github.com/anilreddy/nexus-download-manger/actions/runs/52203719540)
+was still in progress at the time of this update. **This checkout has not been
+compiled or tested locally**: the development sandbox could not resolve
+crates.io dependencies. Manual graphical interaction review, Windows/macOS
+screenshots, and validation on each shipped OS version remain pending. See
+[the build report](docs/build-report.md) and
 [cross-platform validation](docs/cross-platform.md).
 
 ## Quick start (after installing prerequisites)
