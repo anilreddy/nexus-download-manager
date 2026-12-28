@@ -157,7 +157,8 @@ struct WorkerState {
 
 impl WorkerState {
     fn snapshot(&self) -> UiSnapshot {
-        let mut snapshot = UiSnapshot::loaded(self.settings.clone(), self.tasks.clone());
+        let mut snapshot = UiSnapshot::loaded(self.settings.clone(), self.tasks.clone())
+            .with_phase4(self.schedules.clone(), self.phase4_settings.clone());
         snapshot.speeds = self.speeds.clone();
         snapshot.total_speed_bps = self.total_speed_bps;
         snapshot.notice = self.notice.clone();
@@ -357,6 +358,8 @@ async fn worker_main(
                     &settings_repository,
                     &download_repository,
                     &engine,
+                    &phase4_repository,
+                    &notifications,
                 )
                 .await {
                     break;
@@ -418,6 +421,8 @@ async fn handle_command(
     settings_repository: &SettingsRepository,
     download_repository: &DownloadRepository,
     engine: &WorkerEngines,
+    phase4_repository: &Phase4Repository,
+    notifications: &NotificationService,
 ) -> bool {
     state.settings_save = None;
     state.error = None;
@@ -453,6 +458,43 @@ async fn handle_command(
                 state.error = Some("Settings could not be saved.".to_owned());
             }
         },
+        UiCommand::SavePhase4Settings { settings } => {
+            match phase4_repository.save_settings(&settings).await {
+                Ok(()) => {
+                    notifications
+                        .set_preferences(settings.notifications.clone())
+                        .await;
+                    state.phase4_settings = settings;
+                    state.notice = Some("Phase 4 preferences saved.".to_owned());
+                }
+                Err(error) => {
+                    tracing::warn!(error = %error, "Could not save Phase 4 settings");
+                    state.error = Some("Phase 4 preferences could not be saved.".to_owned());
+                }
+            }
+        }
+        UiCommand::UpdateSchedule(mut schedule) => {
+            schedule.updated_at = Timestamp::now();
+            match phase4_repository.update_schedule(&schedule).await {
+                Ok(true) => {
+                    if let Some(saved) = state
+                        .schedules
+                        .iter_mut()
+                        .find(|saved| saved.id == schedule.id)
+                    {
+                        *saved = schedule;
+                    }
+                    state.notice = Some("Schedule updated.".to_owned());
+                }
+                Ok(false) => {
+                    state.error = Some("The requested schedule was not found.".to_owned());
+                }
+                Err(error) => {
+                    tracing::warn!(error = %error, "Could not update schedule");
+                    state.error = Some("The schedule could not be updated.".to_owned());
+                }
+            }
+        }
         UiCommand::CreateTask(task) => {
             let task = *task;
             match engine.create_task(task).await {

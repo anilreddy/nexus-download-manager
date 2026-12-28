@@ -13,7 +13,8 @@ use gpui_kit::{
     Subscription, Window, div,
 };
 use nexus_core::{
-    DownloadProtocol, DownloadTask, TaskValidationError, UserSettings, calculate_statistics_from,
+    DownloadProtocol, DownloadTask, Phase4Settings, Schedule, TaskValidationError, UserSettings,
+    calculate_statistics_from,
 };
 use std::{path::PathBuf, sync::Arc};
 use tokio::sync::watch;
@@ -22,6 +23,8 @@ use uuid::Uuid;
 pub struct NexusView {
     pub(crate) settings: UserSettings,
     pub(crate) tasks: Vec<DownloadTask>,
+    pub(crate) schedules: Vec<Schedule>,
+    pub(crate) phase4_settings: Phase4Settings,
     pub(crate) speeds: std::collections::HashMap<Uuid, u64>,
     pub(crate) total_speed_bps: u64,
     pub(crate) demo_tasks: Vec<DownloadTask>,
@@ -58,6 +61,8 @@ impl NexusView {
         let UiSnapshot {
             settings,
             tasks,
+            schedules,
+            phase4_settings,
             demo_tasks,
             storage_ready,
             error,
@@ -118,6 +123,8 @@ impl NexusView {
         let mut view = Self {
             settings,
             tasks,
+            schedules,
+            phase4_settings,
             speeds,
             total_speed_bps,
             demo_tasks,
@@ -192,6 +199,8 @@ impl NexusView {
 
         self.settings = snapshot.settings;
         self.tasks = snapshot.tasks;
+        self.schedules = snapshot.schedules;
+        self.phase4_settings = snapshot.phase4_settings;
         self.speeds = snapshot.speeds;
         self.total_speed_bps = snapshot.total_speed_bps;
         self.demo_tasks = snapshot.demo_tasks;
@@ -284,6 +293,29 @@ impl NexusView {
 
     pub(crate) fn persist_settings(&mut self) {
         let _ = self.try_persist_settings();
+    }
+
+    pub(crate) fn save_phase4_settings(&mut self) {
+        let settings = self.phase4_settings.clone();
+        if !self
+            .commands
+            .send(UiCommand::SavePhase4Settings { settings })
+        {
+            self.error = Some("The Phase 4 settings service is unavailable.".to_owned());
+        }
+    }
+
+    pub(crate) fn set_schedule_enabled(&mut self, id: Uuid, enabled: bool) {
+        let Some(index) = self.schedules.iter().position(|schedule| schedule.id == id) else {
+            return;
+        };
+        let mut updated = self.schedules[index].clone();
+        updated.enabled = enabled;
+        if self.commands.send(UiCommand::UpdateSchedule(updated.clone())) {
+            self.schedules[index] = updated;
+        } else {
+            self.error = Some("The schedule service is unavailable.".to_owned());
+        }
     }
 
     fn try_persist_settings(&mut self) -> bool {
