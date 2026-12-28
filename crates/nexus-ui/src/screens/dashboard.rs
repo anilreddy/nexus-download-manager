@@ -10,7 +10,7 @@ impl NexusView {
     pub(crate) fn render_overview(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let palette = crate::theme::NexusTokens::for_mode(cx.theme().is_dark()).palette;
         let statistics = self.overview_statistics();
-        let mut page = v_flex().size_full().p_4().gap_4();
+        let mut page = v_flex().size_full().p_3().gap_2();
         page = page.child(
             h_flex()
                 .items_center()
@@ -82,10 +82,10 @@ impl NexusView {
         v_flex()
             .flex_1()
             .gap_1()
-            .p_3()
-            .rounded(px(7.))
+            .p_2()
+            .rounded(px(4.))
             .border_1()
-            .border_color(accent)
+            .border_color(accent.alpha(0.45))
             .child(div().text_xs().child(title))
             .child(div().font_bold().child(value))
             .child(div().text_xs().child(detail))
@@ -95,7 +95,7 @@ impl NexusView {
         // Fixed sample values make the visualization explicitly non-live.
         let values = [18_u32, 32, 45, 38, 64, 52, 76];
         let labels = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-        let mut bars = h_flex().gap_2().h(px(112.)).items_end();
+        let mut bars = h_flex().gap_2().h(px(96.)).items_end();
         for (value, label) in values.into_iter().zip(labels) {
             bars = bars.child(
                 v_flex()
@@ -114,9 +114,9 @@ impl NexusView {
             );
         }
         v_flex()
-            .gap_2()
-            .p_3()
-            .rounded(px(7.))
+            .gap_1()
+            .p_2()
+            .rounded(px(4.))
             .border_1()
             .border_color(palette.border)
             .child(
@@ -147,7 +147,7 @@ impl NexusView {
     fn render_recent_downloads(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let palette = crate::theme::NexusTokens::for_mode(cx.theme().is_dark()).palette;
         let tasks = self.visible_tasks();
-        let mut section = v_flex().gap_2();
+        let mut section = v_flex().gap_1();
         section = section.child(
             h_flex()
                 .items_center()

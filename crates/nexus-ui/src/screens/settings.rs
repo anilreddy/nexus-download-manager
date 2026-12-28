@@ -14,7 +14,7 @@ use nexus_core::{LogLevel, ThemePreference};
 impl NexusView {
     pub(crate) fn render_settings(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let palette = crate::theme::NexusTokens::for_mode(cx.theme().is_dark()).palette;
-        let mut page = v_flex().size_full().p_4().gap_4();
+        let mut page = v_flex().size_full().p_3().gap_3();
         page = page.child(
             v_flex().child(div().font_bold().child("Settings")).child(
                 div()

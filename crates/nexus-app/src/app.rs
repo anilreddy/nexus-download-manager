@@ -1,6 +1,9 @@
 use crate::engines::WorkerEngines;
 use anyhow::Context as _;
-use gpui_kit::{AppContext as _, KeyBinding, TaskExt as _, WindowBounds, WindowOptions, px, size};
+use gpui_kit::{
+    AppContext as _, KeyBinding, TaskExt as _, WindowBackgroundAppearance, WindowBounds,
+    WindowOptions, px, size,
+};
 use nexus_core::{
     AppConfig, DownloadTask, DownloadsConfig, EngineEvent, EngineEventKind, LogLevel, UserSettings,
     bounded_event_channel,
@@ -83,8 +86,19 @@ pub fn run() -> anyhow::Result<()> {
                 cx.quit();
             });
 
+            // Use the native materials exposed by the pinned GPUI Kit version.
+            // macOS falls back to its system blur; Windows 11 uses Mica. The
+            // UI adds translucent panel colors so those materials remain visible.
+            let window_background = if cfg!(target_os = "macos") {
+                WindowBackgroundAppearance::Blurred
+            } else if cfg!(target_os = "windows") {
+                WindowBackgroundAppearance::MicaBackdrop
+            } else {
+                WindowBackgroundAppearance::Opaque
+            };
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::centered(None, size(px(1180.), px(760.)), cx)),
+                window_background,
                 ..Default::default()
             };
             gpui_kit::open_window(options, cx, move |window, cx| {

@@ -14,11 +14,11 @@ impl NexusView {
     pub(crate) fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let palette = crate::theme::NexusTokens::for_mode(cx.theme().is_dark()).palette;
         let mut sidebar = v_flex()
-            .w(px(224.))
+            .w(px(192.))
             .h_full()
-            .p_3()
+            .p_2()
             .gap_1()
-            .bg(palette.sidebar)
+            .bg(palette.sidebar.material_panel())
             .border_1()
             .border_color(palette.border);
         sidebar = sidebar.child(
@@ -75,11 +75,11 @@ impl NexusView {
         let palette = crate::theme::NexusTokens::for_mode(cx.theme().is_dark()).palette;
         let dark = cx.theme().is_dark();
         h_flex()
-            .h(px(64.))
-            .px_4()
+            .h(px(52.))
+            .px_3()
             .items_center()
-            .gap_3()
-            .bg(palette.surface)
+            .gap_2()
+            .bg(palette.surface.material_panel())
             .border_1()
             .border_color(palette.border)
             .child(div().font_bold().child("NEXUS"))
@@ -130,8 +130,10 @@ impl NexusView {
         };
         div()
             .id("status-message")
-            .p_2()
-            .px_4()
+            .h(px(28.))
+            .px_3()
+            .items_center()
+            .bg(palette.sidebar.material_panel())
             .text_xs()
             .text_color(if is_error {
                 palette.error
