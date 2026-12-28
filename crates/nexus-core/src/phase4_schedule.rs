@@ -110,7 +110,7 @@ pub fn is_quiet(schedule: &Schedule, at: Timestamp) -> Result<bool, Phase4Error>
         return Ok(false);
     };
     let timezone = timezone(schedule)?;
-    let zoned = timestamp_to_jiff(at)?.to_zoned(timezone)?;
+    let zoned = timestamp_to_jiff(at)?.to_zoned(timezone);
     Ok(quiet.contains(local_minute(&zoned)))
 }
 
@@ -130,8 +130,8 @@ fn next_occurrence_from(
         return Ok(matches.then_some(schedule.run_at));
     }
 
-    let anchor = timestamp_to_jiff(schedule.run_at)?.to_zoned(timezone.clone())?;
-    let after_zoned = timestamp_to_jiff(after)?.to_zoned(timezone.clone())?;
+    let anchor = timestamp_to_jiff(schedule.run_at)?.to_zoned(timezone.clone());
+    let after_zoned = timestamp_to_jiff(after)?.to_zoned(timezone.clone());
     let mut date = if after < schedule.run_at {
         anchor.date()
     } else {
