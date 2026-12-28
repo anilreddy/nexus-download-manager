@@ -12,7 +12,7 @@ GPUI Kit, Tokio and SQLite. It includes dark/light/system appearance, download
 queue and live progress, speed and ETA, configurable concurrency and speed
 limits, safe file naming, and persistent transfer metadata.
 
-## Phase 2 implementation
+## HTTP/HTTPS implementation (Phase 2)
 
 - HTTP and HTTPS with validated TLS, redirect limits and URL credential
   redaction.
@@ -44,19 +44,16 @@ See [HTTP engine design](docs/http-engine.md),
 
 ## Validation status
 
-The Phase 2 pull request CI run
+The historical Phase 2 PR and post-merge runs
 [#58](https://github.com/anilreddy/nexus-download-manager/actions/runs/52225771649)
-passed formatting, Clippy, workspace unit/integration tests, release builds
-and the locked dependency advisory scan on Windows, Ubuntu and macOS. Ubuntu
-also passed the native graphical smoke test. The post-merge main run
-[#59](https://github.com/anilreddy/nexus-download-manager/actions/runs/52232253155)
-must be checked for its final result before treating the main branch as
-verified.
+and [#59](https://github.com/anilreddy/nexus-download-manager/actions/runs/52232253155)
+both passed. They validate the HTTP-era code, not the later BitTorrent changes.
+Phase 3 cross-platform CI runs on this branch; see the current pull-request
+checks for its latest result.
 
 Automated CI and mock-server tests do not replace hands-on desktop acceptance.
-No full Phase 3 CI pass or graphical BitTorrent acceptance is claimed yet.
-Manual interaction testing, real-network performance measurements and visual
-review of desktop screenshots remain outstanding. See
+Real-network performance measurements, graphical BitTorrent acceptance and
+visual review of desktop screenshots remain outstanding. See
 [testing status](docs/testing.md), [build report](docs/build-report.md) and
 [performance notes](docs/performance.md).
 

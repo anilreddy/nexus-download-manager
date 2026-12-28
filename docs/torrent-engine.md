@@ -45,6 +45,7 @@ Existing upstream handles retain their original limiter configuration.
 
 ## Validation status
 
-Parser, storage and lifecycle unit coverage is present, but a full Phase 3
-cross-platform CI pass, real-swarm transfer test and hands-on graphical
-acceptance have not yet been completed. See [testing status](testing.md).
+Parser, storage, lifecycle and session-reconciliation unit coverage is present.
+CI status is tracked in [testing status](testing.md). A real-swarm transfer and
+hands-on graphical acceptance remain required; unit tests and the launch smoke
+test do not claim either.

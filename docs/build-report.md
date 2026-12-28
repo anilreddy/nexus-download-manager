@@ -1,4 +1,8 @@
-# Phase 2 build, test and outstanding-work report
+# Phase 2 build, test and outstanding-work report (historical)
+
+> This report covers the HTTP-era Phase 2 state. Current Phase 3 architecture,
+> CI and acceptance status are maintained in [README](../README.md) and
+> [testing](testing.md).
 
 ## Implemented
 
@@ -31,8 +35,8 @@ also passed.
 
 The post-merge main run
 [#59](https://github.com/anilreddy/nexus-download-manager/actions/runs/52232253155)
-was still in progress at the time of this update. Its final result must be
-checked before main-branch CI is marked green.
+also completed successfully. This is historical HTTP-era evidence, not a
+Phase 3 BitTorrent validation result.
 
 ## Known limitations and deferred acceptance
 
@@ -74,5 +78,6 @@ and tests before sign-off.
 - [ ] Product decision on checksum verification, disk-space preflight and
       per-download proxy settings.
 
-A Phase 2 code merge is not the same as complete release sign-off. BitTorrent,
-magnet resolution, DHT, peers, trackers and piece verification remain Phase 3.
+A Phase 2 code merge was not the same as complete release sign-off. This
+historical checklist predates the Phase 3 BitTorrent implementation; see the
+current testing report for outstanding Phase 3 acceptance.

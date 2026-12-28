@@ -355,17 +355,20 @@ fn validate_relative_path(path: &Path) -> anyhow::Result<()> {
     if path.as_os_str().is_empty() {
         bail!("torrent path is empty");
     }
-    for component in path.components() {
-        match component {
-            Component::Normal(part) => {
-                let text = part.to_str().context("torrent path is not valid UTF-8")?;
-                validate_component(text)?;
-            }
-            _ => bail!(
-                "torrent path must be a safe relative path: {}",
-                path.display()
-            ),
-        }
+    // Path::components() removes `.` components on Unix. Validate the
+    // original UTF-8 path so aliases cannot bypass the same checks on every
+    // operating system. Torrent metadata uses `/` as its only separator.
+    let text = path
+        .to_str()
+        .context("torrent path is not valid UTF-8")?;
+    if path.is_absolute() || text.contains('\\') {
+        bail!(
+            "torrent path must be a safe relative path: {}",
+            path.display()
+        );
+    }
+    for component in text.split('/') {
+        validate_component(component)?;
     }
     Ok(())
 }
@@ -531,7 +534,10 @@ mod tests {
             "/absolute",
             "a/../../escape",
             "a/./b",
+            "a//b",
+            "a/",
             "a\\b",
+            "\\\\server\\share",
             "C:/escape",
             "CON",
             "name.",
