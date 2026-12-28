@@ -1,6 +1,6 @@
 use crate::{
     components::{empty_state, format_bytes, format_speed},
-    state::{NexusView, TaskOrigin},
+    state::NexusView,
     theme::NexusPalette,
 };
 use gpui_kit::component::{
