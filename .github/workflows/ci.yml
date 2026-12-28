@@ -41,8 +41,10 @@ jobs:
           from pathlib import Path
 
           text = Path(sys.argv[1]).read_text(errors="replace")
-          escaped = text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
-          print(f"::error title=NEXUS formatting::{escaped}")
+          for offset in range(0, len(text), 1000):
+              chunk = text[offset : offset + 1000]
+              escaped = chunk.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+              print(f"::error title=NEXUS formatting::{escaped}")
           PY
           fi
           exit "$status"
