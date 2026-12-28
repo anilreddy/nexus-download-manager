@@ -71,7 +71,7 @@ jobs:
           AppVersion=$version
           DefaultDirName={autopf}\NEXUS Download Manager
           DefaultGroupName=NEXUS Download Manager
-          OutputDir=dist
+          OutputDir=..
           OutputBaseFilename=NEXUS-$version-windows-x64-setup
           ArchitecturesInstallIn64BitMode=x64
           UninstallDisplayIcon={app}\NEXUS.exe
@@ -80,7 +80,7 @@ jobs:
           WizardStyle=modern
 
           [Files]
-          Source: "$stage\NEXUS.exe"; DestDir: "{app}"; Flags: ignoreversion
+          Source: "nexus-windows-x64\NEXUS.exe"; DestDir: "{app}"; Flags: ignoreversion
 
           [Icons]
           Name: "{group}\NEXUS Download Manager"; Filename: "{app}\NEXUS.exe"
@@ -271,6 +271,5 @@ jobs:
 
             ### Important
             These packages are not code-signed or notarized. Windows SmartScreen and macOS Gatekeeper may show warnings. Do not bypass your organization's security policy. Signing and notarization can be added when the release certificates and secrets are configured.
-          files: |
-            dist/NEXUS-*
-            dist/SHA256SUMS.txt
+
+            
