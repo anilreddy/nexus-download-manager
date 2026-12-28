@@ -1179,6 +1179,38 @@ async fn read_bounded_file(
     Ok(Some(bytes))
 }
 
+#[cfg(not(windows))]
+fn finalize_session_replace(temporary: &Path, final_path: &Path) -> std::io::Result<()> {
+    nexus_platform::atomic_finalize(temporary, final_path)
+}
+
+#[cfg(windows)]
+fn finalize_session_replace(temporary: &Path, final_path: &Path) -> std::io::Result<()> {
+    // Windows rename does not replace an existing file. Keep the old session
+    // as a backup until the new file is in place, and restore it on failure.
+    let backup = final_path.with_extension(format!("json.{}.bak", std::process::id()));
+    if backup.exists() {
+        std::fs::remove_file(&backup)?;
+    }
+    if final_path.exists() {
+        std::fs::rename(final_path, &backup)?;
+    }
+    match nexus_platform::atomic_finalize(temporary, final_path) {
+        Ok(()) => {
+            if backup.exists() {
+                let _ = std::fs::remove_file(backup);
+            }
+            Ok(())
+        }
+        Err(error) => {
+            if backup.exists() {
+                let _ = std::fs::rename(backup, final_path);
+            }
+            Err(error)
+        }
+    }
+}
+
 async fn write_sanitized_session(
     session_path: &Path,
     root: &serde_json::Value,
@@ -1209,7 +1241,7 @@ async fn write_sanitized_session(
         let _ = tokio::fs::remove_file(&temporary).await;
         return Err(TorrentEngineError::Start(error));
     }
-    if let Err(error) = nexus_platform::atomic_finalize(&temporary, session_path) {
+    if let Err(error) = finalize_session_replace(&temporary, session_path) {
         let _ = tokio::fs::remove_file(&temporary).await;
         return Err(TorrentEngineError::Start(format!(
             "could not replace persisted session: {error}"
