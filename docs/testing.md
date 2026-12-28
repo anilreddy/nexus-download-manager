@@ -27,7 +27,7 @@ Phase 3 adds BitTorrent v1 parser/metainfo tests, output-path and positioned-I/O
 tests, session reconciliation coverage, and SQLite tests for torrent metadata
 round trips, replacement, corrupt stored paths and cascading task deletion.
 The CI workflow runs formatting, Clippy with warnings denied, workspace tests
-and release builds on Windows, Ubuntu 24.04 and macOS 15. Ubuntu also runs the
+and release builds on Windows, Ubuntu 24.04 and macOS 15 Intel. Ubuntu also runs the
 zbus regression check and native graphical launch/window/close smoke test.
 
 ## CI evidence
@@ -42,7 +42,8 @@ pull-request checks for the latest result.
 
 The Linux smoke test proves application startup, visible-window creation,
 screenshot capture and clean window-close handling. It does not exercise a
-BitTorrent transfer or replace manual desktop acceptance.
+BitTorrent transfer or replace manual desktop acceptance. The current macOS
+leg uses the Intel runner; macOS arm64 validation remains outstanding.
 
 ## Manual desktop acceptance — still required
 
