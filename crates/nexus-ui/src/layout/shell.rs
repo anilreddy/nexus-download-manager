@@ -171,10 +171,11 @@ impl NexusView {
                     .on_click(cx.listener(|this, _, window, cx| this.open_add_dialog(window, cx))),
             )
             .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(Input::new(&self.search_input).prefix(IconName::Search).w_full()),
+                div().flex_1().min_w_0().child(
+                    Input::new(&self.search_input)
+                        .prefix(IconName::Search)
+                        .w_full(),
+                ),
             )
             .child(
                 Button::new("theme-toggle")
@@ -217,10 +218,18 @@ impl NexusView {
             .items_center()
             .bg(crate::theme::material_panel(palette.sidebar))
             .text_xs()
-            .text_color(if is_error { palette.error } else { palette.text_muted })
+            .text_color(if is_error {
+                palette.error
+            } else {
+                palette.text_muted
+            })
             .child(div().flex_1().min_w_0().truncate().child(message))
             .child(format!("↓ {}", format_speed(self.total_speed_bps)))
-            .child(if self.storage_ready { "SQLite · ready" } else { "SQLite · loading" })
+            .child(if self.storage_ready {
+                "SQLite · ready"
+            } else {
+                "SQLite · loading"
+            })
     }
 }
 
