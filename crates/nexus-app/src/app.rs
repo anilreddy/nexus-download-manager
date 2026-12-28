@@ -473,7 +473,8 @@ async fn handle_command(
                 }
             }
         }
-        UiCommand::UpdateSchedule(mut schedule) => {
+        UiCommand::UpdateSchedule(schedule) => {
+            let mut schedule = *schedule;
             schedule.updated_at = Timestamp::now();
             match phase4_repository.update_schedule(&schedule).await {
                 Ok(true) => {

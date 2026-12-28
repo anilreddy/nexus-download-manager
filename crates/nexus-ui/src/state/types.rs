@@ -87,7 +87,7 @@ pub enum UiCommand {
     SavePhase4Settings {
         settings: Phase4Settings,
     },
-    UpdateSchedule(Schedule),
+    UpdateSchedule(Box<Schedule>),
     /// Boxed: a task is ~300 bytes and every other variant is small;
     /// an unboxed variant would make the whole enum that large.
     CreateTask(Box<DownloadTask>),

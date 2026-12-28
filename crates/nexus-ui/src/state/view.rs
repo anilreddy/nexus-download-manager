@@ -313,7 +313,7 @@ impl NexusView {
         updated.enabled = enabled;
         if self
             .commands
-            .send(UiCommand::UpdateSchedule(updated.clone()))
+            .send(UiCommand::UpdateSchedule(Box::new(updated.clone())))
         {
             self.schedules[index] = updated;
         } else {
