@@ -1,7 +1,5 @@
 use gpui_kit::component::IconName;
-use nexus_core::{
-    DownloadTask, Phase4Settings, Schedule, ThemePreference, UserSettings,
-};
+use nexus_core::{DownloadTask, Phase4Settings, Schedule, ThemePreference, UserSettings};
 use uuid::Uuid;
 
 gpui_kit::actions!(nexus_ui, [RemoveDownload]);

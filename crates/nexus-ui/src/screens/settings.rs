@@ -246,7 +246,8 @@ impl NexusView {
             browser.into_any_element(),
         ));
 
-        let notification_preferences = v_flex().gap_2()
+        let notification_preferences = v_flex()
+            .gap_2()
             .child(self.notification_checkbox(
                 "notify-download-completed",
                 "Download completed",
@@ -383,7 +384,9 @@ impl NexusView {
                 self.phase4_settings.notifications.queue_completed
             }
             NotificationCategory::ScheduledDownloadStarted => {
-                self.phase4_settings.notifications.scheduled_download_started
+                self.phase4_settings
+                    .notifications
+                    .scheduled_download_started
             }
             NotificationCategory::IntegrityVerificationFailed => {
                 self.phase4_settings
@@ -413,7 +416,9 @@ impl NexusView {
                 self.phase4_settings.notifications.queue_completed = allowed;
             }
             NotificationCategory::ScheduledDownloadStarted => {
-                self.phase4_settings.notifications.scheduled_download_started = allowed;
+                self.phase4_settings
+                    .notifications
+                    .scheduled_download_started = allowed;
             }
             NotificationCategory::IntegrityVerificationFailed => {
                 self.phase4_settings

@@ -311,7 +311,10 @@ impl NexusView {
         };
         let mut updated = self.schedules[index].clone();
         updated.enabled = enabled;
-        if self.commands.send(UiCommand::UpdateSchedule(updated.clone())) {
+        if self
+            .commands
+            .send(UiCommand::UpdateSchedule(updated.clone()))
+        {
             self.schedules[index] = updated;
         } else {
             self.error = Some("The schedule service is unavailable.".to_owned());
