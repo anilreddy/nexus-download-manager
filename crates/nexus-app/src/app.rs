@@ -382,18 +382,16 @@ async fn worker_main(
         tokio::select! {
             command = next_command(&mut commands, &mut shutdown) => {
                 let Some(command) = command else { break };
-                if handle_command(
-                    command,
-                    &mut state,
-                    &settings_repository,
-                    &download_repository,
-                    &engine,
-                    &phase4_repository,
-                    &notifications,
-                    &mut browser_runtime,
-                    &browser_handler,
-                )
-                .await {
+                let mut context = CommandContext {
+                    settings_repository: &settings_repository,
+                    download_repository: download_repository.as_ref(),
+                    engine: engine.as_ref(),
+                    phase4_repository: &phase4_repository,
+                    notifications: notifications.as_ref(),
+                    browser_runtime: &mut browser_runtime,
+                    browser_handler: &browser_handler,
+                };
+                if handle_command(command, &mut state, &mut context).await {
                     break;
                 }
                 if !publish_state(&snapshots, &state) {
@@ -447,18 +445,29 @@ async fn worker_main(
     tracing::info!("NEXUS worker shut down");
 }
 
+struct CommandContext<'a> {
+    settings_repository: &'a SettingsRepository,
+    download_repository: &'a DownloadRepository,
+    engine: &'a WorkerEngines,
+    phase4_repository: &'a Phase4Repository,
+    notifications: &'a NotificationService,
+    browser_runtime: &'a mut BrowserRuntime,
+    browser_handler: &'a Arc<DesktopBrowserHandler>,
+}
+
 /// Handle one UI command. Returns true when the worker should stop.
 async fn handle_command(
     command: UiCommand,
     state: &mut WorkerState,
-    settings_repository: &SettingsRepository,
-    download_repository: &DownloadRepository,
-    engine: &WorkerEngines,
-    phase4_repository: &Phase4Repository,
-    notifications: &NotificationService,
-    browser_runtime: &mut BrowserRuntime,
-    browser_handler: &Arc<DesktopBrowserHandler>,
+    context: &mut CommandContext<'_>,
 ) -> bool {
+    let settings_repository = context.settings_repository;
+    let download_repository = context.download_repository;
+    let engine = context.engine;
+    let phase4_repository = context.phase4_repository;
+    let notifications = context.notifications;
+    let browser_runtime = &mut *context.browser_runtime;
+    let browser_handler = context.browser_handler;
     state.settings_save = None;
     state.error = None;
     match command {
