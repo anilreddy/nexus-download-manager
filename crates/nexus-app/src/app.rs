@@ -21,6 +21,17 @@ use uuid::Uuid;
 
 gpui_kit::actions!(nexus_app, [Quit]);
 
+/// Decode the bundled icon once when the native window is created.
+/// GPUI uses this image for X11 window icons; other platforms can use the
+/// packaged SVG/PNG assets for their application icons.
+fn load_app_icon() -> Option<Arc<image::RgbaImage>> {
+    let bytes = include_bytes!("../../../assets/icons/nexus-app-icon-256.png");
+    let icon = image::load_from_memory_with_format(bytes, image::ImageFormat::Png)
+        .ok()?
+        .into_rgba8();
+    Some(Arc::new(icon))
+}
+
 #[derive(Clone)]
 struct CommandBridge {
     sender: mpsc::Sender<UiCommand>,
@@ -98,7 +109,9 @@ pub fn run() -> anyhow::Result<()> {
             };
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::centered(None, size(px(1180.), px(760.)), cx)),
+                window_min_size: Some(size(px(960.), px(600.))),
                 window_background,
+                icon: load_app_icon(),
                 ..Default::default()
             };
             gpui_kit::open_window(options, cx, move |window, cx| {

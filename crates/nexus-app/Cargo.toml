@@ -14,6 +14,7 @@ path = "src/main.rs"
 [dependencies]
 anyhow.workspace = true
 gpui-kit.workspace = true
+image.workspace = true
 nexus-core.workspace = true
 nexus-http = { path = "../nexus-http" }
 nexus-platform.workspace = true

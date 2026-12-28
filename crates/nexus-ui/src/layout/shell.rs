@@ -84,10 +84,10 @@ impl NexusView {
             .border_color(palette.border)
             .child(div().font_bold().child("NEXUS"))
             .child(
-                h_flex().flex_1().items_center().child(
+                h_flex().flex_1().min_w_0().items_center().child(
                     Input::new(&self.search_input)
                         .prefix(IconName::Search)
-                        .w(px(260.)),
+                        .w_full(),
                 ),
             )
             .child(
@@ -131,10 +131,13 @@ impl NexusView {
         div()
             .id("status-message")
             .h(px(28.))
+            .w_full()
+            .min_w_0()
             .px_3()
             .items_center()
             .bg(crate::theme::material_panel(palette.sidebar))
             .text_xs()
+            .truncate()
             .text_color(if is_error {
                 palette.error
             } else {

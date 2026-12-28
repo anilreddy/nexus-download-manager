@@ -5391,6 +5391,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "gpui-kit",
+ "image",
  "nexus-core",
  "nexus-http",
  "nexus-platform",

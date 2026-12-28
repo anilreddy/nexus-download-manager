@@ -16,7 +16,7 @@ impl NexusView {
         let title = self.destination.label();
         let tasks = self.visible_tasks();
         let statistics = calculate_statistics_from(tasks.iter().map(|(task, _)| *task));
-        let mut page = v_flex().size_full().p_3().gap_2();
+        let mut page = v_flex().w_full().p_3().gap_2();
         page = page.child(
             h_flex()
                 .items_center()

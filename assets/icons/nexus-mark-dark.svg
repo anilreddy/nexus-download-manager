@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" role="img" aria-labelledby="title description">
+  <title id="title">NEXUS dark mark</title>
+  <desc id="description">A blue-green download glyph with connected torrent nodes for dark backgrounds.</desc>
+  <defs>
+    <linearGradient id="accent" x1="64" y1="48" x2="192" y2="208" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#9AB4FF"/>
+      <stop offset="0.52" stop-color="#7C9CFF"/>
+      <stop offset="1" stop-color="#65D6A6"/>
+    </linearGradient>
+  </defs>
+  <path d="M64 74L128 42L192 74" fill="none" stroke="#9AB4FF" stroke-opacity="0.38" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="64" cy="74" r="10" fill="#65D6A6"/>
+  <circle cx="128" cy="42" r="10" fill="#9AB4FF"/>
+  <circle cx="192" cy="74" r="10" fill="#65D6A6"/>
+  <rect x="108" y="56" width="40" height="100" rx="20" fill="url(#accent)"/>
+  <path d="M70 126L128 184L186 126" fill="none" stroke="url(#accent)" stroke-width="28" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M58 202H198" fill="none" stroke="#F4F7FB" stroke-width="24" stroke-linecap="round"/>
+</svg>
