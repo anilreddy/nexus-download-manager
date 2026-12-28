@@ -54,7 +54,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $version = "${{ github.event.inputs.version || github.ref_name }}"
+          $version = "${{ github.event.inputs.version || (github.event_name == 'pull_request' && format('0.0.0-ci.{0}', github.run_number)) || github.ref_name }}"
           $stage = "dist/nexus-windows-x64"
           New-Item -ItemType Directory -Force $stage | Out-Null
           Copy-Item "target/x86_64-pc-windows-msvc/release/nexus.exe" "$stage/NEXUS.exe"
@@ -122,7 +122,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          version="${{ github.event.inputs.version || github.ref_name }}"
+          version="${{ github.event.inputs.version || (github.event_name == 'pull_request' && format('0.0.0-ci.{0}', github.run_number)) || github.ref_name }}"
           app="dist/NEXUS.app"
           mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
           cp target/aarch64-apple-darwin/release/nexus "$app/Contents/MacOS/NEXUS"
@@ -179,7 +179,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          version="${{ github.event.inputs.version || github.ref_name }}"
+          version="${{ github.event.inputs.version || (github.event_name == 'pull_request' && format('0.0.0-ci.{0}', github.run_number)) || github.ref_name }}"
           mkdir -p dist/stage/usr/bin dist/stage/usr/share/applications dist/stage/usr/share/icons/hicolor/scalable/apps
           install -m 0755 target/x86_64-unknown-linux-gnu/release/nexus dist/stage/usr/bin/nexus
           cat > dist/stage/usr/share/applications/nexus.desktop <<'DESKTOP'
@@ -254,9 +254,9 @@ jobs:
       - name: Publish prerelease
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ github.event.inputs.version || github.ref_name }}
+          tag_name: ${{ github.event.inputs.version || (github.event_name == 'pull_request' && format('0.0.0-ci.{0}', github.run_number)) || github.ref_name }}
           target_commitish: ${{ github.sha }}
-          name: NEXUS Download Manager ${{ github.event.inputs.version || github.ref_name }}
+          name: NEXUS Download Manager ${{ github.event.inputs.version || (github.event_name == 'pull_request' && format('0.0.0-ci.{0}', github.run_number)) || github.ref_name }}
           prerelease: true
           generate_release_notes: true
           body: |
