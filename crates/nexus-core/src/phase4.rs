@@ -294,7 +294,10 @@ pub struct Category {
 }
 
 impl Category {
-    pub fn new(name: impl Into<String>, destination: impl Into<PathBuf>) -> Result<Self, Phase4Error> {
+    pub fn new(
+        name: impl Into<String>,
+        destination: impl Into<PathBuf>,
+    ) -> Result<Self, Phase4Error> {
         let name = name.into();
         validate_name("category", &name)?;
         let destination = destination.into();
@@ -538,9 +541,7 @@ impl BandwidthProfile {
         if self.timezone.trim().is_empty() {
             return Err(Phase4Error::EmptyTimezone);
         }
-        if self.starts_at.is_some() && self.ends_at.is_some()
-            && self.starts_at >= self.ends_at
-        {
+        if self.starts_at.is_some() && self.ends_at.is_some() && self.starts_at >= self.ends_at {
             return Err(Phase4Error::InvalidTimeRange);
         }
         Ok(())
@@ -652,7 +653,10 @@ pub fn allocate_bandwidth(
                     .queue_limit_bps
                     .saturating_sub(queue_spent_for_request)
             };
-            let grant = desired.min(per_download_room).min(queue_room).min(remaining);
+            let grant = desired
+                .min(per_download_room)
+                .min(queue_room)
+                .min(remaining);
             if grant == 0 {
                 continue;
             }
@@ -701,7 +705,11 @@ impl BrowserDownloadRequest {
         if let Some(filename) = &self.filename {
             validate_filename(filename)?;
         }
-        if self.duplicate_key.as_ref().is_some_and(|key| key.len() > 8_192) {
+        if self
+            .duplicate_key
+            .as_ref()
+            .is_some_and(|key| key.len() > 8_192)
+        {
             return Err(Phase4Error::InvalidDuplicateKey);
         }
         Ok(())
@@ -768,9 +776,7 @@ impl NotificationPreferences {
             NotificationCategory::DownloadFailed => self.download_failed,
             NotificationCategory::QueueCompleted => self.queue_completed,
             NotificationCategory::ScheduledDownloadStarted => self.scheduled_download_started,
-            NotificationCategory::IntegrityVerificationFailed => {
-                self.integrity_verification_failed
-            }
+            NotificationCategory::IntegrityVerificationFailed => self.integrity_verification_failed,
         }
     }
 }
@@ -830,9 +836,7 @@ fn validate_name(kind: &str, value: &str) -> Result<(), Phase4Error> {
 }
 
 fn validate_tag(value: &str) -> Result<(), Phase4Error> {
-    if value.is_empty()
-        || value.len() > 64
-        || value.chars().any(|character| character.is_control())
+    if value.is_empty() || value.len() > 64 || value.chars().any(|character| character.is_control())
     {
         return Err(Phase4Error::InvalidTag);
     }
@@ -887,7 +891,11 @@ pub fn plan_queue_starts(
         .iter()
         .filter(|item| {
             tasks.iter().any(|task| {
-                task.id == item.task_id && matches!(task.status, DownloadStatus::Pending | DownloadStatus::Queued)
+                task.id == item.task_id
+                    && matches!(
+                        task.status,
+                        DownloadStatus::Pending | DownloadStatus::Queued
+                    )
             })
         })
         .collect();
@@ -1014,7 +1022,10 @@ mod tests {
         ];
         let allocations = allocate_bandwidth(150, &requests);
         assert_eq!(
-            allocations.iter().map(|allocation| allocation.rate_bps).sum::<u64>(),
+            allocations
+                .iter()
+                .map(|allocation| allocation.rate_bps)
+                .sum::<u64>(),
             150
         );
         assert!(allocations[0].rate_bps <= 100);
@@ -1037,7 +1048,10 @@ mod tests {
             task(first, DownloadStatus::Queued),
             task(second, DownloadStatus::Queued),
         ];
-        assert_eq!(plan_queue_starts(&[queue.clone()], &items, &tasks, 2), vec![first]);
+        assert_eq!(
+            plan_queue_starts(&[queue.clone()], &items, &tasks, 2),
+            vec![first]
+        );
         let mut active_tasks = tasks;
         active_tasks[0].status = DownloadStatus::Downloading;
         assert!(plan_queue_starts(&[queue], &items, &active_tasks, 2).is_empty());

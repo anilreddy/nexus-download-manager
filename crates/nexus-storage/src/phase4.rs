@@ -39,7 +39,9 @@ impl QueueRow {
     }
 
     fn from_queue(queue: &Queue) -> Result<Self, StorageError> {
-        queue.validate().map_err(|error| StorageError::InvalidTask(error.to_string()))?;
+        queue
+            .validate()
+            .map_err(|error| StorageError::InvalidTask(error.to_string()))?;
         Ok(Self {
             id: queue.id.to_string(),
             name: queue.name.clone(),
@@ -99,7 +101,9 @@ impl CategoryRow {
     fn into_category(self) -> Result<Category, StorageError> {
         let destination = self.destination;
         if destination.is_empty() {
-            return Err(StorageError::InvalidTask("empty category destination".to_owned()));
+            return Err(StorageError::InvalidTask(
+                "empty category destination".to_owned(),
+            ));
         }
         Ok(Category {
             id: parse_uuid(&self.id)?,
@@ -115,10 +119,9 @@ impl CategoryRow {
         category
             .validate()
             .map_err(|error| StorageError::InvalidTask(error.to_string()))?;
-        let destination = category
-            .destination
-            .to_str()
-            .ok_or_else(|| StorageError::InvalidTask("category destination is not UTF-8".to_owned()))?;
+        let destination = category.destination.to_str().ok_or_else(|| {
+            StorageError::InvalidTask("category destination is not UTF-8".to_owned())
+        })?;
         Ok(Self {
             id: category.id.to_string(),
             name: category.name.clone(),
@@ -182,12 +185,20 @@ impl OrganisationRow {
             task_id: organisation.task_id.to_string(),
             category_id: organisation.category_id.map(|id| id.to_string()),
             tags_json: serde_json::to_string(&organisation.tags)?,
-            scheduled_at: organisation.scheduled_at.map(|value| value.as_unix_millis()),
+            scheduled_at: organisation
+                .scheduled_at
+                .map(|value| value.as_unix_millis()),
             integrity_state: organisation.integrity.state.as_str().to_owned(),
-            integrity_algorithm: organisation.integrity.algorithm.map(|value| value.as_str().to_owned()),
+            integrity_algorithm: organisation
+                .integrity
+                .algorithm
+                .map(|value| value.as_str().to_owned()),
             integrity_expected: organisation.integrity.expected.clone(),
             integrity_actual: organisation.integrity.actual.clone(),
-            integrity_checked_at: organisation.integrity.checked_at.map(|value| value.as_unix_millis()),
+            integrity_checked_at: organisation
+                .integrity
+                .checked_at
+                .map(|value| value.as_unix_millis()),
             integrity_error: organisation.integrity.error.clone(),
         })
     }
@@ -270,8 +281,12 @@ impl ScheduleRow {
             run_at: schedule.run_at.as_unix_millis(),
             timezone: schedule.timezone.clone(),
             recurrence_json: serde_json::to_string(&schedule.recurrence)?,
-            quiet_start: schedule.quiet_hours.map(|quiet| i64::from(quiet.start_minute)),
-            quiet_end: schedule.quiet_hours.map(|quiet| i64::from(quiet.end_minute)),
+            quiet_start: schedule
+                .quiet_hours
+                .map(|quiet| i64::from(quiet.start_minute)),
+            quiet_end: schedule
+                .quiet_hours
+                .map(|quiet| i64::from(quiet.end_minute)),
             enabled: i64::from(schedule.enabled),
             last_run_at: schedule.last_run_at.map(|value| value.as_unix_millis()),
             created_at: schedule.created_at.as_unix_millis(),
@@ -300,7 +315,10 @@ impl BandwidthProfileRow {
         let profile = BandwidthProfile {
             id: parse_uuid(&self.id)?,
             name: self.name,
-            global_download_bps: nonnegative_u64(self.global_download_bps, "profile.global_download")?,
+            global_download_bps: nonnegative_u64(
+                self.global_download_bps,
+                "profile.global_download",
+            )?,
             per_download_bps: nonnegative_u64(self.per_download_bps, "profile.per_download")?,
             torrent_upload_bps: nonnegative_u64(self.torrent_upload_bps, "profile.torrent_upload")?,
             starts_at: self.starts_at.map(Timestamp::from_unix_millis),
@@ -323,7 +341,10 @@ impl BandwidthProfileRow {
         Ok(Self {
             id: profile.id.to_string(),
             name: profile.name.clone(),
-            global_download_bps: sqlite_u64(profile.global_download_bps, "profile.global_download")?,
+            global_download_bps: sqlite_u64(
+                profile.global_download_bps,
+                "profile.global_download",
+            )?,
             per_download_bps: sqlite_u64(profile.per_download_bps, "profile.per_download")?,
             torrent_upload_bps: sqlite_u64(profile.torrent_upload_bps, "profile.torrent_upload")?,
             starts_at: profile.starts_at.map(|value| value.as_unix_millis()),
@@ -418,7 +439,9 @@ impl Phase4Repository {
                 .await?;
             if result.rows_affected() == 0 {
                 transaction.rollback().await?;
-                return Err(StorageError::InvalidTask("unknown queue in reorder".to_owned()));
+                return Err(StorageError::InvalidTask(
+                    "unknown queue in reorder".to_owned(),
+                ));
             }
         }
         transaction.commit().await?;
@@ -434,7 +457,10 @@ impl Phase4Repository {
         rows.into_iter().map(QueueItemRow::into_item).collect()
     }
 
-    pub async fn list_queue_items_for(&self, queue_id: Uuid) -> Result<Vec<QueueItem>, StorageError> {
+    pub async fn list_queue_items_for(
+        &self,
+        queue_id: Uuid,
+    ) -> Result<Vec<QueueItem>, StorageError> {
         let rows = sqlx::query_as::<_, QueueItemRow>(
             "SELECT task_id, queue_id, position, priority, added_at FROM queue_items WHERE queue_id = ? ORDER BY position, task_id",
         )
@@ -469,7 +495,11 @@ impl Phase4Repository {
         Ok(result.rows_affected() > 0)
     }
 
-    pub async fn reorder_queue_items(&self, queue_id: Uuid, ordered: &[(Uuid, u32)]) -> Result<(), StorageError> {
+    pub async fn reorder_queue_items(
+        &self,
+        queue_id: Uuid,
+        ordered: &[(Uuid, u32)],
+    ) -> Result<(), StorageError> {
         let mut transaction = self.database.pool().begin().await?;
         for (task_id, position) in ordered {
             let result = sqlx::query(
@@ -482,7 +512,9 @@ impl Phase4Repository {
             .await?;
             if result.rows_affected() == 0 {
                 transaction.rollback().await?;
-                return Err(StorageError::InvalidTask("unknown queue item in reorder".to_owned()));
+                return Err(StorageError::InvalidTask(
+                    "unknown queue item in reorder".to_owned(),
+                ));
             }
         }
         transaction.commit().await?;
@@ -543,10 +575,15 @@ impl Phase4Repository {
         )
         .fetch_all(self.database.pool())
         .await?;
-        rows.into_iter().map(OrganisationRow::into_organisation).collect()
+        rows.into_iter()
+            .map(OrganisationRow::into_organisation)
+            .collect()
     }
 
-    pub async fn get_organisation(&self, task_id: Uuid) -> Result<Option<TaskOrganisation>, StorageError> {
+    pub async fn get_organisation(
+        &self,
+        task_id: Uuid,
+    ) -> Result<Option<TaskOrganisation>, StorageError> {
         let row = sqlx::query_as::<_, OrganisationRow>(
             "SELECT task_id, category_id, tags_json, scheduled_at, integrity_state, integrity_algorithm, integrity_expected, integrity_actual, integrity_checked_at, integrity_error FROM task_organisation WHERE task_id = ?",
         )
@@ -556,7 +593,10 @@ impl Phase4Repository {
         row.map(OrganisationRow::into_organisation).transpose()
     }
 
-    pub async fn upsert_organisation(&self, organisation: &TaskOrganisation) -> Result<(), StorageError> {
+    pub async fn upsert_organisation(
+        &self,
+        organisation: &TaskOrganisation,
+    ) -> Result<(), StorageError> {
         let row = OrganisationRow::from_organisation(organisation)?;
         sqlx::query(
             "INSERT INTO task_organisation (task_id, category_id, tags_json, scheduled_at, integrity_state, integrity_algorithm, integrity_expected, integrity_actual, integrity_checked_at, integrity_error) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(task_id) DO UPDATE SET category_id = excluded.category_id, tags_json = excluded.tags_json, scheduled_at = excluded.scheduled_at, integrity_state = excluded.integrity_state, integrity_algorithm = excluded.integrity_algorithm, integrity_expected = excluded.integrity_expected, integrity_actual = excluded.integrity_actual, integrity_checked_at = excluded.integrity_checked_at, integrity_error = excluded.integrity_error",
@@ -644,10 +684,15 @@ impl Phase4Repository {
         )
         .fetch_all(self.database.pool())
         .await?;
-        rows.into_iter().map(BandwidthProfileRow::into_profile).collect()
+        rows.into_iter()
+            .map(BandwidthProfileRow::into_profile)
+            .collect()
     }
 
-    pub async fn save_bandwidth_profile(&self, profile: &BandwidthProfile) -> Result<(), StorageError> {
+    pub async fn save_bandwidth_profile(
+        &self,
+        profile: &BandwidthProfile,
+    ) -> Result<(), StorageError> {
         let mut row = BandwidthProfileRow::from_profile(profile)?;
         row.updated_at = Timestamp::now().as_unix_millis();
         sqlx::query(
@@ -724,6 +769,8 @@ fn parse_flag(value: i64, field: &str) -> Result<bool, StorageError> {
     match value {
         0 => Ok(false),
         1 => Ok(true),
-        _ => Err(StorageError::InvalidTask(format!("{field} must be zero or one"))),
+        _ => Err(StorageError::InvalidTask(format!(
+            "{field} must be zero or one"
+        ))),
     }
 }
