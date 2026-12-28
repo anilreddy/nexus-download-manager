@@ -122,12 +122,15 @@ fn next_occurrence_from(
     schedule.validate()?;
     let timezone = timezone(schedule)?;
     if matches!(schedule.recurrence, Recurrence::Once) {
+        let candidate = timestamp_to_jiff(schedule.run_at)?.to_zoned(timezone.clone());
+        let candidate = defer_quiet(schedule, candidate, &timezone)?;
+        let candidate = Timestamp::from_unix_millis(candidate.timestamp().as_millisecond());
         let matches = if inclusive {
-            schedule.run_at >= after
+            candidate >= after
         } else {
-            schedule.run_at > after
+            candidate > after
         };
-        return Ok(matches.then_some(schedule.run_at));
+        return Ok(matches.then_some(candidate));
     }
 
     let anchor = timestamp_to_jiff(schedule.run_at)?.to_zoned(timezone.clone());
