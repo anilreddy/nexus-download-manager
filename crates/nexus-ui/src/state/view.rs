@@ -547,7 +547,7 @@ impl Render for NexusView {
         let palette = crate::theme::NexusTokens::for_mode(cx.theme().is_dark()).palette;
         let mut root = h_flex()
             .size_full()
-            .bg(palette.background.material_panel())
+            .bg(crate::theme::material_panel(palette.background))
             .text_color(palette.text)
             .child(sidebar)
             .child(

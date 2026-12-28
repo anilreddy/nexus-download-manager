@@ -128,7 +128,7 @@ fn download_table_header(palette: NexusPalette) -> impl IntoElement + use<> {
         .rounded(px(4.))
         .border_1()
         .border_color(palette.border)
-        .bg(palette.sidebar.material_panel())
+        .bg(crate::theme::material_panel(palette.sidebar))
         .child(div().size_6())
         .child(
             div()

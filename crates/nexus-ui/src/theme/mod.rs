@@ -26,27 +26,27 @@ pub struct NexusPalette {
     pub overlay: Hsla,
 }
 
-impl NexusPalette {
-    /// Return a panel color that can reveal the native window backdrop.
-    ///
-    /// GPUI Kit 1.1 exposes blurred macOS and Mica Windows window backgrounds,
-    /// but not a separate Liquid Glass enum variant. The translucent panel is
-    /// the portable visual treatment; Linux keeps an opaque surface.
-    pub fn material_panel(self) -> Hsla {
-        #[cfg(target_os = "macos")]
-        {
-            self.alpha(0.82)
-        }
-        #[cfg(target_os = "windows")]
-        {
-            self.alpha(0.94)
-        }
-        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-        {
-            self
-        }
+/// Return a panel color that can reveal the native window backdrop.
+///
+/// GPUI Kit 1.1 exposes blurred macOS and Mica Windows window backgrounds,
+/// but not a separate Liquid Glass enum variant. The translucent panel is
+/// the portable visual treatment; Linux keeps an opaque surface.
+pub fn material_panel(color: Hsla) -> Hsla {
+    #[cfg(target_os = "macos")]
+    {
+        color.alpha(0.82)
     }
+    #[cfg(target_os = "windows")]
+    {
+        color.alpha(0.94)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        color
+    }
+}
 
+impl NexusPalette {
     pub fn dark() -> Self {
         Self {
             background: color(0x0B1020),

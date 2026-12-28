@@ -18,7 +18,7 @@ impl NexusView {
             .h_full()
             .p_2()
             .gap_1()
-            .bg(palette.sidebar.material_panel())
+            .bg(crate::theme::material_panel(palette.sidebar))
             .border_1()
             .border_color(palette.border);
         sidebar = sidebar.child(
@@ -79,7 +79,7 @@ impl NexusView {
             .px_3()
             .items_center()
             .gap_2()
-            .bg(palette.surface.material_panel())
+            .bg(crate::theme::material_panel(palette.surface))
             .border_1()
             .border_color(palette.border)
             .child(div().font_bold().child("NEXUS"))
@@ -133,7 +133,7 @@ impl NexusView {
             .h(px(28.))
             .px_3()
             .items_center()
-            .bg(palette.sidebar.material_panel())
+            .bg(crate::theme::material_panel(palette.sidebar))
             .text_xs()
             .text_color(if is_error {
                 palette.error
