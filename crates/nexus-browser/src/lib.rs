@@ -11,7 +11,10 @@ use axum::{
     extract::{State, rejection::JsonRejection},
     http::{
         HeaderValue, Method, StatusCode,
-        header::{ACCESS_CONTROL_ALLOW_HEADERS, ACCESS_CONTROL_ALLOW_ORIGIN, ORIGIN, VARY},
+        header::{
+            ACCESS_CONTROL_ALLOW_HEADERS, ACCESS_CONTROL_ALLOW_METHODS,
+            ACCESS_CONTROL_ALLOW_ORIGIN, ORIGIN, VARY,
+        },
     },
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -75,7 +78,13 @@ impl IntoResponse for BridgeError {
     fn into_response(self) -> Response {
         // Do not include the Display representation here: handler errors may
         // contain a URL or other caller-provided data.
-        (self.status(), Json(ErrorResponse { error: self.code() })).into_response()
+        (
+            self.status(),
+            Json(ErrorResponse {
+                error: self.code().to_owned(),
+            }),
+        )
+            .into_response()
     }
 }
 
@@ -299,7 +308,7 @@ fn validate_headers(
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte))
             || value.len() > MAX_HEADER_VALUE_BYTES
-            || value.bytes().any(|byte| byte.is_control())
+            || value.chars().any(|character| character.is_control())
         {
             return Err(invalid("header name or value is invalid"));
         }
@@ -371,7 +380,7 @@ impl BrowserBridge {
             token: Arc::from(self.token.clone()),
         });
         Router::new()
-            .route("/v1/health", get(health))
+            .route("/v1/health", get(health).options(preflight))
             .route("/v1/capture", post(capture).options(preflight))
             .route("/v1/download", post(download).options(preflight))
             .layer(axum::extract::DefaultBodyLimit::max(MAX_BODY_BYTES))
@@ -441,7 +450,7 @@ async fn cors(request: axum::extract::Request, next: Next) -> Response {
         .map(str::to_owned);
     let mut response = next.run(request).await;
     if let Some(origin) = origin.filter(|origin| is_extension_origin(origin)) {
-        if let Ok(value) = HeaderValue::from_str(&origin) {
+        if let Ok(value) = HeaderValue::from_bytes(origin.as_bytes()) {
             response
                 .headers_mut()
                 .insert(ACCESS_CONTROL_ALLOW_ORIGIN, value);
@@ -451,6 +460,10 @@ async fn cors(request: axum::extract::Request, next: Next) -> Response {
             response.headers_mut().insert(
                 ACCESS_CONTROL_ALLOW_HEADERS,
                 HeaderValue::from_static("content-type, x-nexus-auth"),
+            );
+            response.headers_mut().insert(
+                ACCESS_CONTROL_ALLOW_METHODS,
+                HeaderValue::from_static("GET, POST, OPTIONS"),
             );
         }
     }
