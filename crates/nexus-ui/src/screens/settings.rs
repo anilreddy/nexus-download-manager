@@ -226,10 +226,9 @@ impl NexusView {
                     },
                 ))
                 .child(
-                    div()
-                        .text_xs()
-                        .text_color(palette.text_muted)
-                        .child("HTTP/HTTPS and BitTorrent engine support; startup status is logged."),
+                    div().text_xs().text_color(palette.text_muted).child(
+                        "HTTP/HTTPS and BitTorrent engine support; startup status is logged.",
+                    ),
                 );
         page = page.child(Self::settings_section(
             "Application information",
