@@ -80,15 +80,15 @@ impl BrowserConnection {
             options.mode(0o600);
         }
         let mut file = options.open(path)?;
-        let bytes = serde_json::to_vec(self)
-            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
-        file.write_all(&bytes)?;
-        file.sync_all()?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
         }
+        let bytes = serde_json::to_vec(self)
+            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
         Ok(())
     }
 

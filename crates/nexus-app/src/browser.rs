@@ -17,7 +17,7 @@ use std::{
     sync::Arc,
 };
 use tokio::{
-    sync::{Mutex, mpsc},
+    sync::{Mutex, RwLock, mpsc},
     task::JoinHandle,
 };
 use uuid::Uuid;
@@ -29,7 +29,7 @@ pub struct DesktopBrowserHandler {
     engine: Arc<WorkerEngines>,
     downloads: Arc<DownloadRepository>,
     phase4: Phase4Repository,
-    default_directory: PathBuf,
+    default_directory: Arc<RwLock<PathBuf>>,
     commands: mpsc::Sender<UiCommand>,
     submissions: Mutex<()>,
 }
@@ -46,10 +46,14 @@ impl DesktopBrowserHandler {
             engine,
             downloads,
             phase4,
-            default_directory,
+            default_directory: Arc::new(RwLock::new(default_directory)),
             commands,
             submissions: Mutex::new(()),
         }
+    }
+
+    pub async fn set_default_directory(&self, directory: PathBuf) {
+        *self.default_directory.write().await = directory;
     }
 
     async fn cleanup_task(&self, task_id: Uuid) {
@@ -155,13 +159,14 @@ impl BrowserHandler for DesktopBrowserHandler {
             ),
             None => None,
         };
+        let default_directory = self.default_directory.read().await.clone();
         let destination = destination
             .or_else(|| {
                 category
                     .as_ref()
                     .map(|category| category.destination.clone())
             })
-            .unwrap_or_else(|| self.default_directory.clone());
+            .unwrap_or(default_directory);
         let destination = validate_destination(&destination)
             .map_err(|_| BridgeError::InvalidPayload("invalid destination".to_owned()))?;
         let protocol = match url.scheme() {
@@ -316,6 +321,7 @@ pub fn load_or_create_browser_token(path: &Path) -> std::io::Result<String> {
     if let Ok(existing) = std::fs::read_to_string(path)
         && valid_token(existing.trim())
     {
+        restrict_file_permissions(path)?;
         return Ok(existing.trim().to_owned());
     }
     let token = BrowserBridge::generate_token();
@@ -330,14 +336,23 @@ pub fn load_or_create_browser_token(path: &Path) -> std::io::Result<String> {
         options.mode(0o600);
     }
     let mut file = options.open(path)?;
+    restrict_file_permissions(path)?;
     file.write_all(token.as_bytes())?;
     file.sync_all()?;
+    Ok(token)
+}
+
+fn restrict_file_permissions(path: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
     }
-    Ok(token)
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        Ok(())
+    }
 }
 
 fn valid_token(token: &str) -> bool {
@@ -363,6 +378,11 @@ mod tests {
     fn token_file_is_reused_and_has_restrictive_permissions() {
         let path = std::env::temp_dir().join(format!("nexus-browser-token-{}", Uuid::new_v4()));
         let first = load_or_create_browser_token(&path).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
         let second = load_or_create_browser_token(&path).unwrap();
         assert_eq!(first, second);
         assert!(valid_token(&first));

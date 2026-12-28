@@ -422,7 +422,13 @@ async fn worker_main(
             }
             event = event_receiver.recv() => {
                 let Some(event) = event else { break };
-                apply_event(&mut state, event, &notifications).await;
+                apply_event(
+                    &mut state,
+                    event,
+                    &notifications,
+                    download_repository.as_ref(),
+                )
+                .await;
                 // Throttle snapshot publication to the UI update interval;
                 // the view always receives the latest state, never a queue.
                 let interval = Duration::from_millis(
@@ -478,6 +484,9 @@ async fn handle_command(
             Ok(()) => {
                 state.settings = next;
                 ensure_default_directory(&mut state.settings);
+                browser_handler
+                    .set_default_directory(state.settings.default_directory.clone())
+                    .await;
                 let downloads = DownloadsConfig::from_settings(&state.settings);
                 let torrent = state.settings.torrent.clone();
                 let result = engine.apply_settings(&downloads, &torrent).await;
@@ -581,12 +590,10 @@ async fn handle_command(
         }
         UiCommand::TaskCreated(task) => {
             let task = *task;
-            if let Some(index) = state.tasks.iter().position(|saved| saved.id == task.id) {
-                state.tasks[index] = task;
-            } else {
+            if !state.tasks.iter().any(|saved| saved.id == task.id) {
                 state.tasks.push(task);
+                state.notice = Some("Browser download added.".to_owned());
             }
-            state.notice = Some("Browser download added.".to_owned());
         }
         UiCommand::PauseTask(id) => {
             if let Err(error) = engine.pause(id, &state.tasks, download_repository).await {
@@ -633,7 +640,21 @@ async fn apply_event(
     state: &mut WorkerState,
     event: EngineEvent,
     notifications: &NotificationService,
+    download_repository: &DownloadRepository,
 ) {
+    // Browser submissions are created on a transport task, so their first
+    // engine event can arrive before the TaskCreated UI command. Reconcile
+    // missing rows from SQLite rather than dropping those events.
+    if !state.tasks.iter().any(|task| task.id == event.task_id) {
+        match download_repository.get_task(event.task_id).await {
+            Ok(Some(task)) => state.tasks.push(task),
+            Ok(None) => return,
+            Err(error) => {
+                tracing::warn!(error = %error, "Could not recover task for engine event");
+                return;
+            }
+        }
+    }
     let category = match &event.kind {
         EngineEventKind::Completed => Some(NotificationCategory::DownloadCompleted),
         EngineEventKind::Error { .. } => Some(NotificationCategory::DownloadFailed),
