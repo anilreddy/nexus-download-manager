@@ -390,9 +390,11 @@ where
                     ));
                 };
                 let file_length = match dict_get(file, b"length") {
-                    Some(BencodeValue::Integer(length)) => u64::try_from(*length).map_err(|_| {
-                        SourceError::InvalidMetainfo("file length is negative".to_owned())
-                    })?,
+                    Some(BencodeValue::Integer(length)) => {
+                        u64::try_from(*length).map_err(|_| {
+                            SourceError::InvalidMetainfo("file length is negative".to_owned())
+                        })?
+                    }
                     _ => {
                         return Err(SourceError::InvalidMetainfo(
                             "torrent file has no valid length".to_owned(),
@@ -404,7 +406,8 @@ where
                 })?;
                 let BencodeValue::List(path) = dict_get(file, b"path").ok_or_else(|| {
                     SourceError::InvalidMetainfo("torrent file has no path".to_owned())
-                })? else {
+                })?
+                else {
                     return Err(SourceError::InvalidMetainfo(
                         "torrent file path is not a list".to_owned(),
                     ));
@@ -459,9 +462,7 @@ where
         ));
     }
     let expected_pieces = total_length.div_ceil(u64::from(piece_length));
-    if expected_pieces > u64::from(u32::MAX)
-        || expected_pieces != (pieces.len() / 20) as u64
-    {
+    if expected_pieces > u64::from(u32::MAX) || expected_pieces != (pieces.len() / 20) as u64 {
         return Err(SourceError::InvalidMetainfo(
             "piece hash count does not match the declared content length".to_owned(),
         ));
@@ -470,9 +471,8 @@ where
 }
 
 fn validate_component_bytes(component: &[u8]) -> Result<(), SourceError> {
-    let text = std::str::from_utf8(component).map_err(|_| {
-        SourceError::InvalidMetainfo("torrent path is not valid UTF-8".to_owned())
-    })?;
+    let text = std::str::from_utf8(component)
+        .map_err(|_| SourceError::InvalidMetainfo("torrent path is not valid UTF-8".to_owned()))?;
     if component.is_empty()
         || component == b"."
         || component == b".."
@@ -568,12 +568,7 @@ mod tests {
 
     const HEX: &str = "cfe1119f124881ca70f7306f32e292194c88c195";
 
-    fn single_file_metainfo(
-        name: &[u8],
-        piece_length: i64,
-        length: i64,
-        pieces: &[u8],
-    ) -> Vec<u8> {
+    fn single_file_metainfo(name: &[u8], piece_length: i64, length: i64, pieces: &[u8]) -> Vec<u8> {
         let mut bytes = format!(
             "d4:infod6:lengthi{length}e4:name{}:{}12:piece lengthi{piece_length}e6:pieces{}:",
             name.len(),

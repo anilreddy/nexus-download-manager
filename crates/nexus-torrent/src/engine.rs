@@ -743,9 +743,7 @@ async fn prepare_session_persistence(
     let mut changed = false;
     for (torrent_id, torrent) in torrents {
         let object = torrent.as_object_mut().ok_or_else(|| {
-            TorrentEngineError::Start(format!(
-                "persisted torrent {torrent_id} is not an object"
-            ))
+            TorrentEngineError::Start(format!("persisted torrent {torrent_id} is not an object"))
         })?;
         let hash_text = object
             .get("info_hash")
