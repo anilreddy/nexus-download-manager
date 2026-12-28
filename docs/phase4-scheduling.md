@@ -31,8 +31,9 @@ subsequent task-status updates.
 
 ## Current boundary
 
-The runtime executor and pure planners are implemented. Schedule editing and
-schedule status controls still need to be exposed in the native settings UI;
-the persistence API alone is not a claim of completed hands-on UI acceptance.
-Browser submissions, notification delivery and authenticated-download transfer
-have separate integration boundaries documented in `browser-integration.md`.
+The runtime executor, pure planners and persisted schedule controls are
+implemented. Hands-on UI acceptance is still required; the presence of
+controls is not a claim of completed manual testing. Browser submissions and
+notification delivery have separate integration boundaries documented in
+`browser-integration.md`. Authenticated-download transfer remains outside the
+current browser flow.

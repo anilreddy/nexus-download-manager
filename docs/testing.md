@@ -104,8 +104,9 @@ for artifact provenance.
 - In-memory SQLite migration checks are supplemental; they do not replace the
   Rust repository tests or a real transfer.
 
-Native auto-start, login-window visibility and operating-system notification
-integrations also remain unvalidated by these builds.
+Native auto-start and login-window visibility also remain unvalidated by these
+builds. Native operating-system notification delivery requires a separate
+hands-on check on each target desktop.
 
 ## Running checks locally
 

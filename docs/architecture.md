@@ -80,9 +80,10 @@ pieces, trackers and original metainfo without altering the HTTP schema.
 `start_minimized` and `launch_at_login` are persisted user preferences only in
 Phase 1. They do not change native window visibility or operating-system
 auto-start registration; those integrations remain follow-up work. The
-notification port currently has a tracing-only sink. It does not deliver a
-native operating-system notification, and no native notification behavior is
-claimed as validated.
+notification port uses a native `notify-rust` sink for operating-system
+delivery, with structured tracing retained as a diagnostic fallback when a
+desktop service is unavailable. Native delivery still requires manual
+acceptance on each target desktop; CI compilation is not proof of delivery.
 
 ## Observability and errors
 

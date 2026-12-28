@@ -25,9 +25,13 @@ The generated `browser-extensions/dist/` directory is ignored by Git.
   Temporary Add-on**, and select `firefox/manifest.json`. A permanently
   installed Firefox add-on requires the normal Firefox signing process.
 
-The desktop application must provide the bridge's loopback port and a token
-once. Enter both in the extension popup. The token is stored in the extension's
-local settings, not in source code and not in the Phase 4 settings JSON.
+Enable **Browser integration** in the desktop settings. The worker writes the
+actual loopback port and generated token to `browser-connection.json` below the
+NEXUS application data directory (alongside `browser-token`). Copy those two
+values into the extension popup once. The connection file is separate from
+Phase 4 settings JSON and must be treated as a secret; it is removed when the
+listener stops. If Automatic port selection is used, the connection file contains
+the OS-assigned port rather than zero.
 
 ## Permissions and data flow
 
@@ -65,10 +69,10 @@ even when that assertion is present. Header values are never logged.
 
 ## Current integration boundary
 
-The bridge transport and extension packages are implemented. The desktop
-worker still needs to provide a `BrowserHandler` that creates or queues tasks;
-until that wiring is complete, the bridge is a transport library rather than a
-claim of end-to-end desktop downloads. URLs containing userinfo credentials
-are rejected, and this integration does not claim reliable transfer of
-authenticated downloads or browser cookies. Those require a separately
-designed, explicitly approved flow.
+The bridge transport, extension packages and desktop `BrowserHandler` are
+implemented. The handler creates tasks through the existing engine, persists
+queue/category metadata and suppresses duplicate submissions in SQLite.
+URLs containing userinfo credentials are rejected. The desktop handler does
+not forward browser cookies, authorization headers or other request headers;
+authenticated transfers require a separately designed and explicitly approved
+flow. A real browser-to-desktop transfer still needs manual acceptance testing.

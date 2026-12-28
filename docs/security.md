@@ -41,8 +41,9 @@ acceptance remain outstanding.
 - `max_peer_connections` is an upstream default **per-torrent** limit, not a
   strict global cap across all torrents. Runtime connection-setting changes do
   not reconfigure existing handles; see [Configuration](configuration.md).
-- Notification output currently falls back to tracing logs. This is not proof
-  of native operating-system notification integration.
+- Native notifications use `notify-rust`; tracing remains a diagnostic
+  fallback. A successful build does not prove desktop notification delivery,
+  and the connection token must remain outside logs and shared settings.
 - Native path, rename and window behavior varies by OS and filesystem. Windows,
   Ubuntu and macOS Intel CI do not cover every filesystem or macOS arm64.
 

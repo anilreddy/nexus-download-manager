@@ -156,9 +156,15 @@ limits, UI integration and automated tests.
 and metainfo parsing, persistent torrent metadata, paused recovery and UI
 routing.
 
-**Not included:** BitTorrent v2/hybrid input, HTTP web seeds, browser
-extensions, automatic updates and cloud sync. Known engine limitations and
-validation items are listed in [docs/http-engine.md](docs/http-engine.md) and
+**Included in Phase 4:** additive queue/organisation/scheduling persistence,
+schedule runtime and settings controls, browser transport and desktop
+submission plumbing, persistent duplicate suppression and native notification
+adapters. Browser and native-notification behavior still requires the manual
+acceptance steps in [docs/testing.md](docs/testing.md).
+
+**Not included:** BitTorrent v2/hybrid input, HTTP web seeds, automatic updates
+and cloud sync. Known engine limitations and validation items are listed in
+[docs/http-engine.md](docs/http-engine.md) and
 [docs/torrent-engine.md](docs/torrent-engine.md).
 
 ## License
