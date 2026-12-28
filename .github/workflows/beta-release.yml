@@ -1,0 +1,276 @@
+name: Beta desktop release
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/beta-release.yml"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "crates/**"
+      - "vendor/**"
+  push:
+    tags:
+      - "v*-beta*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Beta version tag to publish (for example v0.1.0-beta.1)
+        required: true
+        default: v0.1.0-beta.1
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: beta-release-${{ github.event.inputs.version || github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_VERSION: "1.100.0"
+
+jobs:
+  windows:
+    name: Windows x64 installer
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+      - name: Install native build tools
+        shell: pwsh
+        run: choco install cmake --no-progress -y
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Run workspace tests
+        run: cargo test --locked --workspace --all-targets
+      - name: Build release binary
+        run: cargo build --locked -p nexus --release --target x86_64-pc-windows-msvc
+      - name: Package portable executable and installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $version = "${{ github.event.inputs.version || (github.event_name == 'pull_request' && format('0.0.0-ci.{0}', github.run_number)) || github.ref_name }}"
+          $stage = "dist/nexus-windows-x64"
+          New-Item -ItemType Directory -Force $stage | Out-Null
+          Copy-Item "target/x86_64-pc-windows-msvc/release/nexus.exe" "$stage/NEXUS.exe"
+          @"
+          # NEXUS Download Manager beta
+          Version: $version
+          Run NEXUS.exe to start the application.
+          "@ | Set-Content "$stage/README.txt"
+          Compress-Archive -Path "$stage/*" -DestinationPath "dist/NEXUS-$version-windows-x64-portable.zip"
+          @"
+          [Setup]
+          AppId={{7D0E3B0D-8D6E-4C8A-A2C8-8F2DDAA8B19C}
+          AppName=NEXUS Download Manager
+          AppVersion=$version
+          DefaultDirName={autopf}\NEXUS Download Manager
+          DefaultGroupName=NEXUS Download Manager
+          OutputDir=..
+          OutputBaseFilename=NEXUS-$version-windows-x64-setup
+          ArchitecturesInstallIn64BitMode=x64
+          UninstallDisplayIcon={app}\NEXUS.exe
+          Compression=lzma2
+          SolidCompression=yes
+          WizardStyle=modern
+
+          [Files]
+          Source: "nexus-windows-x64\NEXUS.exe"; DestDir: "{app}"; Flags: ignoreversion
+
+          [Icons]
+          Name: "{group}\NEXUS Download Manager"; Filename: "{app}\NEXUS.exe"
+          Name: "{autodesktop}\NEXUS Download Manager"; Filename: "{app}\NEXUS.exe"; Tasks: desktopicon
+
+          [Tasks]
+          Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
+
+          [Run]
+          Filename: "{app}\NEXUS.exe"; Description: "Launch NEXUS Download Manager"; Flags: postinstall nowait skipifsilent
+          "@ | Set-Content "dist/nexus-beta.iss"
+          choco install innosetup --no-progress -y
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "dist/nexus-beta.iss"
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: beta-windows-x64
+          path: |
+            dist/NEXUS-*-windows-x64-portable.zip
+            dist/NEXUS-*-windows-x64-setup.exe
+          if-no-files-found: error
+
+  macos:
+    name: macOS Apple Silicon app and disk image
+    # Use the proven macOS Intel hosted runner; cross-compile the Apple Silicon target.
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          targets: aarch64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - name: Run workspace tests
+        run: cargo test --locked --workspace --all-targets
+      - name: Build release binary
+        run: cargo build --locked -p nexus --release --target aarch64-apple-darwin
+      - name: Package app bundle and DMG
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${{ github.event.inputs.version || (github.event_name == 'pull_request' && format('0.0.0-ci.{0}', github.run_number)) || github.ref_name }}"
+          app="dist/NEXUS.app"
+          mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+          cp target/aarch64-apple-darwin/release/nexus "$app/Contents/MacOS/NEXUS"
+          chmod 755 "$app/Contents/MacOS/NEXUS"
+          cat > "$app/Contents/Info.plist" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>CFBundleName</key><string>NEXUS Download Manager</string>
+            <key>CFBundleDisplayName</key><string>NEXUS Download Manager</string>
+            <key>CFBundleIdentifier</key><string>com.nexus.downloadmanager</string>
+            <key>CFBundleVersion</key><string>${version}</string>
+            <key>CFBundleShortVersionString</key><string>${version}</string>
+            <key>CFBundleExecutable</key><string>NEXUS</string>
+            <key>LSMinimumSystemVersion</key><string>12.0</string>
+            <key>NSHighResolutionCapable</key><true/>
+          </dict></plist>
+          PLIST
+          codesign --force --deep --sign - "$app"
+          ditto -c -k --sequesterRsrc --keepParent "$app" "dist/NEXUS-${version}-macos-arm64.zip"
+          hdiutil create -volname "NEXUS Download Manager" -srcfolder "$app" -ov -format UDZO "dist/NEXUS-${version}-macos-arm64.dmg"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: beta-macos-arm64
+          path: |
+            dist/NEXUS-*-macos-arm64.zip
+            dist/NEXUS-*-macos-arm64.dmg
+          if-no-files-found: error
+
+  linux:
+    name: Linux x64 packages
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          targets: x86_64-unknown-linux-gnu
+      - uses: Swatinem/rust-cache@v2
+      - name: Install native build and packaging dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang pkg-config cmake \
+            libfontconfig-dev libwayland-dev libwebkit2gtk-4.1-dev \
+            libxkbcommon-x11-dev libx11-xcb-dev libssl-dev libzstd-dev \
+            libasound2-dev libvulkan1 mesa-vulkan-drivers dpkg-dev imagemagick
+      - name: Run workspace tests
+        run: cargo test --locked --workspace --all-targets
+      - name: Build release binary
+        run: cargo build --locked -p nexus --release --target x86_64-unknown-linux-gnu
+      - name: Package AppImage, deb and portable archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${{ github.event.inputs.version || (github.event_name == 'pull_request' && format('0.0.0-ci.{0}', github.run_number)) || github.ref_name }}"
+          mkdir -p dist/stage/usr/bin dist/stage/usr/share/applications dist/stage/usr/share/icons/hicolor/scalable/apps
+          install -m 0755 target/x86_64-unknown-linux-gnu/release/nexus dist/stage/usr/bin/nexus
+          cat > dist/stage/usr/share/applications/nexus.desktop <<'DESKTOP'
+          [Desktop Entry]
+          Type=Application
+          Name=NEXUS Download Manager
+          Comment=Cross-platform download manager
+          Exec=nexus
+          Icon=nexus
+          Terminal=false
+          Categories=Network;FileTransfer;
+          DESKTOP
+          cat > dist/stage/usr/share/icons/hicolor/scalable/apps/nexus.svg <<'SVG'
+          <svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128"><rect x="6" y="6" width="116" height="116" rx="24" fill="#172554"/><path d="M32 30v68h16V58l32 40h16V30H80v40L48 30z" fill="#fff"/></svg>
+          SVG
+          tar -C dist/stage -czf "dist/NEXUS-${version}-linux-x64.tar.gz" .
+          mkdir -p dist/deb/DEBIAN dist/deb/usr/bin dist/deb/usr/share/applications dist/deb/usr/share/icons/hicolor/scalable/apps
+          install -m 0755 dist/stage/usr/bin/nexus dist/deb/usr/bin/nexus
+          cp dist/stage/usr/share/applications/nexus.desktop dist/deb/usr/share/applications/
+          cp dist/stage/usr/share/icons/hicolor/scalable/apps/nexus.svg dist/deb/usr/share/icons/hicolor/scalable/apps/
+          cat > dist/deb/DEBIAN/control <<CONTROL
+          Package: nexus-download-manager
+          Version: ${version#v}
+          Section: net
+          Priority: optional
+          Architecture: amd64
+          Maintainer: NEXUS Download Manager
+          Description: Cross-platform desktop download manager
+          CONTROL
+          dpkg-deb --build --root-owner-group dist/deb "dist/NEXUS-${version}-linux-x64.deb"
+          mkdir -p dist/AppDir/usr/bin dist/AppDir/usr/share/applications dist/AppDir/usr/share/icons/hicolor/scalable/apps
+          install -m 0755 dist/stage/usr/bin/nexus dist/AppDir/usr/bin/nexus
+          cp dist/stage/usr/share/applications/nexus.desktop dist/AppDir/
+          cp dist/stage/usr/share/icons/hicolor/scalable/apps/nexus.svg dist/AppDir/
+          cp dist/stage/usr/share/icons/hicolor/scalable/apps/nexus.svg dist/AppDir/usr/share/icons/hicolor/scalable/apps/
+          cat > dist/AppDir/AppRun <<'APPRUN'
+          #!/bin/sh
+          HERE="$(dirname "$(readlink -f "$0")")"
+          export PATH="$HERE/usr/bin:$PATH"
+          exec "$HERE/usr/bin/nexus" "$@"
+          APPRUN
+          chmod +x dist/AppDir/AppRun
+          curl -fsSL -o dist/appimagetool.AppImage https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x dist/appimagetool.AppImage
+          APPIMAGE_EXTRACT_AND_RUN=1 ARCH=x86_64 dist/appimagetool.AppImage dist/AppDir "dist/NEXUS-${version}-linux-x64.AppImage"
+          chmod +x "dist/NEXUS-${version}-linux-x64.AppImage"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: beta-linux-x64
+          path: |
+            dist/NEXUS-*-linux-x64.tar.gz
+            dist/NEXUS-*-linux-x64.deb
+            dist/NEXUS-*-linux-x64.AppImage
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub beta release
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/'))
+    needs: [windows, macos, linux]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: beta-*
+          path: dist
+          merge-multiple: true
+      - name: Generate SHA-256 checksums
+        run: |
+          cd dist
+          sha256sum NEXUS-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: Publish prerelease
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event.inputs.version || (github.event_name == 'pull_request' && format('0.0.0-ci.{0}', github.run_number)) || github.ref_name }}
+          target_commitish: ${{ github.sha }}
+          name: NEXUS Download Manager ${{ github.event.inputs.version || (github.event_name == 'pull_request' && format('0.0.0-ci.{0}', github.run_number)) || github.ref_name }}
+          prerelease: true
+          generate_release_notes: true
+          body: |
+            ## NEXUS Download Manager beta
+
+            This is a pre-release build for testing. Back up important downloads and report issues in the repository.
+
+            ### Platform packages
+            - Windows x64: installer EXE and portable ZIP
+            - macOS Apple Silicon: DMG and ZIP
+            - Linux x64: AppImage, DEB and portable TAR.GZ
+
+            ### Important
+            These packages are not code-signed or notarized. Windows SmartScreen and macOS Gatekeeper may show warnings. Do not bypass your organization's security policy. Signing and notarization can be added when the release certificates and secrets are configured.
+
+            
