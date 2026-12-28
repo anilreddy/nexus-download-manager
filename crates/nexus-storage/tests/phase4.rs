@@ -93,11 +93,70 @@ async fn phase4_records_round_trip_and_queue_deletion_preserves_tasks() {
     phase4.save_settings(&settings).await.unwrap();
     assert_eq!(phase4.get_settings().await.unwrap(), Some(settings));
 
+    let duplicate_key = "https://example.com/first.zip";
+    assert_eq!(
+        phase4.get_browser_submission(duplicate_key).await.unwrap(),
+        None
+    );
+    assert_eq!(
+        phase4
+            .record_browser_submission(duplicate_key, first.id)
+            .await
+            .unwrap(),
+        first.id
+    );
+    assert_eq!(
+        phase4
+            .record_browser_submission(duplicate_key, second.id)
+            .await
+            .unwrap(),
+        first.id
+    );
+    assert_eq!(
+        phase4.get_browser_submission(duplicate_key).await.unwrap(),
+        Some(first.id)
+    );
+
     assert!(phase4.delete_queue(queue.id).await.unwrap());
     assert!(phase4.list_queue_items().await.unwrap().is_empty());
     assert!(downloads.get_task(first.id).await.unwrap().is_some());
     assert!(downloads.get_task(second.id).await.unwrap().is_some());
     database.close().await;
+}
+
+#[tokio::test]
+async fn browser_submission_survives_database_reopen() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("nexus.db");
+    let database = Database::connect(&path).await.unwrap();
+    let downloads = DownloadRepository::new(database.clone());
+    let phase4 = Phase4Repository::new(database.clone());
+    let saved = task("saved.zip");
+    downloads.insert_task(&saved).await.unwrap();
+    let key = "https://example.com/saved.zip";
+    assert_eq!(
+        phase4
+            .record_browser_submission(key, saved.id)
+            .await
+            .unwrap(),
+        saved.id
+    );
+    database.close().await;
+
+    let reopened = Database::connect(&path).await.unwrap();
+    let phase4 = Phase4Repository::new(reopened.clone());
+    assert_eq!(
+        phase4.get_browser_submission(key).await.unwrap(),
+        Some(saved.id)
+    );
+    assert_eq!(
+        phase4
+            .record_browser_submission(key, Uuid::new_v4())
+            .await
+            .unwrap(),
+        saved.id
+    );
+    reopened.close().await;
 }
 
 #[tokio::test]

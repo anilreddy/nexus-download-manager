@@ -722,6 +722,57 @@ impl Phase4Repository {
         Ok(result.rows_affected() > 0)
     }
 
+    pub async fn get_browser_submission(
+        &self,
+        duplicate_key: &str,
+    ) -> Result<Option<Uuid>, StorageError> {
+        let row = sqlx::query_as::<_, (String,)>(
+            "SELECT task_id FROM browser_submissions WHERE duplicate_key = ?",
+        )
+        .bind(duplicate_key)
+        .fetch_optional(self.database.pool())
+        .await?;
+        row.map(|(task_id,)| parse_uuid(&task_id)).transpose()
+    }
+
+    /// Record a submission and return the task that owns the key. The
+    /// transaction makes a concurrent duplicate return the existing task
+    /// instead of creating a second download.
+    pub async fn record_browser_submission(
+        &self,
+        duplicate_key: &str,
+        task_id: Uuid,
+    ) -> Result<Uuid, StorageError> {
+        if duplicate_key.is_empty() || duplicate_key.len() > 8_192 {
+            return Err(StorageError::InvalidTask(
+                "invalid browser duplicate key".to_owned(),
+            ));
+        }
+        // The unique key is the concurrency boundary. Inserting with
+        // ON CONFLICT DO NOTHING avoids a check-then-insert race between
+        // desktop processes; the subsequent read returns the winning owner.
+        sqlx::query(
+            "INSERT INTO browser_submissions (duplicate_key, task_id, created_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
+        )
+        .bind(duplicate_key)
+        .bind(task_id.to_string())
+        .bind(Timestamp::now().as_unix_millis())
+        .execute(self.database.pool())
+        .await?;
+        let row = sqlx::query_as::<_, (String,)>(
+            "SELECT task_id FROM browser_submissions WHERE duplicate_key = ?",
+        )
+        .bind(duplicate_key)
+        .fetch_optional(self.database.pool())
+        .await?;
+        match row {
+            Some((existing_task,)) => parse_uuid(&existing_task),
+            None => Err(StorageError::InvalidTask(
+                "browser submission task already has another duplicate key".to_owned(),
+            )),
+        }
+    }
+
     pub async fn get_settings(&self) -> Result<Option<Phase4Settings>, StorageError> {
         let row = sqlx::query_as::<_, (String, i64)>(
             "SELECT settings_json, updated_at FROM phase4_settings WHERE id = 1",

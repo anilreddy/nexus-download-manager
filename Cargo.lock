@@ -5398,6 +5398,7 @@ dependencies = [
  "async-trait",
  "gpui-kit",
  "image",
+ "nexus-browser",
  "nexus-core",
  "nexus-http",
  "nexus-platform",
@@ -5466,6 +5467,7 @@ name = "nexus-platform"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "notify-rust",
  "tempfile",
  "thiserror 2.0.27",
  "tokio",

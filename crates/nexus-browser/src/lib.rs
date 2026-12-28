@@ -28,6 +28,7 @@ use std::{
     path::{Component, PathBuf},
     sync::Arc,
 };
+use std::io::Write as _;
 use thiserror::Error;
 use tokio::net::TcpListener;
 use url::Url;
@@ -35,6 +36,78 @@ use uuid::Uuid;
 
 pub const MAX_BODY_BYTES: usize = 16 * 1024;
 const AUTH_HEADER: &str = "x-nexus-auth";
+
+/// Connection details intended for the extension user. The token is stored
+/// only in a separate user-only file, never in Phase 4 settings JSON.
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct BrowserConnection {
+    pub token: String,
+    pub port: u16,
+}
+
+impl fmt::Debug for BrowserConnection {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("BrowserConnection")
+            .field("token", &"<redacted>")
+            .field("port", &self.port)
+            .finish()
+    }
+}
+
+impl BrowserConnection {
+    pub fn new(token: impl Into<String>, port: u16) -> Result<Self, BridgeError> {
+        let token = token.into();
+        if !valid_token(&token) || port == 0 {
+            return Err(invalid("browser connection details are invalid"));
+        }
+        Ok(Self { token, port })
+    }
+
+    /// Write connection details with owner-only permissions where supported.
+    pub fn write_to(&self, path: &std::path::Path) -> std::io::Result<()> {
+        Self::new(self.token.clone(), self.port)
+            .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid connection"))?;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.mode(0o600);
+        }
+        let mut file = options.open(path)?;
+        let bytes = serde_json::to_vec(self)
+            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+        }
+        Ok(())
+    }
+
+    pub fn read_from(path: &std::path::Path) -> std::io::Result<Self> {
+        let bytes = std::fs::read(path)?;
+        let connection: Self = serde_json::from_slice(&bytes)
+            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+        Self::new(connection.token, connection.port).map_err(|error| {
+            std::io::Error::new(std::io::ErrorKind::InvalidData, error.to_string())
+        })
+    }
+}
+
+fn valid_token(token: &str) -> bool {
+    (32..=256).contains(&token.len())
+        && token
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+}
+
 const MAX_HEADERS: usize = 32;
 const MAX_HEADER_VALUE_BYTES: usize = 2_048;
 
@@ -507,11 +580,7 @@ async fn capture(
     let Json(payload) =
         payload.map_err(|rejection| json_rejection(rejection, "invalid JSON capture payload"))?;
     let request = payload.validate()?;
-    state
-        .handler
-        .capture(request)
-        .await
-        .map_err(|_| BridgeError::SubmissionFailed)?;
+    state.handler.capture(request).await?;
     Ok(Json(CaptureResponse { accepted: true }))
 }
 
@@ -522,12 +591,7 @@ async fn download(
     let Json(payload) =
         payload.map_err(|rejection| json_rejection(rejection, "invalid JSON download payload"))?;
     let request = payload.validate()?;
-    state
-        .handler
-        .submit(request)
-        .await
-        .map_err(|_| BridgeError::SubmissionFailed)
-        .map(Json)
+    state.handler.submit(request).await.map(Json)
 }
 
 #[cfg(test)]
@@ -647,6 +711,22 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    }
+
+    #[test]
+    fn connection_file_round_trip_redacts_debug_output() {
+        let path = std::env::temp_dir().join(format!("nexus-connection-{}.json", Uuid::new_v4()));
+        let connection = BrowserConnection::new(TOKEN, 8765).unwrap();
+        connection.write_to(&path).unwrap();
+        assert_eq!(BrowserConnection::read_from(&path).unwrap(), connection);
+        assert!(!format!("{connection:?}").contains(TOKEN));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]

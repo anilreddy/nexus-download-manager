@@ -1,5 +1,8 @@
 use crate::{
-    engines::WorkerEngines, notifications::NotificationService, scheduling::run_due_schedules,
+    browser::{BrowserRuntime, DesktopBrowserHandler},
+    engines::WorkerEngines,
+    notifications::NotificationService,
+    scheduling::run_due_schedules,
 };
 use anyhow::Context as _;
 use gpui_kit::{
@@ -12,7 +15,7 @@ use nexus_core::{
 };
 use nexus_http::HttpEngine;
 use nexus_platform::{
-    FileSystem as _, LocalApplicationPaths, LocalFileSystem, TracingNotificationSink,
+    FileSystem as _, LocalApplicationPaths, LocalFileSystem, NativeNotificationSink,
 };
 use nexus_storage::{Database, DownloadRepository, Phase4Repository, SettingsRepository};
 use nexus_torrent::TorrentEngine;
@@ -62,6 +65,7 @@ pub fn run() -> anyhow::Result<()> {
     let (command_sender, command_receiver) = mpsc::channel(32);
     let (snapshot_sender, snapshot_receiver) = watch::channel(UiSnapshot::demo());
     let (shutdown_sender, shutdown_receiver) = watch::channel(false);
+    let browser_command_sender = command_sender.clone();
     let bridge = Arc::new(CommandBridge {
         sender: command_sender,
         shutdown: shutdown_sender,
@@ -79,6 +83,7 @@ pub fn run() -> anyhow::Result<()> {
                 command_receiver,
                 snapshot_sender,
                 shutdown_receiver,
+                browser_command_sender,
             ));
         })
         .context("could not start the NEXUS worker")?;
@@ -173,6 +178,7 @@ async fn worker_main(
     mut commands: mpsc::Receiver<UiCommand>,
     snapshots: watch::Sender<UiSnapshot>,
     mut shutdown: watch::Receiver<bool>,
+    browser_commands: mpsc::Sender<UiCommand>,
 ) {
     let (mut settings, mut warning) = load_configuration(&paths);
     let database = match Database::connect(paths.database_file()).await {
@@ -222,7 +228,7 @@ async fn worker_main(
         }
     };
     let notifications = Arc::new(NotificationService::new(
-        Arc::new(TracingNotificationSink),
+        Arc::new(NativeNotificationSink),
         phase4_settings.notifications.clone(),
     ));
     init_logging(settings.log_level);
@@ -265,7 +271,7 @@ async fn worker_main(
         }
     };
     let engine = match WorkerEngines::new(http_engine, torrent_engine) {
-        Ok(engine) => engine,
+        Ok(engine) => Arc::new(engine),
         Err(error) => {
             tracing::error!(error = %error, "download engine registry could not be initialized");
             publish_failure(
@@ -328,6 +334,18 @@ async fn worker_main(
         }
     };
 
+    let browser_handler = Arc::new(DesktopBrowserHandler::new(
+        engine.clone(),
+        download_repository.clone(),
+        phase4_repository.clone(),
+        settings.default_directory.clone(),
+        browser_commands,
+    ));
+    let mut browser_runtime = BrowserRuntime::new(
+        paths.root().join("browser-token"),
+        paths.root().join("browser-connection.json"),
+    );
+
     let mut state = WorkerState {
         settings,
         tasks,
@@ -339,6 +357,19 @@ async fn worker_main(
         error: None,
         settings_save: None,
     };
+    if let Err(error) = browser_runtime
+        .configure(&state.phase4_settings, browser_handler.clone())
+        .await
+    {
+        tracing::warn!(error = %error, "Browser bridge could not start");
+        state.phase4_settings.browser_integration_enabled = false;
+        state.error = Some(
+            "Browser integration could not start; the preference was disabled.".to_owned(),
+        );
+        let _ = phase4_repository
+            .save_settings(&state.phase4_settings)
+            .await;
+    }
     if !publish_state(&snapshots, &state) {
         let _ = engine.shutdown().await;
         database.close().await;
@@ -360,6 +391,8 @@ async fn worker_main(
                     &engine,
                     &phase4_repository,
                     &notifications,
+                    &mut browser_runtime,
+                    &browser_handler,
                 )
                 .await {
                     break;
@@ -409,6 +442,7 @@ async fn worker_main(
             }
         }
     }
+    browser_runtime.stop();
     let _ = engine.shutdown().await;
     database.close().await;
     tracing::info!("NEXUS worker shut down");
@@ -423,6 +457,8 @@ async fn handle_command(
     engine: &WorkerEngines,
     phase4_repository: &Phase4Repository,
     notifications: &NotificationService,
+    browser_runtime: &mut BrowserRuntime,
+    browser_handler: &Arc<DesktopBrowserHandler>,
 ) -> bool {
     state.settings_save = None;
     state.error = None;
@@ -461,11 +497,37 @@ async fn handle_command(
         UiCommand::SavePhase4Settings { settings } => {
             match phase4_repository.save_settings(&settings).await {
                 Ok(()) => {
-                    notifications
-                        .set_preferences(settings.notifications.clone())
-                        .await;
-                    state.phase4_settings = settings;
-                    state.notice = Some("Phase 4 preferences saved.".to_owned());
+                    match browser_runtime
+                        .configure(&settings, browser_handler.clone())
+                        .await
+                    {
+                        Ok(_) => {
+                            notifications
+                                .set_preferences(settings.notifications.clone())
+                                .await;
+                            state.phase4_settings = settings;
+                            state.notice = Some("Phase 4 preferences saved.".to_owned());
+                        }
+                        Err(error) => {
+                            tracing::warn!(error = %error, "Could not configure browser bridge");
+                            browser_runtime.stop();
+                            let mut fallback = settings;
+                            fallback.browser_integration_enabled = false;
+                            if let Err(save_error) =
+                                phase4_repository.save_settings(&fallback).await
+                            {
+                                tracing::warn!(error = %save_error, "Could not disable browser preference");
+                            }
+                            notifications
+                                .set_preferences(fallback.notifications.clone())
+                                .await;
+                            state.phase4_settings = fallback;
+                            state.error = Some(
+                                "Browser bridge could not start; browser integration was disabled."
+                                    .to_owned(),
+                            );
+                        }
+                    }
                 }
                 Err(error) => {
                     tracing::warn!(error = %error, "Could not save Phase 4 settings");
@@ -508,6 +570,15 @@ async fn handle_command(
                     state.error = Some(format!("Download could not start: {error}"));
                 }
             }
+        }
+        UiCommand::TaskCreated(task) => {
+            let task = *task;
+            if let Some(index) = state.tasks.iter().position(|saved| saved.id == task.id) {
+                state.tasks[index] = task;
+            } else {
+                state.tasks.push(task);
+            }
+            state.notice = Some("Browser download added.".to_owned());
         }
         UiCommand::PauseTask(id) => {
             if let Err(error) = engine.pause(id, &state.tasks, download_repository).await {

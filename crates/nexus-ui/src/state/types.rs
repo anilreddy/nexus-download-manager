@@ -91,6 +91,7 @@ pub enum UiCommand {
     /// Boxed: a task is ~300 bytes and every other variant is small;
     /// an unboxed variant would make the whole enum that large.
     CreateTask(Box<DownloadTask>),
+    TaskCreated(Box<DownloadTask>),
     PauseTask(Uuid),
     ResumeTask(Uuid),
     CancelTask(Uuid),

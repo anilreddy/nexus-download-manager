@@ -1,0 +1,377 @@
+use crate::engines::WorkerEngines;
+use async_trait::async_trait;
+use nexus_browser::{
+    BridgeError, BrowserBridge, BrowserConnection, BrowserHandler, SubmissionResponse,
+    ValidatedCapture, ValidatedDownload,
+};
+use nexus_core::{
+    DownloadProtocol, DownloadTask, Phase4Settings, QueueItem, TaskOrganisation,
+    duplicate_key as normalized_duplicate_key,
+};
+use nexus_platform::validate_destination;
+use nexus_storage::{DownloadRepository, Phase4Repository};
+use nexus_ui::UiCommand;
+use std::{
+    io::Write as _,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+use tokio::{sync::{Mutex, mpsc}, task::JoinHandle};
+use uuid::Uuid;
+
+/// Connects validated browser requests to the existing download engines and
+/// Phase 4 metadata repositories. No request URL, header value or bridge token
+/// is logged by this handler.
+pub struct DesktopBrowserHandler {
+    engine: Arc<WorkerEngines>,
+    downloads: Arc<DownloadRepository>,
+    phase4: Phase4Repository,
+    default_directory: PathBuf,
+    commands: mpsc::Sender<UiCommand>,
+    submissions: Mutex<()>,
+}
+
+impl DesktopBrowserHandler {
+    pub fn new(
+        engine: Arc<WorkerEngines>,
+        downloads: Arc<DownloadRepository>,
+        phase4: Phase4Repository,
+        default_directory: PathBuf,
+        commands: mpsc::Sender<UiCommand>,
+    ) -> Self {
+        Self {
+            engine,
+            downloads,
+            phase4,
+            default_directory,
+            commands,
+            submissions: Mutex::new(()),
+        }
+    }
+
+    async fn cleanup_task(&self, task_id: Uuid) {
+        let _ = self.engine.cancel(task_id, &[], &self.downloads).await;
+        let _ = self.downloads.delete_task(task_id).await;
+    }
+
+    fn publish_task(&self, task: &DownloadTask) {
+        let _ = self
+            .commands
+            .try_send(UiCommand::TaskCreated(Box::new(task.clone())));
+    }
+}
+
+#[async_trait]
+impl BrowserHandler for DesktopBrowserHandler {
+    async fn capture(&self, _request: ValidatedCapture) -> Result<(), BridgeError> {
+        // Navigation capture is deliberately bounded and does not create a
+        // download. The explicit context-menu submission uses `submit`.
+        Ok(())
+    }
+
+    async fn submit(
+        &self,
+        request: ValidatedDownload,
+    ) -> Result<SubmissionResponse, BridgeError> {
+        let _submission_guard = self.submissions.lock().await;
+        let ValidatedDownload {
+            url,
+            filename,
+            queue_id,
+            category_id,
+            destination,
+            tags,
+            duplicate_key,
+            headers,
+        } = request;
+        if !headers.is_empty() {
+            return Err(BridgeError::InvalidPayload(
+                "desktop browser header forwarding is not supported".to_owned(),
+            ));
+        }
+        if duplicate_key
+            .as_ref()
+            .is_some_and(|key| key.is_empty() || key.len() > 8_192)
+        {
+            return Err(BridgeError::InvalidPayload(
+                "duplicate key is empty or too long".to_owned(),
+            ));
+        }
+        let key = duplicate_key
+            .unwrap_or_else(|| normalized_duplicate_key(url.as_str()));
+        if key.is_empty() {
+            return Err(BridgeError::InvalidPayload(
+                "duplicate key cannot be empty".to_owned(),
+            ));
+        }
+        if let Some(task_id) = self
+            .phase4
+            .get_browser_submission(&key)
+            .await
+            .map_err(|_| BridgeError::SubmissionFailed)?
+        {
+            return Ok(SubmissionResponse {
+                task_id,
+                duplicate: true,
+            });
+        }
+
+        // Also suppress a URL that predates the browser-submission table.
+        let existing_tasks = self
+            .downloads
+            .list_tasks()
+            .await
+            .map_err(|_| BridgeError::SubmissionFailed)?;
+        if let Some(existing) = existing_tasks.iter().find(|task| {
+            normalized_duplicate_key(task.source_uri.as_str()) == key
+        }) {
+            let _ = self
+                .phase4
+                .record_browser_submission(&key, existing.id)
+                .await;
+            self.publish_task(existing);
+            return Ok(SubmissionResponse {
+                task_id: existing.id,
+                duplicate: true,
+            });
+        }
+
+        if let Some(queue_id) = queue_id {
+            self.phase4
+                .get_queue(queue_id)
+                .await
+                .map_err(|_| BridgeError::SubmissionFailed)?
+                .ok_or_else(|| {
+                    BridgeError::InvalidPayload("unknown queue".to_owned())
+                })?;
+        }
+        let category = match category_id {
+            Some(category_id) => Some(
+                self.phase4
+                    .list_categories()
+                    .await
+                    .map_err(|_| BridgeError::SubmissionFailed)?
+                    .into_iter()
+                    .find(|category| category.id == category_id)
+                    .ok_or_else(|| {
+                        BridgeError::InvalidPayload("unknown category".to_owned())
+                    })?,
+            ),
+            None => None,
+        };
+        let destination = destination
+            .or_else(|| category.as_ref().map(|category| category.destination.clone()))
+            .unwrap_or_else(|| self.default_directory.clone());
+        let destination = validate_destination(&destination)
+            .map_err(|_| BridgeError::InvalidPayload("invalid destination".to_owned()))?;
+        let protocol = match url.scheme() {
+            "http" => DownloadProtocol::Http,
+            "https" => DownloadProtocol::Https,
+            _ => {
+                return Err(BridgeError::InvalidPayload(
+                    "only HTTP and HTTPS downloads are supported".to_owned(),
+                ));
+            }
+        };
+        let task = DownloadTask::new(
+            filename.unwrap_or_else(|| "download".to_owned()),
+            url.as_str(),
+            protocol,
+            destination,
+        )
+        .map_err(|_| BridgeError::InvalidPayload("invalid download task".to_owned()))?;
+        let task_id = task.id;
+        let created = match self.engine.create_task(task).await {
+            Ok(created) => created,
+            Err(_) => {
+                self.cleanup_task(task_id).await;
+                return Err(BridgeError::SubmissionFailed);
+            }
+        };
+
+        let metadata_result = async {
+            let mut organisation = TaskOrganisation::new(created.id);
+            organisation.category_id = category.as_ref().map(|category| category.id);
+            organisation.tags = tags.clone();
+            self.phase4
+                .upsert_organisation(&organisation)
+                .await
+                .map_err(|_| BridgeError::SubmissionFailed)?;
+            if let Some(queue_id) = queue_id {
+                let items = self
+                    .phase4
+                    .list_queue_items_for(queue_id)
+                    .await
+                    .map_err(|_| BridgeError::SubmissionFailed)?;
+                let position = u32::try_from(items.len())
+                    .map_err(|_| BridgeError::SubmissionFailed)?;
+                self.phase4
+                    .put_queue_item(&QueueItem::new(created.id, queue_id, position))
+                    .await
+                    .map_err(|_| BridgeError::SubmissionFailed)?;
+            }
+            self.phase4
+                .record_browser_submission(&key, created.id)
+                .await
+                .map_err(|_| BridgeError::SubmissionFailed)
+        }
+        .await;
+        let owner = match metadata_result {
+            Ok(owner) => owner,
+            Err(error) => {
+                self.cleanup_task(created.id).await;
+                return Err(error);
+            }
+        };
+        if owner != created.id {
+            self.cleanup_task(created.id).await;
+            return Ok(SubmissionResponse {
+                task_id: owner,
+                duplicate: true,
+            });
+        }
+        self.publish_task(&created);
+        Ok(SubmissionResponse {
+            task_id: created.id,
+            duplicate: false,
+        })
+    }
+}
+
+/// Owns the optional loopback listener and its user-only connection file.
+/// Dropping the runtime aborts the server task and removes stale connection
+/// details, while the token file remains available for the next launch.
+pub struct BrowserRuntime {
+    task: Option<JoinHandle<()>>,
+    requested_port: u16,
+    connection: Option<BrowserConnection>,
+    token_path: PathBuf,
+    connection_path: PathBuf,
+}
+
+impl BrowserRuntime {
+    pub fn new(token_path: PathBuf, connection_path: PathBuf) -> Self {
+        Self {
+            task: None,
+            requested_port: 0,
+            connection: None,
+            token_path,
+            connection_path,
+        }
+    }
+
+    pub async fn configure(
+        &mut self,
+        settings: &Phase4Settings,
+        handler: Arc<DesktopBrowserHandler>,
+    ) -> Result<Option<BrowserConnection>, BridgeError> {
+        if !settings.browser_integration_enabled {
+            self.stop();
+            return Ok(None);
+        }
+        if self.requested_port == settings.browser_bridge_port
+            && self.connection.is_some()
+            && self.task.as_ref().is_some_and(|task| !task.is_finished())
+        {
+            return Ok(self.connection.clone());
+        }
+        self.stop();
+
+        let token = load_or_create_browser_token(&self.token_path).map_err(BridgeError::Io)?;
+        let bridge = BrowserBridge::new(handler, token.clone(), settings.browser_bridge_port)?;
+        let running = bridge.bind().await?;
+        let connection = BrowserConnection::new(token, running.address.port())?;
+        connection
+            .write_to(&self.connection_path)
+            .map_err(BridgeError::Io)?;
+        let task = tokio::spawn(async move {
+            if let Err(error) = running.serve().await {
+                tracing::warn!(error = %error, "browser bridge stopped");
+            }
+        });
+        self.requested_port = settings.browser_bridge_port;
+        self.connection = Some(connection.clone());
+        self.task = Some(task);
+        Ok(Some(connection))
+    }
+
+    pub fn stop(&mut self) {
+        if let Some(task) = self.task.take() {
+            task.abort();
+        }
+        self.connection = None;
+        let _ = std::fs::remove_file(&self.connection_path);
+    }
+}
+
+impl Drop for BrowserRuntime {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// Load a token from a separate, user-only data file or create one once. The
+/// token is never written to Phase 4 settings JSON or included in log messages.
+pub fn load_or_create_browser_token(path: &Path) -> std::io::Result<String> {
+    if let Ok(existing) = std::fs::read_to_string(path)
+        && valid_token(existing.trim())
+    {
+        return Ok(existing.trim().to_owned());
+    }
+    let token = BrowserBridge::generate_token();
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
+    file.write_all(token.as_bytes())?;
+    file.sync_all()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(token)
+}
+
+fn valid_token(token: &str) -> bool {
+    (32..=256).contains(&token.len())
+        && token
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn token_validation_matches_bridge_constraints() {
+        assert!(valid_token(&"a".repeat(32)));
+        assert!(!valid_token("short"));
+        assert!(!valid_token(&"a".repeat(257)));
+        assert!(!valid_token(&format!("{}!", "a".repeat(32))));
+    }
+
+    #[test]
+    fn token_file_is_reused_and_has_restrictive_permissions() {
+        let path = std::env::temp_dir().join(format!("nexus-browser-token-{}", Uuid::new_v4()));
+        let first = load_or_create_browser_token(&path).unwrap();
+        let second = load_or_create_browser_token(&path).unwrap();
+        assert_eq!(first, second);
+        assert!(valid_token(&first));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+        let _ = std::fs::remove_file(path);
+    }
+}
