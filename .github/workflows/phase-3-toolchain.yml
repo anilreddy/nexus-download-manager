@@ -1,16 +1,19 @@
 name: Phase 3 toolchain
 
-# Dispatch-only maintenance entry point for this environment, which has no
-# local Rust toolchain. It formats the current branch and refreshes Cargo.lock;
-# it never merges or pushes to another branch.
+# Temporary maintenance entry point for this environment, which has no local
+# Rust toolchain. The guard prevents the generated commit from recursing. It
+# never merges or pushes to another branch and is removed after lock generation.
 on:
-  workflow_dispatch:
+  push:
+    branches:
+      - arena/00eb42ea-nexus-download-manger
 
 permissions:
   contents: write
 
 jobs:
   format-and-lock:
+    if: github.event.head_commit.message != 'Update Phase 3 lockfile and formatting'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
