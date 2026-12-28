@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/nexus-app",
+    "crates/nexus-browser",
     "crates/nexus-core",
     "crates/nexus-http",
     "crates/nexus-torrent",
