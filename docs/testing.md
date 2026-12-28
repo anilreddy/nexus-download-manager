@@ -1,57 +1,74 @@
 # Testing plan and status
 
-## Implemented test sources and CI status
+## Automated coverage
 
-The workspace includes unit tests for task validation, progress and statistics,
-configuration parsing/validation, protocol/status serialization, scheduler
-limits, event delivery, and platform filesystem behavior. Phase 2 adds unit
-tests for URL validation/redaction, Content-Disposition and Content-Range
-parsing, segment boundaries, retry policy, speed tracking, filename
-sanitisation and safe paths, plus 18 integration tests against a local mock
-HTTP server (normal, segmented, redirects, chunked, no-length, range
-rejection, invalid Content-Range, ETag change on resume, disconnect/retry,
-pause/resume, cancel, concurrent, restart recovery, unicode filename,
-progress events, disk-write failure) and two benchmark tests. SQLx integration tests
-cover migrations, settings round trips, task insert/update/list/delete,
-transactions and corrupt database detection. UI state code has pure helpers for
-navigation, filtering, visible saved/demo rows, formatting and command handling,
-including stale/matching directory-save acknowledgement cases and byte-format
-boundaries.
+The workspace includes unit tests for domain task validation, progress and
+statistics, configuration parsing/validation, protocol/status serialization,
+scheduler limits, event delivery and platform filesystem behavior.
 
-The vendored zbus tests additionally cover received messages with unknown header
-fields, invalid field code zero, and unknown primary-header flags. The dedicated
-Linux zbus backport step passed in GitHub Actions run `52149107142`.
+Phase 2 adds:
 
-That run executed `cargo test --workspace --all-targets` successfully on Windows,
-Ubuntu and macOS with Rust 1.100.0. It also passed `cargo clippy --workspace
---all-targets -- -D warnings`, `cargo fmt --all -- --check`, and release builds on
-all three operating systems. These are CI test passes; the sandbox itself still
-cannot resolve crates.io dependencies directly.
+- URL validation, redirect safety and credential redaction tests.
+- Content-Disposition filename and Content-Range parsing/validation tests.
+- Segment boundary, retry policy, speed tracking, filename sanitization and
+  safe-path tests.
+- 18 integration tests against a local mock HTTP server covering normal and
+  segmented downloads, redirects, chunked/no-length responses, range rejection,
+  invalid range metadata, ETag changes on resume, disconnect/retry,
+  pause/resume, cancel, concurrency, restart recovery, Unicode filenames,
+  progress events and disk-write failure.
+- Two benchmark tests for transfer throughput, pause latency and recovery.
+- SQLite migration, settings round-trip, task CRUD, transaction and corrupt
+  database tests.
+- UI state helper tests for navigation, filtering, saved/demo rows, formatting
+  and command handling.
 
-Ubuntu's native graphical smoke step also passed in that run. It launched the
-real application on a private X11 server, found a visible window titled `NEXUS`,
-captured a nonempty screenshot, sent a native window-close request, and observed
-exit code `0`. This is an automated smoke test, not the manual interaction
-checklist below or validation on every shipped OS version.
+## CI evidence
 
-## Required validation
+Phase 2 PR CI run
+[#58](https://github.com/anilreddy/nexus-download-manager/actions/runs/52225771649)
+passed on Windows, Ubuntu and macOS with Rust 1.100.0. Formatting, Clippy,
+workspace tests and release builds passed on all three platforms. The locked
+dependency advisory scan passed, and Ubuntu's native graphical smoke and
+zbus security regression steps passed.
 
-The commands above are the CI validation commands. On a machine with a graphical
-session, additionally validate:
+The post-merge main run
+[#59](https://github.com/anilreddy/nexus-download-manager/actions/runs/52232253155)
+was still running when this document was updated. Check its final status
+before declaring the main-branch validation complete.
+
+## Manual desktop acceptance — still required
+
+Automated mock-server tests do not exercise the real desktop interaction.
+On each supported OS, run the application in a graphical session and verify:
 
 1. Dark, light and System appearance, including persistence after restart.
-2. All nine sidebar destinations and their empty/loaded states.
-3. Add Download validation for empty fields, bad directory and valid metadata; a valid HTTP URL starts a real download.
-4. Saved task survives restart; demo task does not. Paused downloads resume after restart.
-9. Pause stops network use and Resume completes the file byte-identically; Cancel removes the temp file.
-10. Segmented and single-stream downloads of the same file are byte-identical.
-5. Remove Download removes only persisted metadata and leaves files untouched.
-6. Settings and task errors return to the UI without a panic or blocked frame.
-7. Clean shutdown with a full/closed command channel and no worker leak.
-8. Small window sizes do not panic or hide essential controls.
+2. All sidebar destinations, empty states and populated download rows.
+3. Add Download validation for empty/invalid URLs and valid HTTP/HTTPS URLs.
+4. A real download completes and the saved file matches the known fixture.
+5. Pause stops transfer progress, and Resume completes the same file correctly.
+6. Segmented and single-stream downloads produce byte-identical files.
+7. Restart while a download is active; it is restored safely and can resume.
+8. Cancel removes the partial file when the configured cleanup option is enabled.
+9. Retry works after a transient server failure; permanent errors are surfaced.
+10. Speed limits, concurrency settings, filtering and task removal behave as
+    documented.
+11. Errors do not expose URL credentials or sensitive local paths.
+12. Small window sizes and clean application shutdown do not panic or hang.
 
-Screenshots must be captured from a running, validated build. The
-`docs/screenshots` directory is a destination for those artifacts, not evidence
-that screenshots exist. The Linux CI artifact was generated, but its contents
-were not visually reviewed in the development sandbox; Windows and macOS
-screenshots remain pending.
+Capture screenshots only from a running, validated build. The CI screenshot is
+an automated smoke artifact and has not been visually reviewed; Windows and
+macOS screenshots/manual checks remain outstanding.
+
+## Running checks locally
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace --all-targets
+cargo build --workspace --release
+```
+
+Use `cargo test -p nexus-http --test benchmarks -- --nocapture` to run the
+loopback benchmark observations. Real-network performance must be measured
+separately.
