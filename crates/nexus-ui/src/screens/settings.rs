@@ -216,7 +216,7 @@ impl NexusView {
                     div()
                         .text_xs()
                         .text_color(palette.text_muted)
-                        .child("Phase 2 · HTTP/HTTPS download engine"),
+                        .child("Phase 3 · HTTP/HTTPS and BitTorrent engines"),
                 )
                 .child(div().text_xs().text_color(palette.text_muted).child(
                     if self.storage_ready {
@@ -229,7 +229,7 @@ impl NexusView {
                     div()
                         .text_xs()
                         .text_color(palette.text_muted)
-                        .child("HTTP engine registered. BitTorrent is Phase 3."),
+                        .child("HTTP/HTTPS and BitTorrent engine support; startup status is logged."),
                 );
         page = page.child(Self::settings_section(
             "Application information",

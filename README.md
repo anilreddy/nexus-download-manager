@@ -1,9 +1,11 @@
 # NEXUS Download Manager
 
-> **Current scope: Phase 2 — HTTP/HTTPS downloads.** The native Rust/GPUI
-> application now performs real single-stream and segmented HTTP/HTTPS
-> transfers, including pause, resume, retry, cancellation and recovery.
-> BitTorrent networking remains out of scope until Phase 3.
+> **Current scope: Phase 3 — HTTP/HTTPS and BitTorrent.** The native Rust/GPUI
+> application performs real single-stream and segmented HTTP/HTTPS transfers,
+> including pause, resume, retry, cancellation and recovery. The Phase 3
+> BitTorrent adapter uses a pinned `rqbit` integration with validated v1
+> metainfo/magnet input, persistent metadata and paused startup recovery.
+> Phase 3 automated and graphical acceptance remains in progress.
 
 NEXUS is a modular, cross-platform desktop download manager built with Rust,
 GPUI Kit, Tokio and SQLite. It includes dark/light/system appearance, download
@@ -26,8 +28,19 @@ limits, safe file naming, and persistent transfer metadata.
 - GPUI controls for adding, pausing, resuming, retrying and cancelling
   downloads.
 
-See [HTTP engine design](docs/http-engine.md) and
+See [HTTP engine design](docs/http-engine.md),
+[BitTorrent engine design](docs/torrent-engine.md) and
 [configuration reference](docs/configuration.md).
+
+## Phase 3 implementation
+
+- Validated BitTorrent v1 `.torrent` files, file URLs and magnet sources.
+- Magnet metadata resolution before managed-torrent creation and safe handling
+  of unresolved upstream handles.
+- SQLite persistence for torrent files, pieces, trackers and original metainfo.
+- Paused recovery for interrupted tasks without automatically starting active
+  transfers; terminal records remain available for retry/cancel operations.
+- Runtime torrent speed-limit settings and aggregate HTTP/BitTorrent speeds.
 
 ## Validation status
 
@@ -41,6 +54,7 @@ must be checked for its final result before treating the main branch as
 verified.
 
 Automated CI and mock-server tests do not replace hands-on desktop acceptance.
+No full Phase 3 CI pass or graphical BitTorrent acceptance is claimed yet.
 Manual interaction testing, real-network performance measurements and visual
 review of desktop screenshots remain outstanding. See
 [testing status](docs/testing.md), [build report](docs/build-report.md) and
@@ -78,10 +92,13 @@ macOS.
 segmentation, pause/resume/cancel, retries, recovery, persistence, speed
 limits, UI integration and automated tests.
 
-**Not included:** BitTorrent networking, magnet resolution, DHT, peers,
-trackers, piece verification, browser extensions, automatic updates and cloud
-sync. Known HTTP-engine limitations and validation items are listed in
-[docs/http-engine.md](docs/http-engine.md).
+**Included in Phase 3:** pinned `rqbit` BitTorrent v1 networking, magnet and
+metainfo validation, persistent torrent metadata, paused recovery and UI routing.
+
+**Not included:** BitTorrent v2/hybrid input, HTTP web seeds, browser extensions,
+automatic updates and cloud sync. Known engine limitations and validation items
+are listed in [docs/http-engine.md](docs/http-engine.md) and
+[docs/torrent-engine.md](docs/torrent-engine.md).
 
 ## License
 
