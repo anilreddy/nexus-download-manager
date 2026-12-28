@@ -103,7 +103,7 @@ impl StorageFactory for NexusStorageFactory {
         Ok(NexusFilesystemStorage {
             root,
             allow_overwrite: destination.allow_overwrite,
-            files: Vec::new(),
+            files: Mutex::new(None),
         })
     }
 
@@ -136,15 +136,27 @@ impl OpenedFile {
 pub struct NexusFilesystemStorage {
     root: PathBuf,
     allow_overwrite: bool,
-    files: Vec<OpenedFile>,
+    // `take` moves this option into the replacement storage. The old
+    // instance is then a dummy, matching librqbit's pause/resume contract.
+    files: Mutex<Option<Vec<OpenedFile>>>,
 }
 
 impl NexusFilesystemStorage {
-    fn file(&self, file_id: usize) -> anyhow::Result<&Arc<File>> {
-        self.files
-            .get(file_id)
-            .and_then(|file| file.file.as_ref())
-            .with_context(|| format!("torrent file {file_id} is not open"))
+    fn file(&self, file_id: usize) -> anyhow::Result<(Arc<File>, PathBuf)> {
+        let files = self
+            .files
+            .lock()
+            .map_err(|_| anyhow::anyhow!("torrent storage lock is poisoned"))?;
+        let opened = files
+            .as_ref()
+            .and_then(|files| files.get(file_id))
+            .with_context(|| format!("torrent file {file_id} is not open"))?;
+        let file = opened
+            .file
+            .as_ref()
+            .with_context(|| format!("torrent file {file_id} is padding"))?
+            .clone();
+        Ok((file, opened.path.clone()))
     }
 
     fn path_for(&self, relative: &Path) -> anyhow::Result<PathBuf> {
@@ -159,6 +171,10 @@ impl TorrentStorage for NexusFilesystemStorage {
         metadata: &TorrentMetadata,
     ) -> anyhow::Result<()> {
         let _ = shared;
+        self.files
+            .lock()
+            .map_err(|_| anyhow::anyhow!("torrent storage lock is poisoned"))?
+            .take();
         let root = prepare_root(&self.root)?;
         self.root = root.clone();
 
@@ -205,29 +221,24 @@ impl TorrentStorage for NexusFilesystemStorage {
                 file: Some(Arc::new(file)),
             });
         }
-        self.files = files;
+        *self
+            .files
+            .lock()
+            .map_err(|_| anyhow::anyhow!("torrent storage lock is poisoned"))? = Some(files);
         Ok(())
     }
 
     fn pread_exact(&self, file_id: usize, offset: u64, buf: &mut [u8]) -> anyhow::Result<()> {
-        let file = self.file(file_id)?;
-        read_exact_at(file.as_ref(), offset, buf).with_context(|| {
-            format!(
-                "could not read torrent file {}",
-                self.files[file_id].path.display()
-            )
-        })?;
+        let (file, path) = self.file(file_id)?;
+        read_exact_at(file.as_ref(), offset, buf)
+            .with_context(|| format!("could not read torrent file {}", path.display()))?;
         Ok(())
     }
 
     fn pwrite_all(&self, file_id: usize, offset: u64, buf: &[u8]) -> anyhow::Result<()> {
-        let file = self.file(file_id)?;
-        write_all_at(file.as_ref(), offset, buf).with_context(|| {
-            format!(
-                "could not write torrent file {}",
-                self.files[file_id].path.display()
-            )
-        })?;
+        let (file, path) = self.file(file_id)?;
+        write_all_at(file.as_ref(), offset, buf)
+            .with_context(|| format!("could not write torrent file {}", path.display()))?;
         Ok(())
     }
 
@@ -237,7 +248,7 @@ impl TorrentStorage for NexusFilesystemStorage {
         offset: u64,
         bufs: [IoSlice<'_>; 2],
     ) -> anyhow::Result<usize> {
-        let file = self.file(file_id)?;
+        let (file, _path) = self.file(file_id)?;
         let mut current = offset;
         let mut written = 0_usize;
         for buf in bufs {
@@ -276,18 +287,22 @@ impl TorrentStorage for NexusFilesystemStorage {
     }
 
     fn ensure_file_length(&self, file_id: usize, length: u64) -> anyhow::Result<()> {
-        self.file(file_id)?.set_len(length)?;
+        let (file, _path) = self.file(file_id)?;
+        file.set_len(length)?;
         Ok(())
     }
 
     fn take(&self) -> anyhow::Result<Box<dyn TorrentStorage>> {
-        // Arc clones retain the same positioned file descriptions. This is
-        // important: reopening with independent cursors during pause/resume
-        // would make concurrent positioned operations unsafe on some targets.
+        let files = self
+            .files
+            .lock()
+            .map_err(|_| anyhow::anyhow!("torrent storage lock is poisoned"))?
+            .take()
+            .context("torrent storage was already taken")?;
         Ok(Box::new(Self {
             root: self.root.clone(),
             allow_overwrite: self.allow_overwrite,
-            files: self.files.clone(),
+            files: Mutex::new(Some(files)),
         }))
     }
 

@@ -120,12 +120,13 @@ fn parse_magnet(uri: &str) -> Result<MagnetSource, SourceError> {
             Ok(tracker.clone())
         })
         .collect::<Result<Vec<_>, SourceError>>()?;
+    let only_files = magnet.get_select_only();
     Ok(MagnetSource {
         uri: uri.to_owned(),
         info_hash: InfoHash::from_bytes(id.0),
         trackers,
         name: magnet.name,
-        only_files: magnet.get_select_only(),
+        only_files,
     })
 }
 

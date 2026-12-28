@@ -68,6 +68,25 @@ impl TorrentEngine {
         repository: Option<Arc<DownloadRepository>>,
         events: EventBus,
     ) -> Result<Arc<Self>, TorrentEngineError> {
+        Self::new_inner(
+            config,
+            output_directory,
+            persistence_directory,
+            repository,
+            events,
+            false,
+        )
+        .await
+    }
+
+    async fn new_inner(
+        config: TorrentConfig,
+        output_directory: PathBuf,
+        persistence_directory: Option<PathBuf>,
+        repository: Option<Arc<DownloadRepository>>,
+        events: EventBus,
+        offline: bool,
+    ) -> Result<Arc<Self>, TorrentEngineError> {
         config
             .validate()
             .map_err(|error| TorrentEngineError::Start(error.to_string()))?;
@@ -88,9 +107,18 @@ impl TorrentEngine {
         };
         session_options.disable_trackers = !config.enable_trackers;
         session_options.disable_local_service_discovery = !config.enable_dht;
-        // Incoming TCP peers are required for uploading/seeding. The listener
-        // uses an ephemeral port unless the caller supplies a custom session.
-        session_options.listen = Some(ListenerOptions::default());
+        // Incoming TCP peers are required for uploading/seeding in the normal
+        // engine. Test/offline sessions bind only to IPv4 loopback and never
+        // expose a listener to the local network.
+        if offline {
+            let mut listener = ListenerOptions::default();
+            listener.listen_addr = ([127, 0, 0, 1], 0).into();
+            listener.ipv4_only = true;
+            session_options.listen = Some(listener);
+            session_options.ipv4_only = true;
+        } else {
+            session_options.listen = Some(ListenerOptions::default());
+        }
         session_options.fastresume = persistence_directory.is_some();
         session_options.persistence =
             persistence_directory.map(|directory| SessionPersistenceConfig::Json {
@@ -135,9 +163,7 @@ impl TorrentEngine {
         let mut offline = config.clone();
         offline.enable_dht = false;
         offline.enable_trackers = false;
-        // The regular constructor still creates a loopback-safe listener and
-        // no DHT/tracker traffic. Tests can use initial peers explicitly.
-        Self::new(offline, output_directory, None, repository, events).await
+        Self::new_inner(offline, output_directory, None, repository, events, true).await
     }
 
     pub async fn speeds(&self) -> HashMap<Uuid, u64> {
@@ -179,9 +205,12 @@ impl TorrentEngine {
                 }
             };
             let existing = self.session.with_torrents(|torrents| {
-                torrents.find_map(|(_, handle)| {
-                    (handle.info_hash().0 == *info_hash.as_bytes()).then(|| handle.clone())
-                })
+                for (_, handle) in torrents {
+                    if handle.info_hash().0 == *info_hash.as_bytes() {
+                        return Some(handle.clone());
+                    }
+                }
+                None
             });
             if let Some(handle) = existing {
                 self.handles.write().await.insert(task.id, handle);
@@ -699,7 +728,8 @@ fn statistics_for(handle: &ManagedTorrent) -> Result<TorrentStatistics, EngineEr
             .live
             .as_ref()
             .map(|live| live.snapshot.downloaded_and_checked_pieces)
-            .unwrap_or(0),
+            .and_then(|pieces| u32::try_from(pieces).ok())
+            .unwrap_or(u32::MAX),
         total_pieces,
         seeding: nexus_core::SeedingStats {
             uploaded_bytes: uploaded,

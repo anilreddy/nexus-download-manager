@@ -68,3 +68,8 @@ strip = "debuginfo"
 # migrations are not released. Keep the patch limited to this one crate.
 [patch.crates-io]
 zbus = { path = "vendor/zbus/zbus" }
+# librqbit-utp 0.7.0 still selects ringbuf 0.4, which is affected by
+# RUSTSEC-2026-0293. This upstream commit changes only the dependency
+# requirement to ringbuf 0.5.2 and its lockfile; the uTP implementation is
+# unchanged. Keep the source revision pinned for reproducible builds.
+librqbit-utp = { git = "https://github.com/ikatson/librqbit-utp", rev = "f119a999657d66fe2c2322613428241ce8a69f23" }
