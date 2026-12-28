@@ -1,6 +1,13 @@
 name: Beta desktop release
 
 on:
+  pull_request:
+    paths:
+      - ".github/workflows/beta-release.yml"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "crates/**"
+      - "vendor/**"
   push:
     tags:
       - "v*-beta*"
@@ -230,6 +237,7 @@ jobs:
 
   publish:
     name: Publish GitHub beta release
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/'))
     needs: [windows, macos, linux]
     runs-on: ubuntu-24.04
     steps:
