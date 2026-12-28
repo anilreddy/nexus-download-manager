@@ -17,7 +17,7 @@ pub mod transfer;
 
 pub use config::{
     AppConfig, ApplicationConfig, ConfigError, ConfigValidationError, DownloadsConfig, LogLevel,
-    LoggingConfig, PerformanceConfig, ThemePreference, UserSettings,
+    LoggingConfig, PerformanceConfig, ThemePreference, TorrentConfig, UserSettings,
 };
 pub use engine::{DownloadEngine, EngineError, EngineRegistry, EngineRegistryError};
 pub use events::{
@@ -25,9 +25,12 @@ pub use events::{
     bounded_event_channel,
 };
 pub use models::{
-    DownloadProtocol, DownloadStatistics, DownloadStatus, DownloadTask, ResumeMetadata, Segment,
-    TaskError, TaskValidationError, Timestamp, calculate_statistics, calculate_statistics_from,
-    segment_boundaries,
+    DownloadProtocol, DownloadStatistics, DownloadStatus, DownloadTask, FilePriority, InfoHash,
+    InfoHashError, PeerStats, PieceHash, ResumeMetadata, SeedingStats, Segment, TaskError,
+    TaskValidationError, Timestamp, TrackerInfo, TrackerState, TrackerStatus, TorrentEvent,
+    TorrentEventKind, TorrentFile, TorrentMetadata, TorrentMetadataError, TorrentStatistics,
+    TorrentStatus, TorrentStatusTransitionError, TorrentVersion, calculate_statistics,
+    calculate_statistics_from, segment_boundaries,
 };
 pub use queue::DownloadQueue;
 pub use scheduler::{Scheduler, SchedulerError};
