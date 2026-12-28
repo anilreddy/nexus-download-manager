@@ -358,9 +358,7 @@ fn validate_relative_path(path: &Path) -> anyhow::Result<()> {
     // Path::components() removes `.` components on Unix. Validate the
     // original UTF-8 path so aliases cannot bypass the same checks on every
     // operating system. Torrent metadata uses `/` as its only separator.
-    let text = path
-        .to_str()
-        .context("torrent path is not valid UTF-8")?;
+    let text = path.to_str().context("torrent path is not valid UTF-8")?;
     if path.is_absolute() || text.contains('\\') {
         bail!(
             "torrent path must be a safe relative path: {}",
