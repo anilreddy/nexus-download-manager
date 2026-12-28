@@ -109,6 +109,16 @@ Glass validation and release validation remain outstanding. See
 [performance notes](docs/performance.md) and the
 [Phase 3 implementation status](docs/torrent-engine.md#implementation-and-validation-status).
 
+## Download
+
+- [View the v0.1.0-beta.1 pre-release](https://github.com/anilreddy/nexus-download-manager/releases/tag/v0.1.0-beta.1)
+- [Download the beta source archive](https://github.com/anilreddy/nexus-download-manager/archive/refs/tags/v0.1.0-beta.1.zip)
+- [Download the current branch source](https://github.com/anilreddy/nexus-download-manager/archive/refs/heads/arena/00eb42ea-nexus-download-manger.zip)
+
+The beta release is a **pre-release** and currently has no uploaded binary
+assets. Build the application using the instructions below; release-package
+validation remains pending.
+
 ## Quick start
 
 Install Rust 1.100.0 or a compatible newer stable toolchain and the native

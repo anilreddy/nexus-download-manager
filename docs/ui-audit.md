@@ -2,7 +2,7 @@
 
 ## Scope and method
 
-Audited on 2026-12-28 against the Classic Dense direction and the
+Audited on 2026-12-27 against the Classic Dense direction and the
 [BoltTorrent reference](https://github.com/Piwqust/BoltTorrent). The requested
 Apple design, Unslop, Hallmark and Impeccable skill packs were not present in
 the repository or sandbox. This is a manual code/layout audit, not a claim that
