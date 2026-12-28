@@ -2,10 +2,12 @@
 
 ## Scope
 
-NEXUS Phase 1 is a native metadata and settings application. It does **not**
-download files. The HTTP and Torrent crates contain protocol identifiers and
-future interfaces only; they contain no sockets, requests, trackers, DHT, peer
-connections, magnet resolution, or piece verification.
+NEXUS Phase 2 is a working HTTP/HTTPS download manager built on the
+Phase 1 foundation. `nexus-http` now implements real transfers
+(single-stream and segmented, pause/resume/cancel, retry, persistence
+and recovery) — see `docs/http-engine.md`. The Torrent crate still
+contains protocol identifiers only; it has no sockets, trackers, DHT,
+peer connections, magnet resolution, or piece verification.
 
 ## Crate boundaries
 
@@ -15,18 +17,21 @@ connections, magnet resolution, or piece verification.
 | `nexus-platform` | Async filesystem and notification adapters, application path discovery | Perform transfers |
 | `nexus-storage` | SQLx SQLite connection options, migrations, repositories, settings and task persistence | Depend on GPUI or access user secrets |
 | `nexus-ui` | GPUI entities, semantic themes, navigation, reusable rows, screens and command snapshots | Block the UI thread or perform I/O directly |
-| `nexus` (`crates/nexus-app`) | Native application startup and the Tokio storage worker | Mix rendering and persistence logic |
-| `nexus-http`, `nexus-torrent` | Protocol contracts for later engine implementations | Implement network behavior in Phase 1 |
+| `nexus` (`crates/nexus-app`) | Native application startup and the Tokio worker (storage + HTTP engine) | Mix rendering and persistence logic |
+| `nexus-http` | HTTP/HTTPS engine: client, probing, ranges, segments, retry, pause/resume, recovery | Disable TLS validation; buffer whole files in memory |
+| `nexus-torrent` | Protocol contract for a later engine | Implement network behavior in Phase 2 |
 
 ## UI-to-storage path
 
 `NexusView` owns a GPUI `Entity` of visible state and receives `UiSnapshot`s
 through a single-slot Tokio watch receiver. Its bounded `UiCommandSink` uses `try_send` for
 commands. A dedicated Tokio runtime runs on a named `nexus-storage` thread.
-That worker exclusively owns `SqlitePool`, serializes settings and task
-commands, and sends the resulting snapshots back to GPUI. Shutdown uses an
-independent watch signal, then closes the pool; it cannot be blocked behind a
-full command queue.
+That worker exclusively owns `SqlitePool` and the `HttpEngine`, serializes
+settings and task commands, and sends the resulting snapshots back to GPUI.
+Engine events are forwarded into the same snapshot stream, throttled to the
+UI update interval. Shutdown uses an independent watch signal, then shuts
+the engine down and closes the pool; it cannot be blocked behind a full
+command queue.
 
 Database and filesystem calls are `async`; rendering never calls a repository.
 The bounded command queue intentionally applies backpressure to the storage
@@ -62,7 +67,9 @@ destroy it.
 
 Demo tasks are constructed in memory with `TaskOrigin::Demo` and are never
 inserted into SQLite. Saved tasks use `TaskOrigin::Persisted`. Add Download
-persists metadata only; it does not claim that a transfer started.
+starts a real HTTP/HTTPS transfer through the engine; demo rows never start
+one. Phase 2 adds migration `0002_phase2_resume.sql` (resume validators and
+a `download_segments` table) without altering any Phase 1 column or row.
 
 ### Startup and notification scope
 
@@ -81,9 +88,11 @@ error details in logs and produce short, non-sensitive UI errors. `thiserror`
 defines domain and adapter errors; `anyhow` handles application startup and
 worker orchestration. No `unsafe` code is used in NEXUS crates.
 
-## Future engine contracts
+## Engine contracts
 
-`DownloadEngine`, `EngineEvent`, queue and scheduler types describe lifecycle
-boundaries for a later implementation. They are interfaces, not a simulated
-downloader. A future engine must implement lifecycle transitions and events
-before any transfer behavior is enabled.
+`DownloadEngine` is implemented by `HttpEngine` in Phase 2; `EngineEvent`
+carries throttled progress (with speed and ETA), status changes, errors
+and completion. Phase 2 status mapping: probing/verifying/finalizing are
+reported as `Initializing`; retries keep the task `Downloading`; a
+`Failed` task can be retried by the engine resetting it to `Queued` as a
+recovery operation. See `docs/http-engine.md` for the full design.

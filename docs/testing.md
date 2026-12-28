@@ -4,7 +4,14 @@
 
 The workspace includes unit tests for task validation, progress and statistics,
 configuration parsing/validation, protocol/status serialization, scheduler
-limits, event delivery, and platform filesystem behavior. SQLx integration tests
+limits, event delivery, and platform filesystem behavior. Phase 2 adds unit
+tests for URL validation/redaction, Content-Disposition and Content-Range
+parsing, segment boundaries, retry policy, speed tracking, filename
+sanitisation and safe paths, plus 18 integration tests against a local mock
+HTTP server (normal, segmented, redirects, chunked, no-length, range
+rejection, invalid Content-Range, ETag change on resume, disconnect/retry,
+pause/resume, cancel, concurrent, restart recovery, unicode filename,
+progress events, disk-write failure) and two benchmark tests. SQLx integration tests
 cover migrations, settings round trips, task insert/update/list/delete,
 transactions and corrupt database detection. UI state code has pure helpers for
 navigation, filtering, visible saved/demo rows, formatting and command handling,
@@ -34,8 +41,10 @@ session, additionally validate:
 
 1. Dark, light and System appearance, including persistence after restart.
 2. All nine sidebar destinations and their empty/loaded states.
-3. Add Download validation for empty fields, bad directory and valid metadata.
-4. Saved task survives restart; demo task does not.
+3. Add Download validation for empty fields, bad directory and valid metadata; a valid HTTP URL starts a real download.
+4. Saved task survives restart; demo task does not. Paused downloads resume after restart.
+9. Pause stops network use and Resume completes the file byte-identically; Cancel removes the temp file.
+10. Segmented and single-stream downloads of the same file are byte-identical.
 5. Remove Download removes only persisted metadata and leaves files untouched.
 6. Settings and task errors return to the UI without a panic or blocked frame.
 7. Clean shutdown with a full/closed command channel and no worker leak.

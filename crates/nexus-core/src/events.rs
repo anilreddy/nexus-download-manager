@@ -26,6 +26,12 @@ pub enum EngineEventKind {
     Progress {
         downloaded_bytes: u64,
         total_size: u64,
+        /// Recent throughput in bytes/second, 0 when not yet measurable.
+        #[serde(default)]
+        speed_bps: u64,
+        /// Estimated seconds remaining at the current rate, if known.
+        #[serde(default)]
+        eta_seconds: Option<u64>,
     },
     StatusChanged {
         status: DownloadStatus,
@@ -95,5 +101,26 @@ mod tests {
         let event = receiver.recv().await.unwrap();
         assert_eq!(event.task_id, id);
         assert_eq!(event.kind, EngineEventKind::Completed);
+    }
+
+    #[test]
+    fn progress_events_carry_speed_and_eta() {
+        let event = EngineEvent::new(
+            Uuid::nil(),
+            EngineEventKind::Progress {
+                downloaded_bytes: 10,
+                total_size: 100,
+                speed_bps: 5,
+                eta_seconds: Some(18),
+            },
+        );
+        assert!(matches!(
+            event.kind,
+            EngineEventKind::Progress {
+                speed_bps: 5,
+                eta_seconds: Some(18),
+                ..
+            }
+        ));
     }
 }

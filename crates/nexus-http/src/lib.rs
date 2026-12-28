@@ -1,15 +1,28 @@
-//! HTTP protocol identification for NEXUS Phase 1.
+//! HTTP/HTTPS download engine for NEXUS Phase 2.
 //!
-//! No HTTP client, range-request, or transfer implementation is included.
-//! A future engine implements `nexus_core::DownloadEngine` in this crate and
-//! registers it with `EngineRegistry`.
+//! The engine implements `nexus_core::DownloadEngine`: single-stream and
+//! segmented transfers, pause/resume/cancel, retry with backoff, and
+//! persistence-backed recovery. TLS validation is never disabled and
+//! remote input is treated as untrusted throughout.
 
 #![forbid(unsafe_code)]
+
+pub mod client;
+pub mod engine;
+pub mod filename;
+pub mod limiter;
+pub mod range;
+pub mod url;
 
 use nexus_core::DownloadProtocol;
 
 pub const PROTOCOL: DownloadProtocol = DownloadProtocol::Http;
 pub const SECURE_PROTOCOL: DownloadProtocol = DownloadProtocol::Https;
+
+pub use client::{HttpError, Probe, build_client, probe};
+pub use engine::{HttpEngine, HttpEngineConfig};
+pub use limiter::{SharedLimiter, TokenBucket};
+pub use url::{redacted_url, redirect_is_safe, validate_url};
 
 pub fn identifies(source_uri: &str) -> bool {
     matches!(

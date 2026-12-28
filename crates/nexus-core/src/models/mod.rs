@@ -1,9 +1,11 @@
 mod protocol;
+mod resume;
 mod status;
 mod task;
 mod timestamp;
 
 pub use protocol::{DownloadProtocol, ProtocolParseError};
+pub use resume::{ResumeMetadata, Segment, segment_boundaries};
 pub use status::{DownloadStatus, StatusTransitionError};
 pub use task::{
     DownloadStatistics, DownloadTask, TaskError, TaskValidationError, calculate_statistics,

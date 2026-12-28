@@ -25,6 +25,29 @@ These are design foundations, not benchmark claims. Measure frame time,
 startup latency, database lock wait and shutdown duration on each supported OS
 before optimizing or claiming production performance.
 
+## Phase 2 measured results (local sandbox, 2026-12-28)
+
+Repeatable benchmarks live in `crates/nexus-http/tests/benchmarks.rs`
+against the local mock HTTP server on loopback (no external network).
+Run with `cargo test -p nexus-http --test benchmarks -- --nocapture`.
+Results on this sandbox (Rust 1.100.0, shared 1.5-CPU VM):
+
+| Benchmark | Result |
+|---|---|
+| Single-stream, 8 MiB | 150 ms, 53.3 MiB/s |
+| Segmented (4 segments), 8 MiB | 151 ms, 53.1 MiB/s |
+| Pause overhead (flag → Paused state) | 26 ms |
+| Startup recovery, 1 incomplete task | 952 µs |
+
+Segmented downloads show no throughput gain on loopback because the
+loopback link is not the bottleneck; segmentation helps on
+bandwidth-limited or high-latency links, not here. This is a measured
+observation, not a claim that segmentation is faster in general.
+Memory consumption during the 8 MiB transfers stayed bounded (streaming
+64 KiB chunks; no whole-file buffering), but no peak-RSS number was
+recorded, so none is claimed. UI responsiveness during active transfers
+was not measured on a graphical session and remains unvalidated.
+
 ## Limited CI observation
 
 GitHub Actions run [#43](https://github.com/anilreddy/nexus-download-manger/actions/runs/52150149734)

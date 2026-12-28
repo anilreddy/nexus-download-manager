@@ -22,6 +22,8 @@ use uuid::Uuid;
 pub struct NexusView {
     pub(crate) settings: UserSettings,
     pub(crate) tasks: Vec<DownloadTask>,
+    pub(crate) speeds: std::collections::HashMap<Uuid, u64>,
+    pub(crate) total_speed_bps: u64,
     pub(crate) demo_tasks: Vec<DownloadTask>,
     pub(crate) hidden_demo_tasks: Vec<Uuid>,
     pub(crate) storage_ready: bool,
@@ -61,6 +63,8 @@ impl NexusView {
             error,
             notice,
             settings_save: _,
+            speeds,
+            total_speed_bps,
         } = snapshot;
         let directory = settings.default_directory.to_string_lossy().into_owned();
         let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("Search downloads"));
@@ -114,6 +118,8 @@ impl NexusView {
         let mut view = Self {
             settings,
             tasks,
+            speeds,
+            total_speed_bps,
             demo_tasks,
             hidden_demo_tasks: Vec::new(),
             storage_ready,
@@ -186,6 +192,8 @@ impl NexusView {
 
         self.settings = snapshot.settings;
         self.tasks = snapshot.tasks;
+        self.speeds = snapshot.speeds;
+        self.total_speed_bps = snapshot.total_speed_bps;
         self.demo_tasks = snapshot.demo_tasks;
         self.storage_ready = snapshot.storage_ready;
         self.error = snapshot.error;
@@ -347,7 +355,13 @@ impl NexusView {
         }
         let entered_filename = self.filename_input.read(cx).value().to_string();
         let filename = if entered_filename.trim().is_empty() {
-            fallback_filename(source)
+            if matches!(protocol, DownloadProtocol::Http | DownloadProtocol::Https) {
+                // The engine names the file from Content-Disposition, then
+                // the URL, during probing.
+                "download".to_owned()
+            } else {
+                fallback_filename(source)
+            }
         } else {
             entered_filename.trim().to_owned()
         };
@@ -359,14 +373,50 @@ impl NexusView {
                 return;
             }
         };
-        if !self.commands.send(UiCommand::CreateTask(task)) {
+        if !self.commands.send(UiCommand::CreateTask(Box::new(task))) {
             self.dialog_error = Some("The storage service is unavailable.".to_owned());
             cx.notify();
             return;
         }
         self.show_add_dialog = false;
         self.dialog_error = None;
-        self.notice = Some("Metadata queued. No network transfer starts in Phase 1.".to_owned());
+        self.notice = Some("Download started.".to_owned());
+        cx.notify();
+    }
+
+    pub(crate) fn pause_task(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        if self.commands.send(UiCommand::PauseTask(id)) {
+            self.notice = Some("Pausing download…".to_owned());
+        } else {
+            self.error = Some("The download service is unavailable.".to_owned());
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn resume_task(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        if self.commands.send(UiCommand::ResumeTask(id)) {
+            self.notice = Some("Resuming download…".to_owned());
+        } else {
+            self.error = Some("The download service is unavailable.".to_owned());
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn cancel_task(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        if self.commands.send(UiCommand::CancelTask(id)) {
+            self.notice = Some("Cancelling download…".to_owned());
+        } else {
+            self.error = Some("The download service is unavailable.".to_owned());
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn retry_task(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        if self.commands.send(UiCommand::RetryTask(id)) {
+            self.notice = Some("Retrying download…".to_owned());
+        } else {
+            self.error = Some("The download service is unavailable.".to_owned());
+        }
         cx.notify();
     }
 

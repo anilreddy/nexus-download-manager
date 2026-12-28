@@ -1,32 +1,57 @@
-# Dependencies
+# Testing plan and status
 
-| Dependency | Purpose | Phase 1 note |
-|---|---|---|
-| GPUI Kit 1.1.0 | Native GPUI application, components, icons and theme integration | Uses GPUI Kit's re-exported GPUI; no competing GPUI dependency |
-| Tokio | Async runtime, bounded MPSC commands, watch snapshots/shutdown, async filesystem and pool tasks | Runtime is owned by the storage worker thread |
-| SQLx 0.9.1 | Async SQLite pool, migrations, typed queries and transactions | Runtime + SQLite + macros + migrate features |
-| Serde / serde_json | Domain serialization and configuration representations | No network serialization in Phase 1 |
-| TOML | Validated application configuration | Settings are also persisted in SQLite |
-| tracing / tracing-subscriber | Structured logs and `RUST_LOG` filtering | Detailed errors stay in logs |
-| anyhow / thiserror | Startup context and typed domain/adapter errors | No panic-based error flow in production paths |
-| UUID | Stable task identifiers | Random UUIDs for saved metadata |
-| async-trait | Object-safe future engine/platform interfaces | Contracts only for engine traits |
-| tempfile | Isolated test directories | Development dependency only |
-| zbus 5.19.0 (local backport) | D-Bus transport used by the Linux GPUI/AccessKit dependency chain | Vendored security patch; see [Security and data handling](security.md) |
+## Implemented test sources and CI status
 
-Version requirements and feature flags are centralized in the root
-`Cargo.toml`, except for the standalone manifest of the vendored zbus package.
-GPUI Kit's own dependency graph determines its compatible GPUI and native
-graphics versions. `Cargo.lock` is committed and was accepted by Cargo 1.100.0
-in CI run `52149107142`; the advisory scan reported 888 locked dependencies.
+The workspace includes unit tests for task validation, progress and statistics,
+configuration parsing/validation, protocol/status serialization, scheduler
+limits, event delivery, and platform filesystem behavior. Phase 2 adds unit
+tests for URL validation/redaction, Content-Disposition and Content-Range
+parsing, segment boundaries, retry policy, speed tracking, filename
+sanitisation and safe paths, plus 18 integration tests against a local mock
+HTTP server (normal, segmented, redirects, chunked, no-length, range
+rejection, invalid Content-Range, ETag change on resume, disconnect/retry,
+pause/resume, cancel, concurrent, restart recovery, unicode filename,
+progress events, disk-write failure) and two benchmark tests. SQLx integration tests
+cover migrations, settings round trips, task insert/update/list/delete,
+transactions and corrupt database detection. UI state code has pure helpers for
+navigation, filtering, visible saved/demo rows, formatting and command handling,
+including stale/matching directory-save acknowledgement cases and byte-format
+boundaries.
 
-The root `[patch.crates-io]` entry replaces only zbus 5.19.0 with the reviewed
-local source in `vendor/zbus/zbus`. It does not replace zbus 6.9.0, which remains
-in the lockfile for other consumers. The maintained GPUI/AccessKit releases
-still require zbus 5, and their zbus 6 migrations were not released when this
-backport was prepared. The patch is not an audit exception; its source and
-regression tests are checked separately because `cargo-audit` scans registry
-sources only.
+The vendored zbus tests additionally cover received messages with unknown header
+fields, invalid field code zero, and unknown primary-header flags. The dedicated
+Linux zbus backport step passed in GitHub Actions run `52149107142`.
 
-The SQLx migration checksum is stabilized with `.gitattributes` (`*.sql text
-eol=lf`) because cross-platform SQLx migration hashing can otherwise differ.
+That run executed `cargo test --workspace --all-targets` successfully on Windows,
+Ubuntu and macOS with Rust 1.100.0. It also passed `cargo clippy --workspace
+--all-targets -- -D warnings`, `cargo fmt --all -- --check`, and release builds on
+all three operating systems. These are CI test passes; the sandbox itself still
+cannot resolve crates.io dependencies directly.
+
+Ubuntu's native graphical smoke step also passed in that run. It launched the
+real application on a private X11 server, found a visible window titled `NEXUS`,
+captured a nonempty screenshot, sent a native window-close request, and observed
+exit code `0`. This is an automated smoke test, not the manual interaction
+checklist below or validation on every shipped OS version.
+
+## Required validation
+
+The commands above are the CI validation commands. On a machine with a graphical
+session, additionally validate:
+
+1. Dark, light and System appearance, including persistence after restart.
+2. All nine sidebar destinations and their empty/loaded states.
+3. Add Download validation for empty fields, bad directory and valid metadata; a valid HTTP URL starts a real download.
+4. Saved task survives restart; demo task does not. Paused downloads resume after restart.
+9. Pause stops network use and Resume completes the file byte-identically; Cancel removes the temp file.
+10. Segmented and single-stream downloads of the same file are byte-identical.
+5. Remove Download removes only persisted metadata and leaves files untouched.
+6. Settings and task errors return to the UI without a panic or blocked frame.
+7. Clean shutdown with a full/closed command channel and no worker leak.
+8. Small window sizes do not panic or hide essential controls.
+
+Screenshots must be captured from a running, validated build. The
+`docs/screenshots` directory is a destination for those artifacts, not evidence
+that screenshots exist. The Linux CI artifact was generated, but its contents
+were not visually reviewed in the development sandbox; Windows and macOS
+screenshots remain pending.

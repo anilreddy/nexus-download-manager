@@ -22,7 +22,7 @@ impl NexusView {
                             div()
                                 .text_sm()
                                 .text_color(palette.text_muted)
-                                .child("Filter metadata without starting a transfer."),
+                                .child("Live downloads, queued work and saved records."),
                         ),
                 )
                 .child(
@@ -32,9 +32,12 @@ impl NexusView {
                         .child(format!("{} records", tasks.len())),
                 ),
         );
-        page = page.child(div().text_xs().text_color(palette.text_muted).child(
-            "DEMO rows are representative samples. SAVED rows are persisted metadata only.",
-        ));
+        page = page.child(
+            div()
+                .text_xs()
+                .text_color(palette.text_muted)
+                .child("DEMO rows are representative samples. SAVED rows are real downloads."),
+        );
         if tasks.is_empty() {
             page = page.child(empty_state(
                 "Nothing matches this view",
