@@ -29,7 +29,7 @@ impl NotificationSink for NativeNotificationSink {
         })
         .await;
         match result {
-            Ok(Ok(())) => {}
+            Ok(Ok(_)) => {}
             Ok(Err(error)) => {
                 tracing::warn!(error = %error, "native notification could not be delivered");
                 tracing::info!(target: "nexus::notification", title, message, "notification requested");
