@@ -21,6 +21,7 @@ use axum::{
     routing::{get, post},
 };
 use serde::{Deserialize, Serialize};
+use std::io::Write as _;
 use std::{
     collections::BTreeMap,
     fmt,
@@ -28,7 +29,6 @@ use std::{
     path::{Component, PathBuf},
     sync::Arc,
 };
-use std::io::Write as _;
 use thiserror::Error;
 use tokio::net::TcpListener;
 use url::Url;
@@ -66,8 +66,9 @@ impl BrowserConnection {
 
     /// Write connection details with owner-only permissions where supported.
     pub fn write_to(&self, path: &std::path::Path) -> std::io::Result<()> {
-        Self::new(self.token.clone(), self.port)
-            .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid connection"))?;
+        Self::new(self.token.clone(), self.port).map_err(|_| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid connection")
+        })?;
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }

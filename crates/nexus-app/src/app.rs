@@ -363,9 +363,8 @@ async fn worker_main(
     {
         tracing::warn!(error = %error, "Browser bridge could not start");
         state.phase4_settings.browser_integration_enabled = false;
-        state.error = Some(
-            "Browser integration could not start; the preference was disabled.".to_owned(),
-        );
+        state.error =
+            Some("Browser integration could not start; the preference was disabled.".to_owned());
         let _ = phase4_repository
             .save_settings(&state.phase4_settings)
             .await;

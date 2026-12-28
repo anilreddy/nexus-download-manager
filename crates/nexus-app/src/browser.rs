@@ -16,7 +16,10 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
-use tokio::{sync::{Mutex, mpsc}, task::JoinHandle};
+use tokio::{
+    sync::{Mutex, mpsc},
+    task::JoinHandle,
+};
 use uuid::Uuid;
 
 /// Connects validated browser requests to the existing download engines and
@@ -69,10 +72,7 @@ impl BrowserHandler for DesktopBrowserHandler {
         Ok(())
     }
 
-    async fn submit(
-        &self,
-        request: ValidatedDownload,
-    ) -> Result<SubmissionResponse, BridgeError> {
+    async fn submit(&self, request: ValidatedDownload) -> Result<SubmissionResponse, BridgeError> {
         let _submission_guard = self.submissions.lock().await;
         let ValidatedDownload {
             url,
@@ -97,8 +97,7 @@ impl BrowserHandler for DesktopBrowserHandler {
                 "duplicate key is empty or too long".to_owned(),
             ));
         }
-        let key = duplicate_key
-            .unwrap_or_else(|| normalized_duplicate_key(url.as_str()));
+        let key = duplicate_key.unwrap_or_else(|| normalized_duplicate_key(url.as_str()));
         if key.is_empty() {
             return Err(BridgeError::InvalidPayload(
                 "duplicate key cannot be empty".to_owned(),
@@ -122,9 +121,10 @@ impl BrowserHandler for DesktopBrowserHandler {
             .list_tasks()
             .await
             .map_err(|_| BridgeError::SubmissionFailed)?;
-        if let Some(existing) = existing_tasks.iter().find(|task| {
-            normalized_duplicate_key(task.source_uri.as_str()) == key
-        }) {
+        if let Some(existing) = existing_tasks
+            .iter()
+            .find(|task| normalized_duplicate_key(task.source_uri.as_str()) == key)
+        {
             let _ = self
                 .phase4
                 .record_browser_submission(&key, existing.id)
@@ -141,9 +141,7 @@ impl BrowserHandler for DesktopBrowserHandler {
                 .get_queue(queue_id)
                 .await
                 .map_err(|_| BridgeError::SubmissionFailed)?
-                .ok_or_else(|| {
-                    BridgeError::InvalidPayload("unknown queue".to_owned())
-                })?;
+                .ok_or_else(|| BridgeError::InvalidPayload("unknown queue".to_owned()))?;
         }
         let category = match category_id {
             Some(category_id) => Some(
@@ -153,14 +151,16 @@ impl BrowserHandler for DesktopBrowserHandler {
                     .map_err(|_| BridgeError::SubmissionFailed)?
                     .into_iter()
                     .find(|category| category.id == category_id)
-                    .ok_or_else(|| {
-                        BridgeError::InvalidPayload("unknown category".to_owned())
-                    })?,
+                    .ok_or_else(|| BridgeError::InvalidPayload("unknown category".to_owned()))?,
             ),
             None => None,
         };
         let destination = destination
-            .or_else(|| category.as_ref().map(|category| category.destination.clone()))
+            .or_else(|| {
+                category
+                    .as_ref()
+                    .map(|category| category.destination.clone())
+            })
             .unwrap_or_else(|| self.default_directory.clone());
         let destination = validate_destination(&destination)
             .map_err(|_| BridgeError::InvalidPayload("invalid destination".to_owned()))?;
@@ -203,8 +203,8 @@ impl BrowserHandler for DesktopBrowserHandler {
                     .list_queue_items_for(queue_id)
                     .await
                     .map_err(|_| BridgeError::SubmissionFailed)?;
-                let position = u32::try_from(items.len())
-                    .map_err(|_| BridgeError::SubmissionFailed)?;
+                let position =
+                    u32::try_from(items.len()).map_err(|_| BridgeError::SubmissionFailed)?;
                 self.phase4
                     .put_queue_item(&QueueItem::new(created.id, queue_id, position))
                     .await
