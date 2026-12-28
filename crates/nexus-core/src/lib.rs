@@ -37,7 +37,7 @@ pub use phase4::{
     Allocation, AllocationRequest, BandwidthProfile, BrowserDownloadRequest, Category,
     IntegrityAlgorithm, IntegrityState, IntegrityStatus, NotificationCategory,
     NotificationPreferences, Phase4Error, Phase4Settings, Priority, Queue, QueueItem, QueueState,
-    Recurrence, Schedule, ScheduleAction, ScheduleTarget, TaskOrganisation, Weekday,
+    QuietHours, Recurrence, Schedule, ScheduleAction, ScheduleTarget, TaskOrganisation, Weekday,
     allocate_bandwidth, assign_category, duplicate_key, plan_queue_starts,
 };
 pub use queue::DownloadQueue;
