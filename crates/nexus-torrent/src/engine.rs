@@ -774,10 +774,10 @@ impl DownloadEngine for TorrentEngine {
             .cloned()
             .collect::<Vec<_>>();
         for handle in handles {
-            if !handle.is_paused() {
-                if let Err(error) = self.session.pause(&handle).await {
-                    tracing::debug!(%error, "could not pause torrent during shutdown");
-                }
+            if !handle.is_paused()
+                && let Err(error) = self.session.pause(&handle).await
+            {
+                tracing::debug!(%error, "could not pause torrent during shutdown");
             }
         }
         let tasks = self

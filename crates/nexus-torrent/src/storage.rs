@@ -551,6 +551,7 @@ mod tests {
         let path = directory.path().join("data.bin");
         let file = OpenOptions::new()
             .create(true)
+            .truncate(false)
             .read(true)
             .write(true)
             .open(&path)
@@ -567,6 +568,7 @@ mod tests {
         let path = directory.path().join("data.bin");
         let file = OpenOptions::new()
             .create(true)
+            .truncate(false)
             .read(true)
             .write(true)
             .open(&path)
