@@ -62,3 +62,9 @@ ttf-parser = { opt-level = 3 }
 lto = "thin"
 codegen-units = 1
 strip = "debuginfo"
+
+# zbus 5.19.0 has a local security backport for RUSTSEC-2026-0724. The
+# maintained GPUI/AccessKit releases still require zbus 5, while their zbus 6
+# migrations are not released. Keep the patch limited to this one crate.
+[patch.crates-io]
+zbus = { path = "vendor/zbus/zbus" }

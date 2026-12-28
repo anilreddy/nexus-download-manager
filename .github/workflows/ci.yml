@@ -30,6 +30,10 @@ jobs:
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
 
+      - name: Check locked dependency metadata
+        shell: bash
+        run: cargo metadata --locked --no-deps --format-version 1 > /dev/null
+
       - name: Install Linux native dependencies
         if: runner.os == 'Linux'
         run: |
@@ -38,7 +42,8 @@ jobs:
             build-essential clang pkg-config cmake \
             libfontconfig-dev libwayland-dev libwebkit2gtk-4.1-dev \
             libxkbcommon-x11-dev libx11-xcb-dev libssl-dev libzstd-dev \
-            libasound2-dev vulkan-validationlayers libvulkan1
+            libasound2-dev vulkan-validationlayers libvulkan1 \
+            mesa-vulkan-drivers xvfb xauth xdotool openbox imagemagick
 
       - name: Install Windows C++ build tools and CMake
         if: runner.os == 'Windows'
@@ -70,5 +75,103 @@ jobs:
       - name: Unit and integration tests
         run: cargo test --workspace --all-targets
 
+      - name: Test zbus security backport
+        if: runner.os == 'Linux'
+        run: bash .github/scripts/zbus-backport-check.sh
+
       - name: Release build
         run: cargo build --workspace --release
+
+      - name: Native Linux graphical UI smoke and timing baseline
+        if: runner.os == 'Linux'
+        env:
+          NEXUS_UI_BINARY: ${{ github.workspace }}/target/release/nexus
+          NEXUS_UI_ARTIFACTS: ${{ runner.temp }}/nexus-ui-smoke
+        run: bash .github/scripts/ui-smoke.sh "$NEXUS_UI_BINARY" "$NEXUS_UI_ARTIFACTS"
+
+      - name: Publish Linux graphical UI smoke summary
+        if: always() && runner.os == 'Linux'
+        env:
+          NEXUS_UI_ARTIFACTS: ${{ runner.temp }}/nexus-ui-smoke
+        run: |
+          if [[ -f "$NEXUS_UI_ARTIFACTS/metrics.json" ]]; then
+            {
+              echo '### NEXUS Linux graphical UI smoke'
+              cat "$NEXUS_UI_ARTIFACTS/metrics.json"
+            } >> "$GITHUB_STEP_SUMMARY"
+            python3 - "$NEXUS_UI_ARTIFACTS/metrics.json" <<'PY'
+          import sys
+          from pathlib import Path
+
+          text = Path(sys.argv[1]).read_text()
+          escaped = text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+          print(f"::notice title=NEXUS Linux UI smoke::{escaped}")
+          PY
+          fi
+
+      - name: Upload Linux graphical UI evidence
+        if: always() && runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: nexus-linux-ui-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/nexus-ui-smoke/
+          if-no-files-found: warn
+
+  security:
+    name: Locked dependency advisory scan
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.100.0'
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --version 0.23.0 --locked
+
+      - name: Verify the local zbus security patch
+        run: |
+          python3 - <<'PY'
+          import tomllib
+          from pathlib import Path
+
+          lock = tomllib.loads(Path("Cargo.lock").read_text())
+          packages = lock["package"]
+          zbus5 = [p for p in packages if p["name"] == "zbus" and p["version"] == "5.19.0"]
+          zbus6 = [p for p in packages if p["name"] == "zbus" and p["version"] == "6.9.0"]
+          assert len(zbus5) == 1, zbus5
+          assert len(zbus6) == 1, zbus6
+          assert "source" not in zbus5[0] and "checksum" not in zbus5[0], zbus5[0]
+          assert zbus6[0]["source"].startswith("registry+"), zbus6[0]
+          assert Path("vendor/zbus/zbus/src/message/fields.rs").is_file()
+          print("zbus 5.19.0 is the reviewed local backport; zbus 6.9.0 remains registry-locked")
+          PY
+
+      - name: Audit the locked dependency graph
+        run: |
+          set +e
+          cargo audit --file Cargo.lock > "$RUNNER_TEMP/cargo-audit.log" 2>&1
+          status=$?
+          cat "$RUNNER_TEMP/cargo-audit.log"
+          {
+            echo '### NEXUS locked dependency advisory scan'
+            cat "$RUNNER_TEMP/cargo-audit.log"
+            echo
+            echo 'cargo-audit scans crates.io registry sources. The zbus 5.19.0 path patch is reviewed and tested separately by the Linux zbus security-backport job; it is not hidden with an advisory ignore.'
+          } >> "$GITHUB_STEP_SUMMARY"
+          python3 - "$RUNNER_TEMP/cargo-audit.log" "$status" <<'PY'
+          import sys
+          from pathlib import Path
+
+          text = Path(sys.argv[1]).read_text()
+          escaped = text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+          level = "notice" if sys.argv[2] == "0" else "error"
+          print(f"::{level} title=NEXUS dependency audit::{escaped}")
+          PY
+          exit "$status"

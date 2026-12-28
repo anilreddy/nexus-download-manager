@@ -11,11 +11,21 @@ navigation, filtering, visible saved/demo rows, formatting and command handling,
 including stale/matching directory-save acknowledgement cases and byte-format
 boundaries.
 
-GitHub Actions run `52136322789` executed `cargo test --workspace --all-targets`
-successfully on Windows, Ubuntu and macOS with Rust 1.100.0. The same run passed
-`cargo clippy --workspace --all-targets -- -D warnings` and
-`cargo fmt --all -- --check` on all three operating systems. These are CI test
-passes; the sandbox itself still cannot resolve crates.io dependencies directly.
+The vendored zbus tests additionally cover received messages with unknown header
+fields, invalid field code zero, and unknown primary-header flags. The dedicated
+Linux zbus backport step passed in GitHub Actions run `52149107142`.
+
+That run executed `cargo test --workspace --all-targets` successfully on Windows,
+Ubuntu and macOS with Rust 1.100.0. It also passed `cargo clippy --workspace
+--all-targets -- -D warnings`, `cargo fmt --all -- --check`, and release builds on
+all three operating systems. These are CI test passes; the sandbox itself still
+cannot resolve crates.io dependencies directly.
+
+Ubuntu's native graphical smoke step also passed in that run. It launched the
+real application on a private X11 server, found a visible window titled `NEXUS`,
+captured a nonempty screenshot, sent a native window-close request, and observed
+exit code `0`. This is an automated smoke test, not the manual interaction
+checklist below or validation on every shipped OS version.
 
 ## Required validation
 
@@ -33,4 +43,6 @@ session, additionally validate:
 
 Screenshots must be captured from a running, validated build. The
 `docs/screenshots` directory is a destination for those artifacts, not evidence
-that screenshots exist.
+that screenshots exist. The Linux CI artifact was generated, but its contents
+were not visually reviewed in the development sandbox; Windows and macOS
+screenshots remain pending.

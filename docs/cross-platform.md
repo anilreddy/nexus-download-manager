@@ -42,6 +42,10 @@ cargo test --workspace --all-targets
 cargo build --workspace --release
 ```
 
+The Linux job additionally runs the vendored zbus regression tests and the
+native graphical smoke script. Windows and macOS do not currently run that
+Linux-only graphical step.
+
 For a graphical smoke test, launch `nexus`, exercise both themes, open Add
 Download, add and remove saved metadata, reload the app, and verify that demo
 records never appear in SQLite. Capture screenshots only from that validated
@@ -49,10 +53,15 @@ build and record the OS, architecture, Rust version and GPUI Kit version.
 
 ## Current status
 
+CI run `52149107142` passed formatting, Clippy, workspace tests and release
+builds on all three hosted targets with Rust 1.100.0.
+
 | Target | Compile | Tests | Manual UI | Screenshots |
 |---|---|---|---|---|
 | Windows 10/11 | CI build passed on `windows-latest`; shipped versions pending | CI tests passed on `windows-latest` | Pending | Pending |
-| Linux | CI build passed on `ubuntu-24.04`; shipped versions pending | CI tests passed on `ubuntu-24.04` | Pending | Pending |
+| Linux | CI build passed on `ubuntu-24.04`; shipped versions pending | CI tests and automated graphical smoke passed on `ubuntu-24.04` | Pending | Linux CI artifact generated; visual review pending |
 | macOS | CI build passed on `macos-15`; shipped versions pending | CI tests passed on `macos-15` | Pending | Pending |
 
-These CI results are from run `52136322789` on Rust 1.100.0.
+These CI results are from run `52149107142`. Native auto-start, login-window
+visibility, and OS notification integrations remain follow-up work and are not
+validated by these builds.

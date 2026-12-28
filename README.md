@@ -12,12 +12,13 @@ storage worker.
 
 ## Current validation status
 
-The source and automated workflow are present, but **this checkout has not been
-compiled or tested locally**. A full pinned Rust toolchain and crates.io
-dependency access were unavailable in the development sandbox. Workspace
-metadata and Rust 2024 parsing/formatting were checked separately; Windows,
-Linux and macOS support remain pending actual builds, tests, manual UI
-validation and screenshots. See [the build report](docs/build-report.md) and
+GitHub Actions run `52149107142` passed formatting, Clippy, workspace tests,
+release builds, the locked dependency scan, and the Ubuntu zbus regression and
+native graphical smoke steps on Rust 1.100.0. **This checkout has not been
+compiled or tested locally**: a full pinned Rust toolchain and crates.io
+dependency access were unavailable in the development sandbox. Manual graphical
+interaction review, Windows/macOS screenshots, and validation on each shipped
+OS version remain pending. See [the build report](docs/build-report.md) and
 [cross-platform validation](docs/cross-platform.md).
 
 ## Quick start (after installing prerequisites)

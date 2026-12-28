@@ -64,6 +64,15 @@ Demo tasks are constructed in memory with `TaskOrigin::Demo` and are never
 inserted into SQLite. Saved tasks use `TaskOrigin::Persisted`. Add Download
 persists metadata only; it does not claim that a transfer started.
 
+### Startup and notification scope
+
+`start_minimized` and `launch_at_login` are persisted user preferences only in
+Phase 1. They do not change native window visibility or operating-system
+auto-start registration; those integrations remain follow-up work. The
+notification port currently has a tracing-only sink. It does not deliver a
+native operating-system notification, and no native notification behavior is
+claimed as validated.
+
 ## Observability and errors
 
 `tracing-subscriber` reads `RUST_LOG` when present; otherwise the saved logging
