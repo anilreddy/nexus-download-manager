@@ -67,9 +67,7 @@ async fn execute_schedule(
 ) -> Result<(), String> {
     match occurrence.target {
         ScheduleTarget::Task(task_id) => execute_task(occurrence, task_id, context).await,
-        ScheduleTarget::Queue(queue_id) => {
-            execute_queue(occurrence, queue_id, now, context).await
-        }
+        ScheduleTarget::Queue(queue_id) => execute_queue(occurrence, queue_id, now, context).await,
     }
 }
 

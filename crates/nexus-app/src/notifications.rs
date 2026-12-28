@@ -13,10 +13,7 @@ pub struct NotificationService {
 }
 
 impl NotificationService {
-    pub fn new(
-        sink: Arc<dyn NotificationSink>,
-        preferences: NotificationPreferences,
-    ) -> Self {
+    pub fn new(sink: Arc<dyn NotificationSink>, preferences: NotificationPreferences) -> Self {
         Self {
             sink,
             preferences: RwLock::new(preferences),
@@ -35,9 +32,10 @@ impl NotificationService {
         }
         let now = Timestamp::now().as_unix_millis();
         let mut last_shown = self.last_shown.lock().await;
-        if last_shown.get(&category).is_some_and(|previous| {
-            now.saturating_sub(*previous) < preferences.cooldown_ms
-        }) {
+        if last_shown
+            .get(&category)
+            .is_some_and(|previous| now.saturating_sub(*previous) < preferences.cooldown_ms)
+        {
             return;
         }
         last_shown.insert(category, now);
@@ -119,11 +117,7 @@ mod tests {
         );
         for _ in 0..2 {
             service
-                .show(
-                    NotificationCategory::DownloadFailed,
-                    "Failed",
-                    "file.zip",
-                )
+                .show(NotificationCategory::DownloadFailed, "Failed", "file.zip")
                 .await;
         }
         assert_eq!(sink.messages.lock().unwrap().len(), 2);
