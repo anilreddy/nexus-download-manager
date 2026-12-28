@@ -146,7 +146,7 @@ impl NexusView {
                 div()
                     .text_xs()
                     .text_color(palette.text_muted)
-                    .child("Both values are saved preferences only. Native window and login integration are not included in Phase 1."),
+                    .child("Both values are saved preferences only. Native window and login integration are not included."),
             );
         page = page.child(Self::settings_section(
             "Startup",

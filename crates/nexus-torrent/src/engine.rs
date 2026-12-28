@@ -19,7 +19,7 @@ use nexus_core::{
 };
 use nexus_storage::DownloadRepository;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     num::NonZeroU32,
     path::{Path, PathBuf},
     sync::{
@@ -96,9 +96,14 @@ impl TorrentEngine {
         config
             .validate()
             .map_err(|error| TorrentEngineError::Start(error.to_string()))?;
+        let client = reqwest::Client::builder()
+            .user_agent("NEXUS/0.1")
+            .timeout(Duration::from_secs(30))
+            .build()
+            .map_err(|error| TorrentEngineError::Start(error.to_string()))?;
         let storage = NexusStorageFactory::new(output_directory.clone());
         if let Some(directory) = persistence_directory.as_ref() {
-            let allowed_destinations = if let Some(repository) = repository.as_ref() {
+            let tasks = if let Some(repository) = repository.as_ref() {
                 repository
                     .list_tasks()
                     .await
@@ -107,18 +112,32 @@ impl TorrentEngine {
                             "could not reconcile persisted torrent tasks: {error}"
                         ))
                     })?
-                    .into_iter()
-                    .filter(|task| task.protocol == DownloadProtocol::BitTorrent)
-                    .map(|task| task.destination)
-                    .collect::<Vec<_>>()
             } else {
                 Vec::new()
             };
+            let allowed_destinations = tasks
+                .iter()
+                .filter(|task| task.protocol == DownloadProtocol::BitTorrent)
+                .map(|task| task.destination.clone())
+                .collect::<Vec<_>>();
+            let mut terminal_info_hashes = HashSet::new();
+            for task in tasks.iter().filter(|task| {
+                task.protocol == DownloadProtocol::BitTorrent && task.status.is_terminal()
+            }) {
+                if let Some(info_hash) =
+                    saved_task_info_hash(task, repository.as_ref(), &client).await
+                {
+                    terminal_info_hashes.insert(info_hash);
+                } else {
+                    tracing::warn!(task_id = %task.id, "could not determine terminal torrent info hash; leaving its session entry paused");
+                }
+            }
             prepare_session_persistence(
                 directory,
                 &storage,
                 &output_directory,
                 &allowed_destinations,
+                &terminal_info_hashes,
             )
             .await?;
         }
@@ -163,7 +182,8 @@ impl TorrentEngine {
             fastresume,
             persistence,
             default_storage_factory: Some(storage.clone().boxed()),
-            peer_limit: Some(config.max_connections_per_torrent as usize),
+            concurrent_init_limit: Some(config.disk_io_concurrency as usize),
+            peer_limit: Some(config.max_peer_connections as usize),
             ratelimits: limits_config(&config)?,
             client_name_and_version: Some("NEXUS/0.1".to_owned()),
             ipv4_only: offline,
@@ -171,11 +191,6 @@ impl TorrentEngine {
         };
         let session = Session::new_with_opts(output_directory, session_options)
             .await
-            .map_err(|error| TorrentEngineError::Start(error.to_string()))?;
-        let client = reqwest::Client::builder()
-            .user_agent("NEXUS/0.1")
-            .timeout(Duration::from_secs(30))
-            .build()
             .map_err(|error| TorrentEngineError::Start(error.to_string()))?;
         Ok(Arc::new_cyclic(|weak| Self {
             this: weak.clone(),
@@ -355,6 +370,22 @@ impl TorrentEngine {
         Ok(recovered)
     }
 
+    async fn ensure_active_slot(&self, maximum: u32) -> Result<(), EngineError> {
+        let active = self
+            .handles
+            .read()
+            .await
+            .values()
+            .filter(|handle| !handle.is_paused())
+            .count();
+        if active >= maximum as usize {
+            return Err(EngineError::Internal(format!(
+                "maximum concurrent torrents reached ({maximum})"
+            )));
+        }
+        Ok(())
+    }
+
     async fn add_task(
         &self,
         task: DownloadTask,
@@ -384,6 +415,10 @@ impl TorrentEngine {
         let config = self.config.read().await.clone();
         if self.handles.read().await.contains_key(&task.id) {
             return Err(EngineError::InvalidState);
+        }
+        if !start_paused && task.status != DownloadStatus::Paused {
+            self.ensure_active_slot(config.max_concurrent_torrents)
+                .await?;
         }
         let source = parse_source(&task.source_uri).map_err(engine_error)?;
         let destination = task
@@ -529,13 +564,14 @@ impl TorrentEngine {
             // different NEXUS task or to an earlier recovery attempt.
             return Err(EngineError::InvalidState);
         }
-        self.handles.write().await.insert(task.id, handle);
+        self.handles.write().await.insert(task.id, handle.clone());
         self.tasks.write().await.insert(task.id, task.clone());
-        if persist && let Some(repository) = &self.repository {
-            if let Err(error) = repository.insert_task(&task).await {
-                self.rollback_new_handle(task.id, &handle).await;
-                return Err(engine_error(error));
-            }
+        if persist
+            && let Some(repository) = &self.repository
+            && let Err(error) = repository.insert_task(&task).await
+        {
+            self.rollback_new_handle(task.id, &handle).await;
+            return Err(engine_error(error));
         }
         if let Some(repository) = &self.repository {
             let stored = match repository.load_torrent_metadata(task.id).await {
@@ -874,6 +910,10 @@ impl DownloadEngine for TorrentEngine {
         }
 
         let handle = self.handle(task_id).await?;
+        if handle.is_paused() {
+            let maximum = self.config.read().await.max_concurrent_torrents;
+            self.ensure_active_slot(maximum).await?;
+        }
         self.session.unpause(&handle).await.map_err(engine_error)?;
         let mut task = original;
         if task.status == DownloadStatus::Paused {
@@ -964,11 +1004,53 @@ impl DownloadEngine for TorrentEngine {
     }
 }
 
+/// Determine the info hash for a saved task without requiring a live upstream
+/// handle. Stored metadata is preferred; magnets and bounded source reads are
+/// fallbacks for older records which predate the torrent metadata tables.
+async fn saved_task_info_hash(
+    task: &DownloadTask,
+    repository: Option<&Arc<DownloadRepository>>,
+    client: &reqwest::Client,
+) -> Option<InfoHash> {
+    if let Some(repository) = repository {
+        match repository.load_torrent_metadata(task.id).await {
+            Ok(Some(stored)) => return Some(stored.metadata.info_hash),
+            Ok(None) => {}
+            Err(error) => {
+                tracing::warn!(task_id = %task.id, %error, "could not load saved torrent metadata");
+                return None;
+            }
+        }
+    }
+    let source = parse_source(&task.source_uri).ok()?;
+    match &source {
+        TorrentSource::Magnet(magnet) => Some(magnet.info_hash),
+        TorrentSource::TorrentBytes(bytes) => parse_metainfo(bytes)
+            .ok()
+            .map(|parsed| parsed.info_hash),
+        TorrentSource::TorrentFile(_) | TorrentSource::TorrentUrl(_) => {
+            let bytes = match tokio::time::timeout(
+                Duration::from_secs(5),
+                read_source_bytes(&source, client),
+            )
+            .await
+            {
+                Ok(Ok(Some(bytes))) => bytes,
+                _ => return None,
+            };
+            parse_metainfo(&bytes)
+                .ok()
+                .map(|parsed| parsed.info_hash)
+        }
+    }
+}
+
 async fn prepare_session_persistence(
     directory: &Path,
     storage: &NexusStorageFactory,
     output_directory: &Path,
     allowed_destinations: &[PathBuf],
+    remove_info_hashes: &HashSet<InfoHash>,
 ) -> Result<(), TorrentEngineError> {
     let session_path = directory.join("session.json");
     let Some(bytes) = read_bounded_file(&session_path, MAX_SESSION_JSON_BYTES).await? else {
@@ -984,6 +1066,23 @@ async fn prepare_session_persistence(
             TorrentEngineError::Start("persisted session has no torrent map".to_owned())
         })?;
     let mut changed = false;
+    // `rqbit` restores every session entry before NEXUS can apply its own
+    // recovery policy. Remove known terminal/cancelled tasks before that
+    // happens; unknown legacy entries are retained and forced paused below.
+    let previous_len = torrents.len();
+    torrents.retain(|_, torrent| {
+        let Some(hash) = torrent
+            .get("info_hash")
+            .and_then(serde_json::Value::as_str)
+        else {
+            return true;
+        };
+        let Ok(hash) = hash.parse::<InfoHash>() else {
+            return true;
+        };
+        !remove_info_hashes.contains(&hash)
+    });
+    changed |= torrents.len() != previous_len;
     for (torrent_id, torrent) in torrents {
         let object = torrent.as_object_mut().ok_or_else(|| {
             TorrentEngineError::Start(format!("persisted torrent {torrent_id} is not an object"))
@@ -1262,5 +1361,52 @@ mod tests {
             file("pad", true, true),
         ]);
         assert_eq!(selected_files(&metadata).unwrap(), Some(vec![0]));
+    }
+
+    #[tokio::test]
+    async fn session_reconciliation_removes_terminal_and_pauses_active() {
+        let directory = tempfile::tempdir().unwrap();
+        let output = directory.path().join("output");
+        let session = directory.path().join("session");
+        tokio::fs::create_dir_all(&output).await.unwrap();
+        tokio::fs::create_dir_all(&session).await.unwrap();
+        let active = InfoHash::from_bytes([1; 20]);
+        let terminal = InfoHash::from_bytes([2; 20]);
+        let entry = |hash: InfoHash, paused: bool| {
+            serde_json::json!({
+                "info_hash": hash.to_hex(),
+                "output_folder": output.to_string_lossy(),
+                "is_paused": paused,
+            })
+        };
+        let active_key = active.to_hex();
+        let terminal_key = terminal.to_hex();
+        let mut torrents = serde_json::Map::new();
+        torrents.insert(active_key.clone(), entry(active, false));
+        torrents.insert(terminal_key.clone(), entry(terminal, false));
+        let root = serde_json::json!({ "torrents": torrents });
+        tokio::fs::write(
+            session.join("session.json"),
+            serde_json::to_vec(&root).unwrap(),
+        )
+        .await
+        .unwrap();
+        let storage = NexusStorageFactory::new(output.clone());
+        prepare_session_persistence(
+            &session,
+            &storage,
+            &output,
+            &[output.clone()],
+            &HashSet::from([terminal]),
+        )
+        .await
+        .unwrap();
+        let bytes = tokio::fs::read(session.join("session.json")).await.unwrap();
+        let restored: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(restored["torrents"].get(terminal_key.as_str()).is_none());
+        assert_eq!(
+            restored["torrents"][active_key.as_str()]["is_paused"],
+            serde_json::Value::Bool(true)
+        );
     }
 }

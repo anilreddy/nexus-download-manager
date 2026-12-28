@@ -21,6 +21,9 @@ a saved task can be reconstructed without fetching its source again. Loading
 validates indices, offsets, sizes, paths, piece hashes and the metadata invariant
 checks before returning it to the engine.
 
+Before `rqbit` loads its session file, NEXUS removes known terminal/cancelled
+entries so they cannot be recreated by the upstream restoration pass. Unknown
+legacy entries are retained and forced paused instead of being deleted blindly.
 Startup recovery never starts an active transfer automatically. Missing
 nonterminal torrents are added paused; restored active handles are paused;
 completed and failed records remain saved when no handle can be restored.
