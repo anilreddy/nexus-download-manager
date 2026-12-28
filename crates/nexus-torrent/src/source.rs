@@ -8,8 +8,7 @@
 use bencode::{BencodeValue, dyn_from_bytes};
 use librqbit::{ByteBuf, Magnet, torrent_from_bytes};
 use nexus_core::{
-    FilePriority, InfoHash, PieceHash, TrackerInfo, TorrentFile, TorrentMetadata,
-    TorrentVersion,
+    FilePriority, InfoHash, PieceHash, TorrentFile, TorrentMetadata, TorrentVersion, TrackerInfo,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -80,8 +79,7 @@ pub fn parse_source(source: &str) -> Result<TorrentSource, SourceError> {
             return Ok(TorrentSource::Magnet(magnet));
         }
     }
-    let url = Url::parse(source)
-        .map_err(|error| SourceError::InvalidSource(error.to_string()))?;
+    let url = Url::parse(source).map_err(|error| SourceError::InvalidSource(error.to_string()))?;
     match url.scheme() {
         "http" | "https" => {
             if !url.path().to_ascii_lowercase().ends_with(".torrent") {
@@ -104,8 +102,8 @@ pub fn parse_source(source: &str) -> Result<TorrentSource, SourceError> {
 }
 
 fn parse_magnet(uri: &str) -> Result<MagnetSource, SourceError> {
-    let magnet = Magnet::parse(uri)
-        .map_err(|error| SourceError::InvalidSource(error.to_string()))?;
+    let magnet =
+        Magnet::parse(uri).map_err(|error| SourceError::InvalidSource(error.to_string()))?;
     if magnet.as_id32().is_some() {
         return Err(SourceError::UnsupportedVersion);
     }
@@ -227,8 +225,8 @@ pub fn parse_metainfo(bytes: &[u8]) -> Result<ParsedMetainfo, SourceError> {
             "metainfo is empty or exceeds the safety limit".to_owned(),
         ));
     }
-    let dynamic: BencodeValue<ByteBuf<'_>> = dyn_from_bytes(bytes)
-        .map_err(|error| SourceError::InvalidMetainfo(error.to_string()))?;
+    let dynamic: BencodeValue<ByteBuf<'_>> =
+        dyn_from_bytes(bytes).map_err(|error| SourceError::InvalidMetainfo(error.to_string()))?;
     let BencodeValue::Dict(root) = &dynamic else {
         return Err(SourceError::InvalidMetainfo(
             "top-level value is not a dictionary".to_owned(),
@@ -247,8 +245,7 @@ pub fn parse_metainfo(bytes: &[u8]) -> Result<ParsedMetainfo, SourceError> {
             "info value is not a dictionary".to_owned(),
         ));
     };
-    if dict_get(info_dict, b"meta version").is_some()
-        || dict_get(info_dict, b"file tree").is_some()
+    if dict_get(info_dict, b"meta version").is_some() || dict_get(info_dict, b"file tree").is_some()
     {
         return Err(SourceError::UnsupportedVersion);
     }
@@ -270,9 +267,7 @@ pub fn parse_metainfo(bytes: &[u8]) -> Result<ParsedMetainfo, SourceError> {
         .ok_or_else(|| SourceError::InvalidMetainfo("torrent has no name".to_owned()))?;
     let piece_bytes = validated.info().pieces.as_ref();
     let (piece_hashes, remainder) = piece_bytes.as_chunks::<20>();
-    if !remainder.is_empty()
-        || piece_hashes.len() != validated.lengths().total_pieces() as usize
-    {
+    if !remainder.is_empty() || piece_hashes.len() != validated.lengths().total_pieces() as usize {
         return Err(SourceError::InvalidMetainfo(
             "piece hash count does not match the declared content length".to_owned(),
         ));
@@ -310,10 +305,7 @@ pub fn parse_metainfo(bytes: &[u8]) -> Result<ParsedMetainfo, SourceError> {
     })
 }
 
-fn dict_get<'a, B>(
-    dict: &'a HashMap<B, BencodeValue<B>>,
-    key: &[u8],
-) -> Option<&'a BencodeValue<B>>
+fn dict_get<'a, B>(dict: &'a HashMap<B, BencodeValue<B>>, key: &[u8]) -> Option<&'a BencodeValue<B>>
 where
     B: AsRef<[u8]> + Eq + std::hash::Hash,
 {
@@ -322,9 +314,7 @@ where
         .map(|(_, value)| value)
 }
 
-fn extract_trackers<B>(
-    root: &HashMap<B, BencodeValue<B>>,
-) -> Result<Vec<TrackerInfo>, SourceError>
+fn extract_trackers<B>(root: &HashMap<B, BencodeValue<B>>) -> Result<Vec<TrackerInfo>, SourceError>
 where
     B: AsRef<[u8]> + Eq + std::hash::Hash,
 {
@@ -362,8 +352,7 @@ fn add_tracker(
 ) -> Result<(), SourceError> {
     let text = std::str::from_utf8(bytes)
         .map_err(|error| SourceError::InvalidMetainfo(error.to_string()))?;
-    let url = Url::parse(text)
-        .map_err(|error| SourceError::InvalidMetainfo(error.to_string()))?;
+    let url = Url::parse(text).map_err(|error| SourceError::InvalidMetainfo(error.to_string()))?;
     validate_tracker_url(&url)?;
     if seen.insert(text.to_owned()) {
         trackers.push(TrackerInfo {

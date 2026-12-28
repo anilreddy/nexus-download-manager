@@ -26,9 +26,8 @@ use std::{
 };
 
 const RESERVED_WINDOWS_NAMES: [&str; 22] = [
-    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7",
-    "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8",
-    "LPT9",
+    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
 ];
 
 #[derive(Clone, Debug)]
@@ -60,12 +59,7 @@ impl NexusStorageFactory {
     /// Register the output directory and overwrite policy before adding a
     /// torrent. Recovery uses `allow_overwrite = true`; new downloads use
     /// `create_new` semantics and never overwrite an existing file.
-    pub fn register(
-        &self,
-        info_hash: InfoHash,
-        destination: PathBuf,
-        allow_overwrite: bool,
-    ) {
+    pub fn register(&self, info_hash: InfoHash, destination: PathBuf, allow_overwrite: bool) {
         if let Ok(mut destinations) = self.destinations.lock() {
             destinations.insert(
                 *info_hash.as_bytes(),
@@ -203,12 +197,7 @@ impl TorrentStorage for NexusFilesystemStorage {
                     .create_new(true)
                     .write(true)
                     .open(&full_path)
-                    .and_then(|_| {
-                        OpenOptions::new()
-                            .read(true)
-                            .write(true)
-                            .open(&full_path)
-                    })
+                    .and_then(|_| OpenOptions::new().read(true).write(true).open(&full_path))
             }
             .with_context(|| format!("could not open torrent file {}", full_path.display()))?;
             files.push(OpenedFile {
@@ -222,8 +211,12 @@ impl TorrentStorage for NexusFilesystemStorage {
 
     fn pread_exact(&self, file_id: usize, offset: u64, buf: &mut [u8]) -> anyhow::Result<()> {
         let file = self.file(file_id)?;
-        read_exact_at(file.as_ref(), offset, buf)
-            .with_context(|| format!("could not read torrent file {}", self.files[file_id].path.display()))?;
+        read_exact_at(file.as_ref(), offset, buf).with_context(|| {
+            format!(
+                "could not read torrent file {}",
+                self.files[file_id].path.display()
+            )
+        })?;
         Ok(())
     }
 
@@ -332,12 +325,13 @@ fn validate_relative_path(path: &Path) -> anyhow::Result<()> {
     for component in path.components() {
         match component {
             Component::Normal(part) => {
-                let text = part
-                    .to_str()
-                    .context("torrent path is not valid UTF-8")?;
+                let text = part.to_str().context("torrent path is not valid UTF-8")?;
                 validate_component(text)?;
             }
-            _ => bail!("torrent path must be a safe relative path: {}", path.display()),
+            _ => bail!(
+                "torrent path must be a safe relative path: {}",
+                path.display()
+            ),
         }
     }
     Ok(())
@@ -362,11 +356,17 @@ fn prepare_root(root: &Path) -> anyhow::Result<PathBuf> {
     std::fs::create_dir_all(root)
         .with_context(|| format!("could not create torrent directory {}", root.display()))?;
     reject_symlink(root)?;
-    let canonical = root
-        .canonicalize()
-        .with_context(|| format!("could not canonicalize torrent directory {}", root.display()))?;
+    let canonical = root.canonicalize().with_context(|| {
+        format!(
+            "could not canonicalize torrent directory {}",
+            root.display()
+        )
+    })?;
     if !canonical.is_dir() {
-        bail!("torrent destination is not a directory: {}", canonical.display());
+        bail!(
+            "torrent destination is not a directory: {}",
+            canonical.display()
+        );
     }
     Ok(canonical)
 }
@@ -437,7 +437,10 @@ fn read_exact_at(file: &File, mut offset: u64, mut buf: &mut [u8]) -> io::Result
     while !buf.is_empty() {
         let read = file.seek_read(buf, offset)?;
         if read == 0 {
-            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "torrent read reached EOF"));
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "torrent read reached EOF",
+            ));
         }
         offset += read as u64;
         buf = &mut buf[read..];
@@ -465,7 +468,10 @@ fn write_all_at(file: &File, mut offset: u64, mut buf: &[u8]) -> io::Result<()> 
     while !buf.is_empty() {
         let written = file.seek_write(buf, offset)?;
         if written == 0 {
-            return Err(io::Error::new(io::ErrorKind::WriteZero, "torrent write made no progress"));
+            return Err(io::Error::new(
+                io::ErrorKind::WriteZero,
+                "torrent write made no progress",
+            ));
         }
         offset += written as u64;
         buf = &buf[written..];
@@ -498,7 +504,10 @@ mod tests {
             "name.",
             "a:b",
         ] {
-            assert!(validate_relative_path(Path::new(path)).is_err(), "accepted {path}");
+            assert!(
+                validate_relative_path(Path::new(path)).is_err(),
+                "accepted {path}"
+            );
         }
         assert!(validate_relative_path(Path::new("folder/file.bin")).is_ok());
     }
