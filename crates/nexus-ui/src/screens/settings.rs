@@ -146,7 +146,7 @@ impl NexusView {
                 div()
                     .text_xs()
                     .text_color(palette.text_muted)
-                    .child("Both values are saved preferences only. Native window and login integration are not included in Phase 1."),
+                    .child("Both values are saved preferences only. Native window and login integration are not included."),
             );
         page = page.child(Self::settings_section(
             "Startup",
@@ -216,7 +216,7 @@ impl NexusView {
                     div()
                         .text_xs()
                         .text_color(palette.text_muted)
-                        .child("Phase 2 · HTTP/HTTPS download engine"),
+                        .child("Phase 3 · HTTP/HTTPS and BitTorrent engines"),
                 )
                 .child(div().text_xs().text_color(palette.text_muted).child(
                     if self.storage_ready {
@@ -226,10 +226,9 @@ impl NexusView {
                     },
                 ))
                 .child(
-                    div()
-                        .text_xs()
-                        .text_color(palette.text_muted)
-                        .child("HTTP engine registered. BitTorrent is Phase 3."),
+                    div().text_xs().text_color(palette.text_muted).child(
+                        "HTTP/HTTPS and BitTorrent engine support; startup status is logged.",
+                    ),
                 );
         page = page.child(Self::settings_section(
             "Application information",

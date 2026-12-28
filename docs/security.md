@@ -1,57 +1,50 @@
-# Testing plan and status
+# Security and safety notes
 
-## Implemented test sources and CI status
+This is an implementation and validation reference, not a completed security
+audit. The Phase 3 implementation baseline at commit `b93877a` passed CI run
+[`52264319285`](https://github.com/anilreddy/nexus-download-manager/actions/runs/52264319285),
+but real-network transfers, failure-path recovery and hands-on graphical
+acceptance remain outstanding.
 
-The workspace includes unit tests for task validation, progress and statistics,
-configuration parsing/validation, protocol/status serialization, scheduler
-limits, event delivery, and platform filesystem behavior. Phase 2 adds unit
-tests for URL validation/redaction, Content-Disposition and Content-Range
-parsing, segment boundaries, retry policy, speed tracking, filename
-sanitisation and safe paths, plus 18 integration tests against a local mock
-HTTP server (normal, segmented, redirects, chunked, no-length, range
-rejection, invalid Content-Range, ETag change on resume, disconnect/retry,
-pause/resume, cancel, concurrent, restart recovery, unicode filename,
-progress events, disk-write failure) and two benchmark tests. SQLx integration tests
-cover migrations, settings round trips, task insert/update/list/delete,
-transactions and corrupt database detection. UI state code has pure helpers for
-navigation, filtering, visible saved/demo rows, formatting and command handling,
-including stale/matching directory-save acknowledgement cases and byte-format
-boundaries.
+## Implemented safeguards
 
-The vendored zbus tests additionally cover received messages with unknown header
-fields, invalid field code zero, and unknown primary-header flags. The dedicated
-Linux zbus backport step passed in GitHub Actions run `52149107142`.
+- **Source and protocol validation:** BitTorrent input is restricted to v1
+  magnet/metainfo handling. Metainfo reads are bounded to 16 MiB; unsupported
+  v2/hybrid input is not accepted as a supported Phase 3 source.
+- **Output-path containment:** torrent filesystem storage validates path
+  components and rejects absolute paths, traversal and platform-prefix escapes
+  beneath the selected download directory.
+- **HTTP finalization:** temporary files use validated paths and non-overwriting
+  atomic finalization. URL credentials are redacted from diagnostics.
+- **SQLite persistence:** repository queries use bound parameters. File contents
+  are not stored in SQLite; metadata and resume state are stored separately.
+- **Dependency pinning:** `Cargo.lock` pins the build. The local zbus patch and
+  `librqbit-utp` source revision are documented in [Dependencies](dependencies.md).
+- **Focused zbus backport:** RUSTSEC-2026-0724 is addressed in the vendored zbus
+  5.19.0 source with regression tests. CI checks the path source explicitly; no
+  advisory is ignored. The advisory job still reports six allowed
+  unmaintained-crate warnings.
 
-That run executed `cargo test --workspace --all-targets` successfully on Windows,
-Ubuntu and macOS with Rust 1.100.0. It also passed `cargo clippy --workspace
---all-targets -- -D warnings`, `cargo fmt --all -- --check`, and release builds on
-all three operating systems. These are CI test passes; the sandbox itself still
-cannot resolve crates.io dependencies directly.
+## Remaining risks and incomplete coverage
 
-Ubuntu's native graphical smoke step also passed in that run. It launched the
-real application on a private X11 server, found a visible window titled `NEXUS`,
-captured a nonempty screenshot, sent a native window-close request, and observed
-exit code `0`. This is an automated smoke test, not the manual interaction
-checklist below or validation on every shipped OS version.
+- Upstream unresolved-metadata deletion in `librqbit` still contains an
+  `expect` panic hazard at `crates/librqbit/src/session.rs:1465` in the pinned
+  source. NEXUS has a guard and reconciliation logic, but that behavior has not
+  been exercised in a real-network recovery test.
+- Persistence tests do not yet fully cover companion-cleanup failure paths or
+  metadata rollback. Successful migrations and ordinary metadata tests do not
+  establish crash atomicity.
+- Paused startup recovery and session reconciliation have automated coverage,
+  not a demonstrated interrupted real-swarm transfer/restart test.
+- The configured seeding ratio and duration are not currently enforced as
+  terminate conditions. Do not treat them as a completed seeding policy.
+- `max_peer_connections` is an upstream default **per-torrent** limit, not a
+  strict global cap across all torrents. Runtime connection-setting changes do
+  not reconfigure existing handles; see [Configuration](configuration.md).
+- Notification output currently falls back to tracing logs. This is not proof
+  of native operating-system notification integration.
+- Native path, rename and window behavior varies by OS and filesystem. Windows,
+  Ubuntu and macOS Intel CI do not cover every filesystem or macOS arm64.
 
-## Required validation
-
-The commands above are the CI validation commands. On a machine with a graphical
-session, additionally validate:
-
-1. Dark, light and System appearance, including persistence after restart.
-2. All nine sidebar destinations and their empty/loaded states.
-3. Add Download validation for empty fields, bad directory and valid metadata; a valid HTTP URL starts a real download.
-4. Saved task survives restart; demo task does not. Paused downloads resume after restart.
-9. Pause stops network use and Resume completes the file byte-identically; Cancel removes the temp file.
-10. Segmented and single-stream downloads of the same file are byte-identical.
-5. Remove Download removes only persisted metadata and leaves files untouched.
-6. Settings and task errors return to the UI without a panic or blocked frame.
-7. Clean shutdown with a full/closed command channel and no worker leak.
-8. Small window sizes do not panic or hide essential controls.
-
-Screenshots must be captured from a running, validated build. The
-`docs/screenshots` directory is a destination for those artifacts, not evidence
-that screenshots exist. The Linux CI artifact was generated, but its contents
-were not visually reviewed in the development sandbox; Windows and macOS
-screenshots remain pending.
+For executable checks and the manual acceptance boundary, see
+[Testing and acceptance](testing.md).

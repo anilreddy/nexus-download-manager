@@ -28,7 +28,7 @@ impl NexusView {
                         div()
                             .text_sm()
                             .text_color(palette.text_muted)
-                            .child("Queue metadata for HTTP, HTTPS, or a magnet link."),
+                            .child("Start an HTTP, HTTPS, or BitTorrent download."),
                     ),
             )
             .child(div().text_sm().child("Source URI or magnet link"))
@@ -41,12 +41,9 @@ impl NexusView {
             )
             .child(div().text_sm().child("Filename (optional)"))
             .child(Input::new(&self.filename_input).id("add-filename").w_full())
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(palette.warning)
-                    .child("Phase 1 saves metadata only. No network transfer will start."),
-            );
+            .child(div().text_xs().text_color(palette.warning).child(
+                "Transfers start after source validation. Torrent metadata is saved for recovery.",
+            ));
         if let Some(error) = &self.dialog_error {
             dialog = dialog.child(
                 div()
@@ -69,7 +66,7 @@ impl NexusView {
                 .child(
                     Button::new("confirm-add")
                         .primary()
-                        .label("Queue metadata")
+                        .label("Start download")
                         .on_click(cx.listener(|this, _, _, cx| this.confirm_add(cx))),
                 ),
         );

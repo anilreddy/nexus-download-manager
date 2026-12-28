@@ -25,7 +25,7 @@ fn sample(
     task
 }
 
-/// Representative records for the Phase 1 dashboard. These values never cause
+/// Representative records for the dashboard. These values never cause
 /// network activity and are visually labelled as demo data in every list.
 pub fn demo_tasks() -> Vec<DownloadTask> {
     vec![

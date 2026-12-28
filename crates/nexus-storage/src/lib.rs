@@ -9,4 +9,4 @@ mod database;
 mod repository;
 
 pub use database::{Database, StorageError};
-pub use repository::{DownloadRepository, SettingsRepository};
+pub use repository::{DownloadRepository, SettingsRepository, StoredTorrentMetadata};

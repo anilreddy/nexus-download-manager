@@ -67,7 +67,7 @@ impl NexusView {
                 .p_2()
                 .text_xs()
                 .text_color(palette.text_muted)
-                .child("Phase 1 · metadata only"),
+                .child("Phase 3 · HTTP + BitTorrent"),
         )
     }
 
@@ -124,7 +124,7 @@ impl NexusView {
         } else if let Some(notice) = &self.notice {
             (notice.clone(), false)
         } else if self.storage_ready {
-            ("SQLite connected · metadata only".to_owned(), false)
+            ("SQLite connected · local workspace".to_owned(), false)
         } else {
             ("Loading local workspace…".to_owned(), false)
         };

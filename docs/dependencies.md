@@ -1,57 +1,53 @@
-# Testing plan and status
+# Dependency reference
 
-## Implemented test sources and CI status
+Dependencies are pinned in `Cargo.lock`; the workspace uses Rust 1.100.0 (or a
+compatible newer stable toolchain). Phase 3 CI run
+[`52264319285`](https://github.com/anilreddy/nexus-download-manager/actions/runs/52264319285)
+passed on commit `b93877a`, including its locked-dependency advisory scan. The
+scan reported six allowed unmaintained-crate warnings, so this is not a claim
+that every dependency is maintained or warning-free.
 
-The workspace includes unit tests for task validation, progress and statistics,
-configuration parsing/validation, protocol/status serialization, scheduler
-limits, event delivery, and platform filesystem behavior. Phase 2 adds unit
-tests for URL validation/redaction, Content-Disposition and Content-Range
-parsing, segment boundaries, retry policy, speed tracking, filename
-sanitisation and safe paths, plus 18 integration tests against a local mock
-HTTP server (normal, segmented, redirects, chunked, no-length, range
-rejection, invalid Content-Range, ETag change on resume, disconnect/retry,
-pause/resume, cancel, concurrent, restart recovery, unicode filename,
-progress events, disk-write failure) and two benchmark tests. SQLx integration tests
-cover migrations, settings round trips, task insert/update/list/delete,
-transactions and corrupt database detection. UI state code has pure helpers for
-navigation, filtering, visible saved/demo rows, formatting and command handling,
-including stale/matching directory-save acknowledgement cases and byte-format
-boundaries.
+## Principal direct dependencies
 
-The vendored zbus tests additionally cover received messages with unknown header
-fields, invalid field code zero, and unknown primary-header flags. The dedicated
-Linux zbus backport step passed in GitHub Actions run `52149107142`.
+| Dependency | Workspace use | Phase 3 note |
+| --- | --- | --- |
+| `tokio` | Async runtime, filesystem, synchronization and signals | Shared runtime across application and engines. |
+| `sqlx` `0.9.1` | Async SQLite persistence | Bundled SQLite; migrations `0001`–`0003` provide settings, HTTP resume and torrent metadata. |
+| `reqwest` `0.12` | HTTP/HTTPS clients | TLS uses `rustls`; HTTP and BitTorrent metadata retrieval remain separate paths. |
+| `librqbit`, `librqbit-core`, `librqbit-bencode` `9.1.0` | BitTorrent v1 protocol engine and metainfo | Exact versions are pinned in `nexus-torrent`; no BitTorrent v2/hybrid support is claimed. |
+| `gpui-kit` `1.1.0` | Native application-facing UI facade | Its matching GPUI component/assets line is pinned at the workspace level; do not add a competing GPUI facade. |
+| `serde`, `toml`, `uuid` | Configuration, serialization and identifiers | Configuration uses bounded, validated defaults. |
 
-That run executed `cargo test --workspace --all-targets` successfully on Windows,
-Ubuntu and macOS with Rust 1.100.0. It also passed `cargo clippy --workspace
---all-targets -- -D warnings`, `cargo fmt --all -- --check`, and release builds on
-all three operating systems. These are CI test passes; the sandbox itself still
-cannot resolve crates.io dependencies directly.
+The root workspace manifest is authoritative for features and versions. The
+crate manifests under `crates/*/Cargo.toml` show which crates consume each
+dependency.
 
-Ubuntu's native graphical smoke step also passed in that run. It launched the
-real application on a private X11 server, found a visible window titled `NEXUS`,
-captured a nonempty screenshot, sent a native window-close request, and observed
-exit code `0`. This is an automated smoke test, not the manual interaction
-checklist below or validation on every shipped OS version.
+## Focused patches
 
-## Required validation
+### Local zbus security backport
 
-The commands above are the CI validation commands. On a machine with a graphical
-session, additionally validate:
+`vendor/zbus/zbus` patches registry `zbus` `5.19.0` through the root
+`[patch.crates-io]` entry. The maintained GPUI/AccessKit dependency line still
+requires zbus 5, while its zbus 6 migration is not released. The patch addresses
+RUSTSEC-2026-0724 with focused received-message decoding changes and regression
+tests. A separate zbus 6.9.0 registry package remains in the lockfile.
 
-1. Dark, light and System appearance, including persistence after restart.
-2. All nine sidebar destinations and their empty/loaded states.
-3. Add Download validation for empty fields, bad directory and valid metadata; a valid HTTP URL starts a real download.
-4. Saved task survives restart; demo task does not. Paused downloads resume after restart.
-9. Pause stops network use and Resume completes the file byte-identically; Cancel removes the temp file.
-10. Segmented and single-stream downloads of the same file are byte-identical.
-5. Remove Download removes only persisted metadata and leaves files untouched.
-6. Settings and task errors return to the UI without a panic or blocked frame.
-7. Clean shutdown with a full/closed command channel and no worker leak.
-8. Small window sizes do not panic or hide essential controls.
+`cargo-audit` scans registry sources, not this local path package. CI therefore
+checks the lockfile source explicitly, runs the backport tests and does not hide
+the patch with an advisory ignore. See [Security](security.md) and
+[`vendor/zbus/BACKPORT.md`](../vendor/zbus/BACKPORT.md).
 
-Screenshots must be captured from a running, validated build. The
-`docs/screenshots` directory is a destination for those artifacts, not evidence
-that screenshots exist. The Linux CI artifact was generated, but its contents
-were not visually reviewed in the development sandbox; Windows and macOS
-screenshots remain pending.
+### `librqbit-utp` source revision
+
+The root manifest pins `librqbit-utp` to upstream commit
+`f119a999657d66fe2c2322613428241ce8a69f23`. That revision changes the `ringbuf`
+requirement to the maintained 0.5 line and updates its lockfile; the uTP
+implementation is unchanged. The resolved registry lock currently selects
+`ringbuf` `0.5.3`.
+
+## Validation boundary
+
+A successful lockfile/advisory job does not prove runtime safety, dependency
+compatibility on every platform, or real-network behavior. Keep dependency
+updates reproducible and rerun the cross-platform checks after changing the
+lockfile. macOS arm64 and hands-on graphical acceptance remain unvalidated.

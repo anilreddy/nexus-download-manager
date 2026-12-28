@@ -1,7 +1,8 @@
 use super::{Database, StorageError};
 use nexus_core::{
-    DownloadProtocol, DownloadStatus, DownloadTask, ResumeMetadata, Segment, TaskError, Timestamp,
-    UserSettings,
+    DownloadProtocol, DownloadStatus, DownloadTask, FilePriority, InfoHash, PieceHash,
+    ResumeMetadata, Segment, TaskError, Timestamp, TorrentFile, TorrentMetadata, TorrentVersion,
+    TrackerInfo, UserSettings,
 };
 use sqlx::FromRow;
 use std::{path::PathBuf, str::FromStr};
@@ -49,7 +50,7 @@ impl TaskRow {
         if self.destination.is_empty() {
             return Err(StorageError::InvalidTask("empty destination".to_owned()));
         }
-        if DownloadProtocol::from_source_uri(&self.source_uri) != Some(protocol) {
+        if !protocol.accepts_source(&self.source_uri) {
             return Err(StorageError::InvalidTask(
                 "source URI and protocol do not match".to_owned(),
             ));
@@ -103,7 +104,7 @@ impl TaskRow {
                 "task filename, source and destination must be present".to_owned(),
             ));
         }
-        if DownloadProtocol::from_source_uri(&task.source_uri) != Some(task.protocol) {
+        if !task.protocol.accepts_source(&task.source_uri) {
             return Err(StorageError::InvalidTask(
                 "source URI and protocol do not match".to_owned(),
             ));
@@ -151,6 +152,48 @@ impl TaskRow {
     }
 }
 
+#[derive(Debug, FromRow)]
+struct TorrentMetadataRow {
+    info_hash: String,
+    name: String,
+    version: String,
+    piece_length: i64,
+    total_size: i64,
+    magnet_uri: Option<String>,
+    metainfo: Option<Vec<u8>>,
+}
+
+#[derive(Debug, FromRow)]
+struct TorrentFileRow {
+    file_index: i64,
+    path: String,
+    size: i64,
+    offset: i64,
+    priority: String,
+    selected: i64,
+    padding: i64,
+}
+
+#[derive(Debug, FromRow)]
+struct TorrentPieceRow {
+    piece_index: i64,
+    hash: Vec<u8>,
+}
+
+#[derive(Debug, FromRow)]
+struct TorrentTrackerRow {
+    tier: i64,
+    url: String,
+}
+
+/// Validated torrent metadata plus the original bytes needed for offline
+/// reconstruction when a saved task has no upstream session handle.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StoredTorrentMetadata {
+    pub metadata: TorrentMetadata,
+    pub metainfo: Option<Vec<u8>>,
+}
+
 fn parse_status(value: &str) -> Result<DownloadStatus, StorageError> {
     match value {
         "pending" => Ok(DownloadStatus::Pending),
@@ -163,6 +206,50 @@ fn parse_status(value: &str) -> Result<DownloadStatus, StorageError> {
         "cancelled" => Ok(DownloadStatus::Cancelled),
         other => Err(StorageError::InvalidTask(format!(
             "unknown status `{other}`"
+        ))),
+    }
+}
+
+fn invalid_torrent_metadata(error: impl std::fmt::Display) -> StorageError {
+    StorageError::InvalidTask(format!("invalid torrent metadata: {error}"))
+}
+
+fn sqlite_u64(value: u64, field: &'static str) -> Result<i64, StorageError> {
+    i64::try_from(value).map_err(|_| StorageError::ValueOutOfRange { field })
+}
+
+fn sqlite_usize(value: i64, field: &'static str) -> Result<usize, StorageError> {
+    usize::try_from(value).map_err(|_| StorageError::ValueOutOfRange { field })
+}
+
+fn parse_torrent_version(value: &str) -> Result<TorrentVersion, StorageError> {
+    match value {
+        "v1" => Ok(TorrentVersion::V1),
+        "v2" => Ok(TorrentVersion::V2),
+        "hybrid" => Ok(TorrentVersion::Hybrid),
+        other => Err(invalid_torrent_metadata(format!(
+            "unknown torrent version `{other}`"
+        ))),
+    }
+}
+
+fn parse_file_priority(value: &str) -> Result<FilePriority, StorageError> {
+    match value {
+        "high" => Ok(FilePriority::High),
+        "normal" => Ok(FilePriority::Normal),
+        "low" => Ok(FilePriority::Low),
+        other => Err(invalid_torrent_metadata(format!(
+            "unknown file priority `{other}`"
+        ))),
+    }
+}
+
+fn parse_sqlite_flag(value: i64, field: &str) -> Result<bool, StorageError> {
+    match value {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => Err(invalid_torrent_metadata(format!(
+            "{field} must be zero or one"
         ))),
     }
 }
@@ -411,6 +498,230 @@ impl DownloadRepository {
             .await?;
         Ok(result.rows_affected() > 0)
     }
+
+    /// Replace the validated torrent metadata belonging to one task.
+    pub async fn save_torrent_metadata(
+        &self,
+        task_id: Uuid,
+        metadata: &TorrentMetadata,
+        metainfo: Option<&[u8]>,
+    ) -> Result<(), StorageError> {
+        const MAX_METAINFO_BYTES: usize = 16 * 1024 * 1024;
+        metadata.validate().map_err(invalid_torrent_metadata)?;
+        if metainfo.is_some_and(|bytes| bytes.is_empty() || bytes.len() > MAX_METAINFO_BYTES) {
+            return Err(invalid_torrent_metadata(
+                "original metainfo is empty or exceeds the safety limit",
+            ));
+        }
+        let id = task_id.to_string();
+        let version = match metadata.version {
+            TorrentVersion::V1 => "v1",
+            TorrentVersion::V2 => "v2",
+            TorrentVersion::Hybrid => "hybrid",
+        };
+        let mut transaction = self.database.pool().begin().await?;
+        for query in [
+            "DELETE FROM torrent_files WHERE task_id = ?",
+            "DELETE FROM torrent_pieces WHERE task_id = ?",
+            "DELETE FROM torrent_trackers WHERE task_id = ?",
+            "DELETE FROM torrent_metadata WHERE task_id = ?",
+        ] {
+            sqlx::query(query)
+                .bind(&id)
+                .execute(&mut *transaction)
+                .await?;
+        }
+        sqlx::query(
+            "INSERT INTO torrent_metadata (task_id, info_hash, name, version, piece_length, total_size, magnet_uri, metainfo) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(&id)
+        .bind(metadata.info_hash.to_hex())
+        .bind(&metadata.name)
+        .bind(version)
+        .bind(i64::from(metadata.piece_length))
+        .bind(sqlite_u64(metadata.total_size, "torrent total_size")?)
+        .bind(&metadata.magnet_uri)
+        .bind(metainfo.map(|bytes| bytes.to_vec()))
+        .execute(&mut *transaction)
+        .await?;
+        for (index, file) in metadata.files.iter().enumerate() {
+            let index = i64::try_from(index).map_err(|_| StorageError::ValueOutOfRange {
+                field: "torrent file index",
+            })?;
+            let priority = match file.priority {
+                FilePriority::High => "high",
+                FilePriority::Normal => "normal",
+                FilePriority::Low => "low",
+            };
+            sqlx::query(
+                "INSERT INTO torrent_files (task_id, file_index, path, size, offset, priority, selected, padding) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            )
+            .bind(&id)
+            .bind(index)
+            .bind(&file.path)
+            .bind(sqlite_u64(file.size, "torrent file size")?)
+            .bind(sqlite_u64(file.offset, "torrent file offset")?)
+            .bind(priority)
+            .bind(i64::from(file.selected))
+            .bind(i64::from(file.padding))
+            .execute(&mut *transaction)
+            .await?;
+        }
+        for (index, piece) in metadata.pieces.iter().enumerate() {
+            let index = i64::try_from(index).map_err(|_| StorageError::ValueOutOfRange {
+                field: "torrent piece index",
+            })?;
+            let hash = match piece {
+                PieceHash::V1(hash) => hash.as_slice(),
+                PieceHash::V2(hash) => hash.as_slice(),
+            };
+            sqlx::query("INSERT INTO torrent_pieces (task_id, piece_index, hash) VALUES (?, ?, ?)")
+                .bind(&id)
+                .bind(index)
+                .bind(hash)
+                .execute(&mut *transaction)
+                .await?;
+        }
+        for tracker in &metadata.trackers {
+            sqlx::query("INSERT INTO torrent_trackers (task_id, tier, url) VALUES (?, ?, ?)")
+                .bind(&id)
+                .bind(i64::from(tracker.tier))
+                .bind(&tracker.url)
+                .execute(&mut *transaction)
+                .await?;
+        }
+        transaction.commit().await?;
+        Ok(())
+    }
+
+    /// Load and validate a task's torrent metadata. Missing rows are distinct
+    /// from corrupt rows so callers can fall back to parsing the source.
+    pub async fn load_torrent_metadata(
+        &self,
+        task_id: Uuid,
+    ) -> Result<Option<StoredTorrentMetadata>, StorageError> {
+        const MAX_METAINFO_BYTES: usize = 16 * 1024 * 1024;
+        let id = task_id.to_string();
+        let row = sqlx::query_as::<_, TorrentMetadataRow>(
+            "SELECT info_hash, name, version, piece_length, total_size, magnet_uri, metainfo FROM torrent_metadata WHERE task_id = ?",
+        )
+        .bind(&id)
+        .fetch_optional(self.database.pool())
+        .await?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        if row
+            .metainfo
+            .as_ref()
+            .is_some_and(|bytes| bytes.is_empty() || bytes.len() > MAX_METAINFO_BYTES)
+        {
+            return Err(invalid_torrent_metadata(
+                "stored original metainfo is empty or exceeds the safety limit",
+            ));
+        }
+        let info_hash = InfoHash::from_hex(&row.info_hash).map_err(invalid_torrent_metadata)?;
+        let version = parse_torrent_version(&row.version)?;
+        let piece_length = u32::try_from(row.piece_length)
+            .map_err(|_| invalid_torrent_metadata("piece length is outside the u32 range"))?;
+        let total_size = u64::try_from(row.total_size)
+            .map_err(|_| invalid_torrent_metadata("negative torrent total size"))?;
+
+        let file_rows = sqlx::query_as::<_, TorrentFileRow>(
+            "SELECT file_index, path, size, offset, priority, selected, padding FROM torrent_files WHERE task_id = ? ORDER BY file_index",
+        )
+        .bind(&id)
+        .fetch_all(self.database.pool())
+        .await?;
+        let mut files = Vec::with_capacity(file_rows.len());
+        for (expected, row) in file_rows.into_iter().enumerate() {
+            if sqlite_usize(row.file_index, "torrent file index")? != expected {
+                return Err(invalid_torrent_metadata(
+                    "torrent file indices are not contiguous",
+                ));
+            }
+            files.push(TorrentFile {
+                path: row.path,
+                size: u64::try_from(row.size)
+                    .map_err(|_| invalid_torrent_metadata("negative torrent file size"))?,
+                offset: u64::try_from(row.offset)
+                    .map_err(|_| invalid_torrent_metadata("negative torrent file offset"))?,
+                priority: parse_file_priority(&row.priority)?,
+                selected: parse_sqlite_flag(row.selected, "selected")?,
+                padding: parse_sqlite_flag(row.padding, "padding")?,
+            });
+        }
+
+        let piece_rows = sqlx::query_as::<_, TorrentPieceRow>(
+            "SELECT piece_index, hash FROM torrent_pieces WHERE task_id = ? ORDER BY piece_index",
+        )
+        .bind(&id)
+        .fetch_all(self.database.pool())
+        .await?;
+        let mut pieces = Vec::with_capacity(piece_rows.len());
+        for (expected, row) in piece_rows.into_iter().enumerate() {
+            if sqlite_usize(row.piece_index, "torrent piece index")? != expected {
+                return Err(invalid_torrent_metadata(
+                    "torrent piece indices are not contiguous",
+                ));
+            }
+            let piece =
+                match row.hash.len() {
+                    20 => {
+                        let hash = row.hash.try_into().map_err(|_| {
+                            invalid_torrent_metadata("invalid v1 piece hash length")
+                        })?;
+                        PieceHash::V1(hash)
+                    }
+                    32 => {
+                        let hash = row.hash.try_into().map_err(|_| {
+                            invalid_torrent_metadata("invalid v2 piece hash length")
+                        })?;
+                        PieceHash::V2(hash)
+                    }
+                    _ => {
+                        return Err(invalid_torrent_metadata(
+                            "piece hash must contain 20 or 32 bytes",
+                        ));
+                    }
+                };
+            pieces.push(piece);
+        }
+
+        let tracker_rows = sqlx::query_as::<_, TorrentTrackerRow>(
+            "SELECT tier, url FROM torrent_trackers WHERE task_id = ? ORDER BY tier, url",
+        )
+        .bind(&id)
+        .fetch_all(self.database.pool())
+        .await?;
+        let trackers = tracker_rows
+            .into_iter()
+            .map(|row| {
+                Ok(TrackerInfo {
+                    tier: u32::try_from(row.tier).map_err(|_| {
+                        invalid_torrent_metadata("tracker tier is outside the u32 range")
+                    })?,
+                    url: row.url,
+                })
+            })
+            .collect::<Result<Vec<_>, StorageError>>()?;
+        let metadata = TorrentMetadata {
+            info_hash,
+            name: row.name,
+            version,
+            piece_length,
+            pieces,
+            files,
+            trackers,
+            magnet_uri: row.magnet_uri,
+            total_size,
+        };
+        metadata.validate().map_err(invalid_torrent_metadata)?;
+        Ok(Some(StoredTorrentMetadata {
+            metadata,
+            metainfo: row.metainfo,
+        }))
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -455,8 +766,50 @@ impl SettingsRepository {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_status;
-    use nexus_core::DownloadStatus;
+    use super::{DownloadRepository, parse_status};
+    use crate::Database;
+    use nexus_core::{
+        DownloadProtocol, DownloadStatus, DownloadTask, FilePriority, InfoHash, PieceHash,
+        TorrentFile, TorrentMetadata, TorrentVersion, TrackerInfo,
+    };
+
+    fn torrent_metadata() -> TorrentMetadata {
+        TorrentMetadata {
+            info_hash: InfoHash::from_bytes([7; 20]),
+            name: "example".to_owned(),
+            version: TorrentVersion::V1,
+            piece_length: 4,
+            pieces: vec![PieceHash::V1([9; 20])],
+            files: vec![TorrentFile {
+                path: "data.bin".to_owned(),
+                size: 4,
+                offset: 0,
+                priority: FilePriority::Normal,
+                selected: true,
+                padding: false,
+            }],
+            trackers: vec![TrackerInfo {
+                url: "udp://tracker.example:80/announce".to_owned(),
+                tier: 0,
+            }],
+            magnet_uri: None,
+            total_size: 4,
+        }
+    }
+
+    async fn repository_with_task() -> (Database, DownloadRepository, DownloadTask) {
+        let database = Database::connect(":memory:").await.unwrap();
+        let repository = DownloadRepository::new(database.clone());
+        let task = DownloadTask::new(
+            "example",
+            "magnet:?xt=urn:btih:0102030405060708090a0b0c0d0e0f1011121314",
+            DownloadProtocol::BitTorrent,
+            "downloads",
+        )
+        .unwrap();
+        repository.insert_task(&task).await.unwrap();
+        (database, repository, task)
+    }
 
     #[test]
     fn stored_status_names_are_explicit() {
@@ -465,5 +818,72 @@ mod tests {
             DownloadStatus::Downloading
         );
         assert!(parse_status("unknown").is_err());
+    }
+
+    #[tokio::test]
+    async fn torrent_metadata_round_trip_replaces_rows() {
+        let (database, repository, task) = repository_with_task().await;
+        let metadata = torrent_metadata();
+        repository
+            .save_torrent_metadata(task.id, &metadata, Some(b"original metainfo"))
+            .await
+            .unwrap();
+        let loaded = repository
+            .load_torrent_metadata(task.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(loaded.metadata, metadata);
+        assert_eq!(
+            loaded.metainfo.as_deref(),
+            Some(b"original metainfo".as_slice())
+        );
+
+        let mut replacement = metadata;
+        replacement.files[0].selected = false;
+        repository
+            .save_torrent_metadata(task.id, &replacement, None)
+            .await
+            .unwrap();
+        let loaded = repository
+            .load_torrent_metadata(task.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(loaded.metadata, replacement);
+        assert_eq!(loaded.metainfo, None);
+        database.close().await;
+    }
+
+    #[tokio::test]
+    async fn torrent_metadata_rejects_corrupt_paths_and_cascades_with_task() {
+        let (database, repository, task) = repository_with_task().await;
+        let metadata = torrent_metadata();
+        repository
+            .save_torrent_metadata(task.id, &metadata, None)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE torrent_files SET path = '../escape' WHERE task_id = ?")
+            .bind(task.id.to_string())
+            .execute(database.pool())
+            .await
+            .unwrap();
+        assert!(repository.load_torrent_metadata(task.id).await.is_err());
+
+        // Restore a valid row before checking the foreign-key cascade.
+        sqlx::query("UPDATE torrent_files SET path = 'data.bin' WHERE task_id = ?")
+            .bind(task.id.to_string())
+            .execute(database.pool())
+            .await
+            .unwrap();
+        assert!(repository.delete_task(task.id).await.unwrap());
+        assert!(
+            repository
+                .load_torrent_metadata(task.id)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        database.close().await;
     }
 }

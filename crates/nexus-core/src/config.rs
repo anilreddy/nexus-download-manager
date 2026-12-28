@@ -145,6 +145,77 @@ impl Default for LoggingConfig {
     }
 }
 
+/// Resource and lifecycle limits for the independent BitTorrent engine.
+/// Zero download/upload speed limits and zero seeding duration mean unlimited.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TorrentConfig {
+    /// Global upper bound on peer connections across all torrents.
+    pub max_peer_connections: u32,
+    /// Upper bound on peer connections for one torrent.
+    pub max_connections_per_torrent: u32,
+    pub max_concurrent_torrents: u32,
+    pub max_upload_speed_bps: u64,
+    pub max_download_speed_bps: u64,
+    pub enable_dht: bool,
+    pub enable_trackers: bool,
+    /// Seeding ratio in thousandths: 2000 means 2.0. Zero disables the ratio limit.
+    pub seeding_ratio_per_mille: u32,
+    /// Seeding time limit in seconds. Zero disables the duration limit.
+    pub seeding_duration_secs: u64,
+    pub disk_io_concurrency: u32,
+}
+
+impl Default for TorrentConfig {
+    fn default() -> Self {
+        Self {
+            max_peer_connections: 512,
+            max_connections_per_torrent: 64,
+            max_concurrent_torrents: 4,
+            max_upload_speed_bps: 0,
+            max_download_speed_bps: 0,
+            enable_dht: true,
+            enable_trackers: true,
+            seeding_ratio_per_mille: 2_000,
+            seeding_duration_secs: 0,
+            disk_io_concurrency: 4,
+        }
+    }
+}
+
+impl TorrentConfig {
+    pub fn validate(&self) -> Result<(), ConfigValidationError> {
+        if !(1..=4_096).contains(&self.max_peer_connections) {
+            return Err(ConfigValidationError::InvalidTorrentPeerConnections(
+                self.max_peer_connections,
+            ));
+        }
+        if !(1..=256).contains(&self.max_connections_per_torrent)
+            || self.max_connections_per_torrent > self.max_peer_connections
+        {
+            return Err(ConfigValidationError::InvalidTorrentConnectionsPerTorrent(
+                self.max_connections_per_torrent,
+            ));
+        }
+        if !(1..=64).contains(&self.max_concurrent_torrents) {
+            return Err(ConfigValidationError::InvalidConcurrentTorrents(
+                self.max_concurrent_torrents,
+            ));
+        }
+        if !(1..=32).contains(&self.disk_io_concurrency) {
+            return Err(ConfigValidationError::InvalidTorrentDiskIo(
+                self.disk_io_concurrency,
+            ));
+        }
+        if self.seeding_ratio_per_mille > 1_000_000 {
+            return Err(ConfigValidationError::InvalidSeedingRatio(
+                self.seeding_ratio_per_mille,
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// Internal/runtime configuration loaded from an optional TOML file.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -153,6 +224,7 @@ pub struct AppConfig {
     pub downloads: DownloadsConfig,
     pub performance: PerformanceConfig,
     pub logging: LoggingConfig,
+    pub torrent: TorrentConfig,
 }
 
 /// The subset a user can change at runtime and persist in SQLite.
@@ -174,6 +246,7 @@ pub struct UserSettings {
     pub max_retries: u32,
     pub delete_temp_on_cancel: bool,
     pub resume_on_startup: bool,
+    pub torrent: TorrentConfig,
 }
 
 impl Default for UserSettings {
@@ -201,6 +274,7 @@ impl UserSettings {
             max_retries: config.downloads.max_retries,
             delete_temp_on_cancel: config.downloads.delete_temp_on_cancel,
             resume_on_startup: config.downloads.resume_on_startup,
+            torrent: config.torrent.clone(),
         }
     }
 
@@ -217,6 +291,7 @@ impl UserSettings {
         config.downloads.max_retries = self.max_retries;
         config.downloads.delete_temp_on_cancel = self.delete_temp_on_cancel;
         config.downloads.resume_on_startup = self.resume_on_startup;
+        config.torrent = self.torrent.clone();
         config.performance.reduce_motion = self.reduce_motion;
         config.performance.max_ui_update_interval_ms = self.ui_update_interval_ms;
         config.logging.level = self.log_level;
@@ -229,6 +304,7 @@ impl UserSettings {
             self.max_segments_per_download,
             self.min_segment_size_bytes,
         )?;
+        self.torrent.validate()?;
         Ok(())
     }
 }
@@ -292,6 +368,7 @@ impl AppConfig {
             ));
         }
         validate_interval(self.performance.max_ui_update_interval_ms)?;
+        self.torrent.validate()?;
         Ok(())
     }
 
@@ -367,6 +444,18 @@ pub enum ConfigValidationError {
     InvalidRetries(u32),
     #[error("performance.max_ui_update_interval_ms must be between 16 and 5000, got {0}")]
     InvalidUpdateInterval(u64),
+    #[error("torrent.max_peer_connections must be between 1 and 4096, got {0}")]
+    InvalidTorrentPeerConnections(u32),
+    #[error(
+        "torrent.max_connections_per_torrent must be between 1 and 256 and no greater than max_peer_connections, got {0}"
+    )]
+    InvalidTorrentConnectionsPerTorrent(u32),
+    #[error("torrent.max_concurrent_torrents must be between 1 and 64, got {0}")]
+    InvalidConcurrentTorrents(u32),
+    #[error("torrent.disk_io_concurrency must be between 1 and 32, got {0}")]
+    InvalidTorrentDiskIo(u32),
+    #[error("torrent.seeding_ratio_per_mille cannot exceed 1000000, got {0}")]
+    InvalidSeedingRatio(u32),
 }
 
 #[derive(Debug, Error)]
@@ -461,6 +550,40 @@ level = "debug"
             ThemePreference::Light
         );
         assert_eq!(ThemePreference::Dark.resolve(false), ThemePreference::Dark);
+    }
+
+    #[test]
+    fn torrent_configuration_defaults_and_validates() {
+        let config = AppConfig::default();
+        config.validate().unwrap();
+        assert_eq!(config.torrent, TorrentConfig::default());
+        assert_eq!(config.user_settings().torrent, TorrentConfig::default());
+
+        let invalid = TorrentConfig {
+            max_connections_per_torrent: 0,
+            ..TorrentConfig::default()
+        };
+        assert!(matches!(
+            invalid.validate(),
+            Err(ConfigValidationError::InvalidTorrentConnectionsPerTorrent(
+                0
+            ))
+        ));
+        let invalid = TorrentConfig {
+            disk_io_concurrency: 0,
+            ..TorrentConfig::default()
+        };
+        assert!(matches!(
+            invalid.validate(),
+            Err(ConfigValidationError::InvalidTorrentDiskIo(0))
+        ));
+    }
+
+    #[test]
+    fn legacy_settings_json_receives_torrent_defaults() {
+        let settings: UserSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(settings, UserSettings::default());
+        assert_eq!(settings.torrent, TorrentConfig::default());
     }
 
     #[test]

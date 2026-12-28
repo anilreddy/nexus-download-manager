@@ -1,4 +1,21 @@
-# Testing plan and status
+# Testing and acceptance
+
+## Evidence baseline
+
+This document separates checks of the current Phase 3 revision from historical
+HTTP-era evidence and work that has not been performed.
+
+| Evidence | Result and scope |
+| --- | --- |
+| Phase 3 PR #6 / implementation baseline `b93877a` | Open against `main`; **not merged or released**. |
+| CI run [`52264319285`](https://github.com/anilreddy/nexus-download-manager/actions/runs/52264319285) | Passed for that exact implementation commit: Ubuntu, Windows, macOS Intel and the locked-dependency advisory scan. |
+| Ubuntu automated native graphical smoke in that run | Startup and visible-window checks, nonempty screenshot, native close handling and exit code `0` passed. This does not exercise BitTorrent creation, pause, resume or deletion. |
+| Dependency advisory scan in that run | Passed with six allowed unmaintained-crate warnings. The warnings remain recorded; a clean scan is not a warning-free audit. |
+| Historical runs `52150149734`, `52225771649`, `52232253155`, `52203719540` | Earlier Phase 1/2 evidence only. Their earlier smoke timings and platform results do not validate the later BitTorrent revision. |
+
+The macOS CI job uses GitHub's Intel `macos-15-intel` runner. The cancelled
+arm64 attempts did not execute tests and are infrastructure failures, not test
+failures. No macOS arm64 validation is claimed.
 
 ## Automated coverage
 
@@ -6,46 +23,48 @@ The workspace includes unit tests for domain task validation, progress and
 statistics, configuration parsing/validation, protocol/status serialization,
 scheduler limits, event delivery and platform filesystem behavior.
 
-Phase 2 adds:
+Phase 2 coverage includes:
 
 - URL validation, redirect safety and credential redaction tests.
 - Content-Disposition filename and Content-Range parsing/validation tests.
-- Segment boundary, retry policy, speed tracking, filename sanitization and
+- Segment boundary, retry policy, speed tracking, filename sanitisation and
   safe-path tests.
 - 18 integration tests against a local mock HTTP server covering normal and
-  segmented downloads, redirects, chunked/no-length responses, range rejection,
-  invalid range metadata, ETag changes on resume, disconnect/retry,
+  segmented downloads, redirects, chunked/no-length responses, range
+  rejection, invalid range metadata, ETag changes on resume, disconnect/retry,
   pause/resume, cancel, concurrency, restart recovery, Unicode filenames,
   progress events and disk-write failure.
 - Two benchmark tests for transfer throughput, pause latency and recovery.
+  These use loopback mock-server observations, not real-network benchmarks.
 - SQLite migration, settings round-trip, task CRUD, transaction and corrupt
   database tests.
 - UI state helper tests for navigation, filtering, saved/demo rows, formatting
   and command handling.
 
-## CI evidence
+Phase 3 adds BitTorrent v1 parser/metainfo tests, output-path and positioned-I/O
+tests, session reconciliation coverage, and SQLite tests for torrent metadata
+round trips, replacement, corrupt stored paths and cascading task deletion.
+Companion-cleanup failure paths and metadata rollback coverage remain
+incomplete.
 
-Phase 2 PR CI run
-[#58](https://github.com/anilreddy/nexus-download-manager/actions/runs/52225771649)
-passed on Windows, Ubuntu and macOS with Rust 1.100.0. Formatting, Clippy,
-workspace tests and release builds passed on all three platforms. The locked
-dependency advisory scan passed, and Ubuntu's native graphical smoke and
-zbus security regression steps passed.
-
-The post-merge main run
-[#59](https://github.com/anilreddy/nexus-download-manager/actions/runs/52232253155)
-was still running when this document was updated. Check its final status
-before declaring the main-branch validation complete.
+The current workflow runs formatting, Clippy with warnings denied, workspace
+tests and release builds on Windows, Ubuntu 24.04 and macOS 15 Intel. Ubuntu
+also runs the zbus regression check and native graphical launch/window/close
+smoke test. See [the CI workflow](../.github/workflows/ci.yml) and
+[toolchain workflow](../.github/workflows/phase-3-toolchain.yml). A successful
+automated run is not a substitute for the manual checklist below.
 
 ## Manual desktop acceptance — still required
 
-Automated mock-server tests do not exercise the real desktop interaction.
-On each supported OS, run the application in a graphical session and verify:
+Automated mock-server tests and the launch smoke do not exercise real desktop
+interaction or a controlled BitTorrent swarm. On each supported OS, run the
+application in a graphical session and verify:
 
 1. Dark, light and System appearance, including persistence after restart.
 2. All sidebar destinations, empty states and populated download rows.
-3. Add Download validation for empty/invalid URLs and valid HTTP/HTTPS URLs.
-4. A real download completes and the saved file matches the known fixture.
+3. Add Download validation for empty/invalid URLs, bad directories and valid
+   HTTP/HTTPS URLs.
+4. A real HTTP download completes and the saved file matches the known fixture.
 5. Pause stops transfer progress, and Resume completes the same file correctly.
 6. Segmented and single-stream downloads produce byte-identical files.
 7. Restart while a download is active; it is restored safely and can resume.
@@ -55,10 +74,38 @@ On each supported OS, run the application in a graphical session and verify:
     documented.
 11. Errors do not expose URL credentials or sensitive local paths.
 12. Small window sizes and clean application shutdown do not panic or hang.
+13. Add a valid BitTorrent v1 torrent and a magnet; verify metadata is saved and
+    startup recovery leaves the task paused.
+14. Transfer a known fixture from a controlled peer/tracker, verify the bytes,
+    then pause, resume, cancel and remove its saved metadata without deleting
+    completed files.
+15. Exercise torrent concurrency and speed-limit settings and verify that a
+    failed cancellation does not silently remove the saved task.
+16. Add and remove saved metadata, reload the app, and verify that demo records
+    never appear in SQLite.
 
-Capture screenshots only from a running, validated build. The CI screenshot is
-an automated smoke artifact and has not been visually reviewed; Windows and
-macOS screenshots/manual checks remain outstanding.
+Capture screenshots only from a running, validated build. The current CI
+screenshot artifact has not been visually reviewed; Windows and macOS screenshots
+and manual checks remain outstanding. See [Screenshots](screenshots/README.md)
+for artifact provenance.
+
+## Additional outstanding validation
+
+- Exercise unresolved-metadata and interrupted-torrent recovery on a real
+  application restart. The upstream unresolved-metadata deletion path still has
+  an `expect` panic hazard; the NEXUS guard and reconciliation behavior have not
+  been real-network tested.
+- Measure real-network HTTP and BitTorrent performance and record hardware,
+  network, torrent and methodology. Do not reuse Phase 2 loopback measurements
+  as real-network or BitTorrent benchmarks.
+- Validate macOS arm64 on an actual arm64 runner or device.
+- Complete merge/release validation and sign-off only after the preceding
+  acceptance work is addressed.
+- In-memory SQLite migration checks are supplemental; they do not replace the
+  Rust repository tests or a real transfer.
+
+Native auto-start, login-window visibility and operating-system notification
+integrations also remain unvalidated by these builds.
 
 ## Running checks locally
 

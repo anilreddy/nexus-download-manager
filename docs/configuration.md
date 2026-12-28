@@ -1,4 +1,4 @@
-# Configuration reference (Phase 2)
+# Configuration reference (Phase 3)
 
 Settings are stored in two places: `config.toml` in the application
 directory is the fallback, and `UserSettings` persisted in SQLite is
@@ -23,6 +23,32 @@ reports the problem instead of starting with an invalid configuration.
 | `downloads.retry_base_delay_ms` | u64 | 500 | any | Exponential backoff base; capped at 30 s with up to 25% jitter |
 | `downloads.delete_temp_on_cancel` | bool | true | — | Remove the `.part` file when a download is cancelled |
 | `downloads.resume_on_startup` | bool | true | — | Interrupted active downloads are restored as Paused at startup |
+
+## BitTorrent
+
+| Setting | Type | Default | Valid range | Behavior |
+|---|---|---|---|---|
+| `torrent.max_peer_connections` | u32 | 512 | 1–4,096 | Default upstream peer limit; not a global cross-torrent connection cap |
+| `torrent.max_connections_per_torrent` | u32 | 64 | 1–256 | Per-torrent limit used for newly added torrents |
+| `torrent.max_concurrent_torrents` | u32 | 4 | 1–64 | Maximum active NEXUS transfers; new and resumed transfers check this limit |
+| `torrent.max_upload_speed_bps` | u64 | 0 | any | 0 = unlimited; session limiter and future torrents |
+| `torrent.max_download_speed_bps` | u64 | 0 | any | 0 = unlimited; session limiter and future torrents |
+| `torrent.enable_dht` | bool | true | — | DHT at session construction; changes apply after restart |
+| `torrent.enable_trackers` | bool | true | — | Tracker discovery at session construction; changes apply after restart |
+| `torrent.disk_io_concurrency` | u32 | 4 | 1–32 | Upstream torrent initialization concurrency; changes apply after restart |
+| `torrent.seeding_ratio_per_mille` | u32 | 2000 | 0–1,000,000 | Reserved; ratio-based stopping is not enforced yet |
+| `torrent.seeding_duration_secs` | u64 | 0 | any | Reserved; duration-based stopping is not enforced yet |
+
+`max_peer_connections` is passed to upstream as the session's **default
+per-torrent** peer limit; it is not a global cap across all torrents.
+`max_connections_per_torrent` is supplied when resolving a magnet and adding a
+new torrent. At runtime, changing either connection setting does not rewrite
+existing upstream handles.
+
+Speed-limit changes update the session limiter and future torrents. Existing
+upstream handles retain the speed-limiter configuration they received when
+added. See [BitTorrent engine design](torrent-engine.md) for recovery and
+lifecycle limitations.
 
 ## Performance
 
@@ -49,4 +75,13 @@ resume_on_startup = true
 
 [performance]
 max_ui_update_interval_ms = 250
+
+[torrent]
+max_concurrent_torrents = 4
+max_connections_per_torrent = 64
+max_download_speed_bps = 0
+max_upload_speed_bps = 0
+enable_dht = true
+enable_trackers = true
+disk_io_concurrency = 4
 ```
