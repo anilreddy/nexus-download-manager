@@ -1,6 +1,6 @@
 use super::{TaskError, Timestamp};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use std::{collections::HashMap, fmt, str::FromStr};
+use std::{collections::HashSet, fmt, str::FromStr};
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -168,6 +168,9 @@ pub struct TorrentFile {
     pub priority: FilePriority,
     /// False represents an explicitly skipped file.
     pub selected: bool,
+    /// Padding entries occupy byte ranges but are not materialized as user files.
+    #[serde(default)]
+    pub padding: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -221,12 +224,10 @@ impl TorrentMetadata {
         }
         let mut expected_offset = 0_u64;
         let mut calculated_size = 0_u64;
-        let mut paths = HashMap::with_capacity(self.files.len());
+        let mut paths = HashSet::with_capacity(self.files.len());
         for file in &self.files {
             validate_relative_torrent_path(&file.path)?;
-            if let Some(previous_selected) = paths.insert(file.path.clone(), file.selected)
-                && (previous_selected || file.selected)
-            {
+            if !file.padding && !paths.insert(file.path.clone()) {
                 return Err(TorrentMetadataError::DuplicatePath);
             }
             if file.offset != expected_offset {
@@ -495,6 +496,32 @@ mod tests {
     const HEX: &str = "cfe1119f124881ca70f7306f32e292194c88c195";
     const BASE32: &str = "Z7QRDHYSJCA4U4HXGBXTFYUSDFGIRQMV";
 
+    fn file(path: &str, size: u64, offset: u64, padding: bool) -> TorrentFile {
+        TorrentFile {
+            path: path.to_owned(),
+            size,
+            offset,
+            priority: FilePriority::Normal,
+            selected: true,
+            padding,
+        }
+    }
+
+    fn metadata(files: Vec<TorrentFile>, piece_count: usize) -> TorrentMetadata {
+        let total_size = files.iter().map(|file| file.size).sum();
+        TorrentMetadata {
+            info_hash: InfoHash::from_hex(HEX).unwrap(),
+            name: "fixture".into(),
+            version: TorrentVersion::V1,
+            piece_length: 16,
+            pieces: (0..piece_count).map(|_| PieceHash::V1([0; 20])).collect(),
+            files,
+            trackers: vec![],
+            magnet_uri: None,
+            total_size,
+        }
+    }
+
     #[test]
     fn info_hash_accepts_hex_and_base32_and_serializes_canonically() {
         let from_hex = InfoHash::from_hex(HEX).unwrap();
@@ -541,11 +568,44 @@ mod tests {
                 offset: 0,
                 priority: FilePriority::Normal,
                 selected: true,
+                padding: false,
             }],
             trackers: vec![],
             magnet_uri: None,
             total_size: 16,
         };
         assert_eq!(metadata.validate(), Err(TorrentMetadataError::UnsafePath));
+    }
+
+    #[test]
+    fn metadata_rejects_duplicate_materialized_paths() {
+        let metadata = metadata(
+            vec![file("same", 16, 0, false), file("same", 16, 16, false)],
+            2,
+        );
+        assert_eq!(
+            metadata.validate(),
+            Err(TorrentMetadataError::DuplicatePath)
+        );
+    }
+
+    #[test]
+    fn metadata_allows_padding_to_share_a_path_without_changing_selection() {
+        let metadata = metadata(
+            vec![file("same", 16, 0, false), file("same", 16, 16, true)],
+            2,
+        );
+        assert!(metadata.validate().is_ok());
+        assert!(metadata.files.iter().all(|file| file.selected));
+    }
+
+    #[test]
+    fn metadata_rejects_a_piece_count_mismatch() {
+        let mut metadata = metadata(vec![file("data", 16, 0, false)], 1);
+        metadata.pieces.clear();
+        assert_eq!(
+            metadata.validate(),
+            Err(TorrentMetadataError::PieceCountMismatch)
+        );
     }
 }

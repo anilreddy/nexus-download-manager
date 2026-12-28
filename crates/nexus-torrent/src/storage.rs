@@ -123,11 +123,24 @@ impl StorageFactory for NexusStorageFactory {
 struct OpenedFile {
     path: PathBuf,
     file: Option<Arc<File>>,
+    padding: bool,
 }
 
 impl OpenedFile {
     fn padding(path: PathBuf) -> Self {
-        Self { path, file: None }
+        Self {
+            path,
+            file: None,
+            padding: true,
+        }
+    }
+
+    fn take_clone(&mut self) -> Self {
+        Self {
+            path: self.path.clone(),
+            file: if self.padding { None } else { self.file.take() },
+            padding: self.padding,
+        }
     }
 }
 
@@ -136,8 +149,8 @@ impl OpenedFile {
 pub struct NexusFilesystemStorage {
     root: PathBuf,
     allow_overwrite: bool,
-    // `take` moves this option into the replacement storage. The old
-    // instance is then a dummy, matching librqbit's pause/resume contract.
+    // `take` moves each file handle into the replacement while retaining the
+    // list container, matching librqbit's pause/resume contract.
     files: Mutex<Option<Vec<OpenedFile>>>,
 }
 
@@ -154,7 +167,7 @@ impl NexusFilesystemStorage {
         let file = opened
             .file
             .as_ref()
-            .with_context(|| format!("torrent file {file_id} is padding"))?
+            .with_context(|| format!("torrent file {file_id} is not open"))?
             .clone();
         Ok((file, opened.path.clone()))
     }
@@ -219,6 +232,7 @@ impl TorrentStorage for NexusFilesystemStorage {
             files.push(OpenedFile {
                 path: full_path,
                 file: Some(Arc::new(file)),
+                padding: false,
             });
         }
         *self
@@ -293,12 +307,16 @@ impl TorrentStorage for NexusFilesystemStorage {
     }
 
     fn take(&self) -> anyhow::Result<Box<dyn TorrentStorage>> {
-        let files = self
-            .files
-            .lock()
-            .map_err(|_| anyhow::anyhow!("torrent storage lock is poisoned"))?
-            .take()
-            .context("torrent storage was already taken")?;
+        let files = {
+            let mut guard = self
+                .files
+                .lock()
+                .map_err(|_| anyhow::anyhow!("torrent storage lock is poisoned"))?;
+            let files = guard
+                .as_mut()
+                .context("torrent storage has not been initialized")?;
+            files.iter_mut().map(OpenedFile::take_clone).collect()
+        };
         Ok(Box::new(Self {
             root: self.root.clone(),
             allow_overwrite: self.allow_overwrite,
@@ -541,5 +559,37 @@ mod tests {
         let mut buf = [0_u8; 5];
         read_exact_at(&file, 4, &mut buf).unwrap();
         assert_eq!(&buf, b"nexus");
+    }
+
+    #[test]
+    fn take_moves_file_handles_without_discarding_the_list() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("data.bin");
+        let file = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        write_all_at(&file, 4, b"nexus").unwrap();
+        let storage = NexusFilesystemStorage {
+            root: directory.path().to_path_buf(),
+            allow_overwrite: true,
+            files: Mutex::new(Some(vec![OpenedFile {
+                path,
+                file: Some(Arc::new(file)),
+                padding: false,
+            }])),
+        };
+
+        let replacement = storage.take().unwrap();
+        let mut buf = [0_u8; 5];
+        replacement.pread_exact(0, 4, &mut buf).unwrap();
+        assert_eq!(&buf, b"nexus");
+        assert!(storage.pread_exact(0, 4, &mut buf).is_err());
+
+        // A second pause must not fail merely because the container was kept.
+        let second = storage.take().unwrap();
+        assert!(second.pread_exact(0, 4, &mut buf).is_err());
     }
 }

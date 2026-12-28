@@ -31,13 +31,14 @@ use std::{
 use thiserror::Error;
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
-    sync::RwLock,
+    sync::{Mutex, RwLock},
 };
 use uuid::Uuid;
 
 const MONITOR_INTERVAL: Duration = Duration::from_millis(500);
 const PERSIST_INTERVAL: Duration = Duration::from_secs(5);
 const MAX_SESSION_JSON_BYTES: usize = 16 * 1024 * 1024;
+const MAGNET_RESOLUTION_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Error)]
 pub enum TorrentEngineError {
@@ -58,6 +59,7 @@ pub struct TorrentEngine {
     events: EventBus,
     client: reqwest::Client,
     handles: RwLock<HashMap<Uuid, Arc<ManagedTorrent>>>,
+    add_lock: Mutex<()>,
     tasks: RwLock<HashMap<Uuid, DownloadTask>>,
     speeds: RwLock<HashMap<Uuid, u64>>,
     last_persist: RwLock<HashMap<Uuid, Instant>>,
@@ -184,6 +186,7 @@ impl TorrentEngine {
             events,
             client,
             handles: RwLock::new(HashMap::new()),
+            add_lock: Mutex::new(()),
             tasks: RwLock::new(HashMap::new()),
             speeds: RwLock::new(HashMap::new()),
             last_persist: RwLock::new(HashMap::new()),
@@ -243,20 +246,15 @@ impl TorrentEngine {
                     parse_metainfo(&bytes).map_err(engine_error)?.info_hash
                 }
             };
-            let existing = self.session.with_torrents(|torrents| {
-                for (_, handle) in torrents {
-                    if handle.info_hash().0 == *info_hash.as_bytes() {
-                        return Some(handle.clone());
-                    }
-                }
-                None
-            });
+            let existing = self.session_handle(info_hash);
             if let Some(handle) = existing {
-                if !handle.is_paused() {
+                if matches!(
+                    task.status,
+                    DownloadStatus::Initializing | DownloadStatus::Downloading
+                ) && !handle.is_paused()
+                {
                     self.session.pause(&handle).await.map_err(engine_error)?;
                 }
-                self.handles.write().await.insert(task.id, handle);
-                self.tasks.write().await.insert(task.id, task.clone());
                 if matches!(
                     task.status,
                     DownloadStatus::Initializing | DownloadStatus::Downloading
@@ -264,15 +262,19 @@ impl TorrentEngine {
                     task.status = DownloadStatus::Paused;
                     task.updated_at = nexus_core::Timestamp::now();
                 }
+                self.handles.write().await.insert(task.id, handle);
+                self.tasks.write().await.insert(task.id, task.clone());
                 self.persist_task(&task).await?;
                 self.spawn_monitor(task.id);
                 recovered.push(task);
             } else {
-                task.status = if task.status == DownloadStatus::Completed {
-                    DownloadStatus::Completed
-                } else {
-                    DownloadStatus::Paused
-                };
+                if !matches!(
+                    task.status,
+                    DownloadStatus::Completed | DownloadStatus::Failed | DownloadStatus::Cancelled
+                ) {
+                    task.status = DownloadStatus::Paused;
+                    task.updated_at = nexus_core::Timestamp::now();
+                }
                 self.add_task(task.clone(), true, true, false).await?;
                 recovered.push(task);
             }
@@ -293,6 +295,7 @@ impl TorrentEngine {
         if self.shutting_down.load(Ordering::Acquire) {
             return Err(EngineError::Shutdown("engine is shutting down".to_owned()));
         }
+        let _add_guard = self.add_lock.lock().await;
         if self.handles.read().await.contains_key(&task.id) {
             return Err(EngineError::InvalidState);
         }
@@ -302,37 +305,75 @@ impl TorrentEngine {
             .to_str()
             .ok_or_else(|| EngineError::Internal("destination is not valid UTF-8".to_owned()))?
             .to_owned();
-        let (add, parsed, magnet) = match source {
+        let (bytes, expected_info_hash, requested_files) = match source {
             TorrentSource::Magnet(magnet) => {
-                self.storage
-                    .register(magnet.info_hash, task.destination.clone(), overwrite);
-                (AddTorrent::from_url(magnet.uri.clone()), None, Some(magnet))
+                if self.session_handle(magnet.info_hash).is_some() {
+                    return Err(EngineError::InvalidState);
+                }
+                let resolution_options = AddTorrentOptions {
+                    list_only: true,
+                    paused: true,
+                    output_folder: Some(destination.clone()),
+                    only_files: magnet.only_files.clone(),
+                    peer_limit: Some(self.config.max_connections_per_torrent as usize),
+                    ratelimits: limits_config(&self.config)
+                        .map_err(|error| EngineError::Internal(error.to_string()))?,
+                    ..Default::default()
+                };
+                let response = tokio::time::timeout(
+                    MAGNET_RESOLUTION_TIMEOUT,
+                    self.session.add_torrent(
+                        AddTorrent::from_url(magnet.uri.clone()),
+                        Some(resolution_options),
+                    ),
+                )
+                .await
+                .map_err(|_| {
+                    EngineError::Internal("timed out while resolving magnet metadata".to_owned())
+                })?
+                .map_err(engine_error)?;
+                let listed = match response {
+                    AddTorrentResponse::ListOnly(listed) => listed,
+                    AddTorrentResponse::AlreadyManaged(_, _) => {
+                        return Err(EngineError::InvalidState);
+                    }
+                    AddTorrentResponse::Added(_, _) => {
+                        return Err(EngineError::Internal(
+                            "list-only magnet resolution started a managed torrent".to_owned(),
+                        ));
+                    }
+                };
+                (
+                    listed.torrent_bytes.to_vec(),
+                    Some(magnet.info_hash),
+                    magnet.only_files,
+                )
             }
             other => {
                 let bytes = read_source_bytes(&other, &self.client)
                     .await
                     .map_err(engine_error)?
                     .ok_or_else(|| EngineError::Internal("missing metainfo".to_owned()))?;
-                let parsed = parse_metainfo(&bytes).map_err(engine_error)?;
-                self.storage
-                    .register(parsed.info_hash, task.destination.clone(), overwrite);
-                (AddTorrent::from_bytes(bytes), Some(parsed), None)
+                (bytes, None, None)
             }
         };
-        if let Some(parsed) = &parsed {
-            task.filename = parsed.metadata.name.clone();
-            task.total_size = parsed.metadata.total_size;
-        } else if let Some(magnet) = &magnet
-            && let Some(name) = &magnet.name
-        {
-            task.filename = name.clone();
+        let parsed = parse_metainfo(&bytes).map_err(engine_error)?;
+        if expected_info_hash.is_some_and(|expected| expected != parsed.info_hash) {
+            return Err(EngineError::Internal(
+                "resolved magnet metadata has a different info hash".to_owned(),
+            ));
         }
-        let only_files = if let Some(parsed) = &parsed {
-            selected_files(&parsed.metadata)?
-        } else if let Some(magnet) = &magnet {
-            magnet.only_files.clone()
+        if self.session_handle(parsed.info_hash).is_some() {
+            return Err(EngineError::InvalidState);
+        }
+        self.storage
+            .register(parsed.info_hash, task.destination.clone(), overwrite);
+        task.filename = parsed.metadata.name.clone();
+        task.total_size = parsed.metadata.total_size;
+        let only_files = if let Some(files) = requested_files {
+            Some(files)
         } else {
-            None
+            selected_files(&parsed.metadata)?
         };
         let options = AddTorrentOptions {
             output_folder: Some(destination),
@@ -352,24 +393,10 @@ impl TorrentEngine {
             task.status = DownloadStatus::Initializing;
             task.updated_at = nexus_core::Timestamp::now();
         }
-        let info_hash = parsed
-            .as_ref()
-            .map(|parsed| parsed.info_hash)
-            .or_else(|| magnet.as_ref().map(|magnet| magnet.info_hash))
-            .ok_or_else(|| EngineError::Internal("missing torrent info hash".to_owned()))?;
-        if self
-            .handles
-            .read()
-            .await
-            .values()
-            .any(|existing| existing.info_hash().0 == *info_hash.as_bytes())
-        {
-            return Err(EngineError::InvalidState);
-        }
         task.error = None;
         let response = self
             .session
-            .add_torrent(add, Some(options))
+            .add_torrent(AddTorrent::from_bytes(bytes), Some(options))
             .await
             .map_err(engine_error)?;
         let handle = match response {
@@ -446,6 +473,12 @@ impl TorrentEngine {
             .get(&task_id)
             .cloned()
             .ok_or(EngineError::TaskNotFound(task_id))?;
+        if matches!(
+            task.status,
+            DownloadStatus::Completed | DownloadStatus::Failed | DownloadStatus::Cancelled
+        ) {
+            return Ok(());
+        }
         let stats = handle.stats();
         let previous_status = task.status;
         let next_status = match stats.state {
@@ -567,6 +600,32 @@ impl TorrentEngine {
             .cloned()
             .ok_or(EngineError::TaskNotFound(task_id))
     }
+
+    async fn task(&self, task_id: Uuid) -> Result<DownloadTask, EngineError> {
+        if let Some(task) = self.tasks.read().await.get(&task_id).cloned() {
+            return Ok(task);
+        }
+        if let Some(repository) = &self.repository
+            && let Some(task) = repository
+                .get_task(task_id)
+                .await
+                .map_err(engine_error)?
+        {
+            return Ok(task);
+        }
+        Err(EngineError::TaskNotFound(task_id))
+    }
+
+    fn session_handle(&self, info_hash: InfoHash) -> Option<Arc<ManagedTorrent>> {
+        self.session.with_torrents(|torrents| {
+            for (_, handle) in torrents {
+                if handle.info_hash().0 == *info_hash.as_bytes() {
+                    return Some(handle.clone());
+                }
+            }
+            None
+        })
+    }
 }
 
 #[async_trait]
@@ -618,52 +677,80 @@ impl DownloadEngine for TorrentEngine {
     }
 
     async fn resume(&self, task_id: Uuid) -> Result<(), EngineError> {
-        let handle = self.handle(task_id).await?;
-        let mut task = self
-            .tasks
-            .read()
-            .await
-            .get(&task_id)
-            .cloned()
-            .ok_or(EngineError::TaskNotFound(task_id))?;
+        let original = self.task(task_id).await?;
         if matches!(
-            task.status,
+            original.status,
             DownloadStatus::Completed | DownloadStatus::Cancelled
         ) {
             return Err(EngineError::InvalidState);
         }
-        if matches!(task.status, DownloadStatus::Failed) {
-            return Err(EngineError::InvalidState);
+        if original.status == DownloadStatus::Failed {
+            if let Some(handle) = self.handles.read().await.get(&task_id).cloned() {
+                self.session
+                    .delete(TorrentIdOrHash::Id(handle.id()), false)
+                    .await
+                    .map_err(engine_error)?;
+            }
+            self.handles.write().await.remove(&task_id);
+            self.speeds.write().await.remove(&task_id);
+            self.last_persist.write().await.remove(&task_id);
+
+            let mut retry = original;
+            retry.status = DownloadStatus::Queued;
+            retry.error = None;
+            retry.updated_at = nexus_core::Timestamp::now();
+            self.add_task(retry, true, false, false).await?;
+            let task = self.task(task_id).await?;
+            self.persist_task(&task).await?;
+            let _ = self
+                .events
+                .emit(EngineEvent::new(
+                    task_id,
+                    EngineEventKind::StatusChanged {
+                        status: task.status,
+                    },
+                ))
+                .await;
+            return Ok(());
         }
+
+        let handle = self.handle(task_id).await?;
         self.session.unpause(&handle).await.map_err(engine_error)?;
+        let mut task = original;
         if task.status == DownloadStatus::Paused {
             task.status = DownloadStatus::Queued;
+            task.error = None;
             task.updated_at = nexus_core::Timestamp::now();
         }
         self.tasks.write().await.insert(task_id, task.clone());
         self.persist_task(&task).await?;
+        let _ = self
+            .events
+            .emit(EngineEvent::new(
+                task_id,
+                EngineEventKind::StatusChanged {
+                    status: task.status,
+                },
+            ))
+            .await;
         Ok(())
     }
 
     async fn cancel(&self, task_id: Uuid) -> Result<(), EngineError> {
-        let handle = self.handle(task_id).await?;
-        let mut task = self
-            .tasks
-            .read()
-            .await
-            .get(&task_id)
-            .cloned()
-            .ok_or(EngineError::TaskNotFound(task_id))?;
+        let mut task = self.task(task_id).await?;
+        if let Some(handle) = self.handles.read().await.get(&task_id).cloned() {
+            self.session
+                .delete(TorrentIdOrHash::Id(handle.id()), false)
+                .await
+                .map_err(engine_error)?;
+        }
         if task.status != DownloadStatus::Cancelled {
             task.status = DownloadStatus::Cancelled;
             task.updated_at = nexus_core::Timestamp::now();
         }
-        self.session
-            .delete(TorrentIdOrHash::Id(handle.id()), false)
-            .await
-            .map_err(engine_error)?;
         self.handles.write().await.remove(&task_id);
         self.speeds.write().await.remove(&task_id);
+        self.last_persist.write().await.remove(&task_id);
         self.tasks.write().await.insert(task_id, task.clone());
         self.persist_task(&task).await?;
         let _ = self
@@ -792,6 +879,7 @@ fn destination_is_allowed(
 ) -> bool {
     allowed_destinations
         .iter()
+        .map(PathBuf::as_path)
         .chain(std::iter::once(output_directory))
         .any(|allowed| paths_equal(destination, allowed))
 }
@@ -907,17 +995,22 @@ fn rate_limit(value: u64) -> Result<Option<NonZeroU32>, TorrentEngineError> {
 }
 
 fn selected_files(metadata: &TorrentMetadata) -> Result<Option<Vec<usize>>, EngineError> {
-    let selected = metadata
+    let selectable = metadata
         .files
         .iter()
         .enumerate()
-        .filter(|(_, file)| file.selected)
+        .filter(|(_, file)| !file.padding)
         .map(|(index, _)| index)
+        .collect::<Vec<_>>();
+    let selected = selectable
+        .iter()
+        .copied()
+        .filter(|index| metadata.files[*index].selected)
         .collect::<Vec<_>>();
     if selected.is_empty() {
         return Err(EngineError::InvalidState);
     }
-    Ok((selected.len() != metadata.files.len()).then_some(selected))
+    Ok((selected.len() != selectable.len()).then_some(selected))
 }
 
 fn statistics_for(handle: &ManagedTorrent) -> Result<TorrentStatistics, EngineError> {
@@ -944,6 +1037,10 @@ fn statistics_for(handle: &ManagedTorrent) -> Result<TorrentStatistics, EngineEr
     } else {
         ((u128::from(uploaded) * 1000) / u128::from(downloaded)).min(u128::from(u32::MAX)) as u32
     };
+    let peer_stats = stats
+        .live
+        .as_ref()
+        .map(|live| &live.snapshot.peer_stats);
     Ok(TorrentStatistics {
         downloaded_bytes: downloaded,
         uploaded_bytes: uploaded,
@@ -951,10 +1048,8 @@ fn statistics_for(handle: &ManagedTorrent) -> Result<TorrentStatistics, EngineEr
         download_speed_bps: speed,
         upload_speed_bps: upload_speed,
         eta_seconds,
-        // Peer counts are not exposed by the stable stats snapshot used here;
-        // zero means unavailable, not a claim that no peers are connected.
-        peers: 0,
-        seeds: 0,
+        peers: peer_stats.map(|stats| stats.live).unwrap_or(0),
+        seeds: peer_stats.map(|stats| stats.live_seeders).unwrap_or(0),
         verified_pieces: stats
             .live
             .as_ref()
@@ -969,4 +1064,50 @@ fn statistics_for(handle: &ManagedTorrent) -> Result<TorrentStatistics, EngineEr
             seeding: stats.finished && matches!(stats.state, librqbit::TorrentStatsState::Live),
         },
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn file(path: &str, selected: bool, padding: bool) -> nexus_core::TorrentFile {
+        nexus_core::TorrentFile {
+            path: path.to_owned(),
+            size: 1,
+            offset: 0,
+            priority: nexus_core::FilePriority::Normal,
+            selected,
+            padding,
+        }
+    }
+
+    fn metadata(files: Vec<nexus_core::TorrentFile>) -> TorrentMetadata {
+        TorrentMetadata {
+            info_hash: InfoHash::from_bytes([0; 20]),
+            name: "fixture".to_owned(),
+            version: nexus_core::TorrentVersion::V1,
+            piece_length: 1,
+            pieces: vec![],
+            files,
+            trackers: vec![],
+            magnet_uri: None,
+            total_size: 0,
+        }
+    }
+
+    #[test]
+    fn padding_does_not_create_an_explicit_file_selection() {
+        let metadata = metadata(vec![file("a", true, false), file("pad", true, true)]);
+        assert_eq!(selected_files(&metadata).unwrap(), None);
+    }
+
+    #[test]
+    fn explicit_deselection_still_produces_file_indices() {
+        let metadata = metadata(vec![
+            file("a", true, false),
+            file("b", false, false),
+            file("pad", true, true),
+        ]);
+        assert_eq!(selected_files(&metadata).unwrap(), Some(vec![0]));
+    }
 }

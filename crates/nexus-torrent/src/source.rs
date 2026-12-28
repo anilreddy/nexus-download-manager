@@ -292,13 +292,14 @@ pub fn parse_metainfo(bytes: &[u8]) -> Result<ParsedMetainfo, SourceError> {
     let mut files = Vec::new();
     for file in validated.iter_file_details_ext() {
         let path = file.details.filename.to_vec().join("/");
-        let selected = !file.details.attrs().padding;
+        let padding = file.details.attrs().padding;
         files.push(TorrentFile {
             path,
             size: file.details.len,
             offset: file.offset,
             priority: FilePriority::Normal,
-            selected,
+            selected: true,
+            padding,
         });
     }
     let metadata = TorrentMetadata {
@@ -638,5 +639,75 @@ mod tests {
         let error = parse_source("magnet:?xt=urn:btih:cfe1119f124881ca70f7306f32e292194c88c195&tr=ftp://example.com/announce")
             .unwrap_err();
         assert!(matches!(error, SourceError::InvalidSource(_)));
+    }
+
+    fn byte_string(value: &[u8]) -> Vec<u8> {
+        let mut encoded = format!("{}:", value.len()).into_bytes();
+        encoded.extend_from_slice(value);
+        encoded
+    }
+
+    fn integer(value: i64) -> Vec<u8> {
+        format!("i{value}e").into_bytes()
+    }
+
+    fn dictionary(entries: &[(&[u8], Vec<u8>)]) -> Vec<u8> {
+        let mut encoded = vec![b'd'];
+        for (key, value) in entries {
+            encoded.extend_from_slice(&byte_string(key));
+            encoded.extend_from_slice(value);
+        }
+        encoded.push(b'e');
+        encoded
+    }
+
+    fn torrent_file(path: &[&[u8]], length: i64, attributes: Option<&[u8]>) -> Vec<u8> {
+        let mut encoded_path = vec![b'l'];
+        for component in path {
+            encoded_path.extend_from_slice(&byte_string(component));
+        }
+        encoded_path.push(b'e');
+        let mut entries = vec![
+            (b"length".as_slice(), integer(length)),
+            (b"path".as_slice(), encoded_path),
+        ];
+        if let Some(attributes) = attributes {
+            entries.push((b"attr".as_slice(), byte_string(attributes)));
+        }
+        dictionary(&entries)
+    }
+
+    #[test]
+    fn padded_files_are_distinct_from_user_selection() {
+        let mut files = vec![b'l'];
+        files.extend_from_slice(&torrent_file(&[b"a.bin"], 1000, None));
+        files.extend_from_slice(&torrent_file(&[b".pad", b"24"], 24, Some(b"p")));
+        files.extend_from_slice(&torrent_file(&[b"b.bin"], 1000, None));
+        files.extend_from_slice(&torrent_file(&[b".pad", b"24"], 24, Some(b"p")));
+        files.push(b'e');
+        let info = dictionary(&[
+            (b"files".as_slice(), files),
+            (b"name".as_slice(), byte_string(b"padded")),
+            (b"piece length".as_slice(), integer(1024)),
+            (b"pieces".as_slice(), byte_string(&[0; 40])),
+        ]);
+        let mut bytes = vec![b'd'];
+        bytes.extend_from_slice(&byte_string(b"info"));
+        bytes.extend_from_slice(&info);
+        bytes.push(b'e');
+
+        let parsed = parse_metainfo(&bytes).unwrap();
+        assert_eq!(parsed.metadata.files.len(), 4);
+        assert!(parsed.metadata.files.iter().all(|file| file.selected));
+        assert_eq!(
+            parsed
+                .metadata
+                .files
+                .iter()
+                .filter(|file| file.padding)
+                .count(),
+            2
+        );
+        assert_eq!(parsed.metadata.files[1].path, parsed.metadata.files[3].path);
     }
 }
