@@ -907,7 +907,7 @@ impl DownloadEngine for TorrentEngine {
         }
 
         let handle = self.handle(task_id).await?;
-        if handle.is_paused() {
+        if original.status == DownloadStatus::Paused || handle.is_paused() {
             let maximum = self.config.read().await.max_concurrent_torrents;
             self.ensure_active_slot(maximum).await?;
         }

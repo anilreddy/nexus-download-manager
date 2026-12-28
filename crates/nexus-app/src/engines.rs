@@ -134,8 +134,8 @@ impl WorkerEngines {
             .collect::<Vec<_>>();
         let mut recovered = Vec::new();
         let mut errors = Vec::new();
-        if !http_tasks.is_empty() {
-            match self.http.recover(http_tasks).await {
+        for task in http_tasks {
+            match self.http.recover(vec![task]).await {
                 Ok(tasks) => recovered.extend(tasks),
                 Err(error) => {
                     tracing::warn!(error = %error, "HTTP startup recovery failed");
@@ -143,14 +143,14 @@ impl WorkerEngines {
                 }
             }
         }
-        if let Some(torrent) = &self.torrent
-            && !torrent_tasks.is_empty()
-        {
-            match torrent.recover(torrent_tasks).await {
-                Ok(tasks) => recovered.extend(tasks),
-                Err(error) => {
-                    tracing::warn!(error = %error, "BitTorrent startup recovery failed");
-                    errors.push(error.to_string());
+        if let Some(torrent) = &self.torrent {
+            for task in torrent_tasks {
+                match torrent.recover(vec![task]).await {
+                    Ok(tasks) => recovered.extend(tasks),
+                    Err(error) => {
+                        tracing::warn!(error = %error, "BitTorrent startup recovery failed");
+                        errors.push(error.to_string());
+                    }
                 }
             }
         }
