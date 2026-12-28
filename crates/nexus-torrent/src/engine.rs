@@ -563,13 +563,15 @@ impl TorrentEngine {
         }
         self.handles.write().await.insert(task.id, handle.clone());
         self.tasks.write().await.insert(task.id, task.clone());
-        if persist
-            && let Some(repository) = &self.repository
-            && let Err(error) = repository.insert_task(&task).await
-        {
-            self.rollback_new_handle(task.id, &handle).await;
-            return Err(engine_error(error));
-        }
+        let inserted_task = if persist && let Some(repository) = &self.repository {
+            if let Err(error) = repository.insert_task(&task).await {
+                self.rollback_new_handle(task.id, &handle).await;
+                return Err(engine_error(error));
+            }
+            true
+        } else {
+            false
+        };
         if let Some(repository) = &self.repository {
             let stored = match repository.load_torrent_metadata(task.id).await {
                 Ok(stored) => stored,
@@ -592,7 +594,7 @@ impl TorrentEngine {
                 // A newly inserted task must not be left without the metadata
                 // needed to recover it after a restart. Existing tasks are
                 // retained and reported as a failed metadata update.
-                if persist {
+                if inserted_task {
                     let _ = repository.delete_task(task.id).await;
                 }
                 return Err(engine_error(error));
@@ -1049,6 +1051,7 @@ async fn prepare_session_persistence(
 ) -> Result<(), TorrentEngineError> {
     let session_path = directory.join("session.json");
     let Some(bytes) = read_bounded_file(&session_path, MAX_SESSION_JSON_BYTES).await? else {
+        remove_session_companions(directory, remove_info_hashes).await?;
         return Ok(());
     };
     let mut root: serde_json::Value = serde_json::from_slice(&bytes).map_err(|error| {
@@ -1116,6 +1119,35 @@ async fn prepare_session_persistence(
     if changed {
         write_sanitized_session(&session_path, &root).await?;
     }
+    remove_session_companions(directory, remove_info_hashes).await?;
+    Ok(())
+}
+
+/// Remove the files used by rqbit's JSON persistence for hashes whose session
+/// entries were removed. Leaving a bitfield behind can make a later torrent
+/// with the same hash appear to have downloaded pieces.
+async fn remove_session_companions(
+    directory: &Path,
+    info_hashes: &HashSet<InfoHash>,
+) -> Result<(), TorrentEngineError> {
+    for info_hash in info_hashes {
+        // JsonSessionPersistenceStore uses Id20's Debug representation for
+        // both companion filenames in librqbit 9.1.0.
+        let id = librqbit_core::Id20::new(*info_hash.as_bytes());
+        for extension in ["torrent", "bitv"] {
+            let path = directory.join(format!("{id:?}.{extension}"));
+            match tokio::fs::remove_file(&path).await {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(TorrentEngineError::Start(format!(
+                        "could not remove persisted session companion {}: {error}",
+                        path.display()
+                    )));
+                }
+            }
+        }
+    }
     Ok(())
 }
 
@@ -1179,38 +1211,6 @@ async fn read_bounded_file(
     Ok(Some(bytes))
 }
 
-#[cfg(not(windows))]
-fn finalize_session_replace(temporary: &Path, final_path: &Path) -> std::io::Result<()> {
-    nexus_platform::atomic_finalize(temporary, final_path)
-}
-
-#[cfg(windows)]
-fn finalize_session_replace(temporary: &Path, final_path: &Path) -> std::io::Result<()> {
-    // Windows rename does not replace an existing file. Keep the old session
-    // as a backup until the new file is in place, and restore it on failure.
-    let backup = final_path.with_extension(format!("json.{}.bak", std::process::id()));
-    if backup.exists() {
-        std::fs::remove_file(&backup)?;
-    }
-    if final_path.exists() {
-        std::fs::rename(final_path, &backup)?;
-    }
-    match nexus_platform::atomic_finalize(temporary, final_path) {
-        Ok(()) => {
-            if backup.exists() {
-                let _ = std::fs::remove_file(backup);
-            }
-            Ok(())
-        }
-        Err(error) => {
-            if backup.exists() {
-                let _ = std::fs::rename(backup, final_path);
-            }
-            Err(error)
-        }
-    }
-}
-
 async fn write_sanitized_session(
     session_path: &Path,
     root: &serde_json::Value,
@@ -1241,7 +1241,7 @@ async fn write_sanitized_session(
         let _ = tokio::fs::remove_file(&temporary).await;
         return Err(TorrentEngineError::Start(error));
     }
-    if let Err(error) = finalize_session_replace(&temporary, session_path) {
+    if let Err(error) = nexus_platform::atomic_finalize(&temporary, session_path) {
         let _ = tokio::fs::remove_file(&temporary).await;
         return Err(TorrentEngineError::Start(format!(
             "could not replace persisted session: {error}"
@@ -1415,12 +1415,23 @@ mod tests {
         )
         .await
         .unwrap();
+        let companion = |hash: InfoHash, extension: &str| {
+            let id = librqbit_core::Id20::new(*hash.as_bytes());
+            session.join(format!("{id:?}.{extension}"))
+        };
+        for hash in [active, terminal] {
+            for extension in ["torrent", "bitv"] {
+                tokio::fs::write(companion(hash, extension), b"state")
+                    .await
+                    .unwrap();
+            }
+        }
         let storage = NexusStorageFactory::new(output.clone());
         prepare_session_persistence(
             &session,
             &storage,
             &output,
-            &[output.clone()],
+            std::slice::from_ref(&output),
             &HashSet::from([terminal]),
         )
         .await
@@ -1432,5 +1443,9 @@ mod tests {
             restored["torrents"][active_key.as_str()]["is_paused"],
             serde_json::Value::Bool(true)
         );
+        for extension in ["torrent", "bitv"] {
+            assert!(!companion(terminal, extension).exists());
+            assert!(companion(active, extension).exists());
+        }
     }
 }

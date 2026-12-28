@@ -22,8 +22,9 @@ validates indices, offsets, sizes, paths, piece hashes and the metadata invarian
 checks before returning it to the engine.
 
 Before `rqbit` loads its session file, NEXUS removes known terminal/cancelled
-entries so they cannot be recreated by the upstream restoration pass. Unknown
-legacy entries are retained and forced paused instead of being deleted blindly.
+entries and their companion metainfo/bitfield files so they cannot be recreated
+by the upstream restoration pass or reused as stale piece state. Unknown legacy
+entries are retained and forced paused instead of being deleted blindly.
 Startup recovery never starts an active transfer automatically. Missing
 nonterminal torrents are added paused; restored active handles are paused;
 completed and failed records remain saved when no handle can be restored.
@@ -33,7 +34,9 @@ Saved metainfo is checked against the stored info hash before use.
 
 Magnet metadata is resolved with a list-only request before a managed torrent is
 created. Cancellation and retry delete upstream handles without deleting files.
-The pinned upstream deletion implementation can panic for an unresolved magnet;
+Task deletion is refused when upstream cancellation fails so the saved task is
+not orphaned. The pinned upstream deletion implementation can panic for an
+unresolved magnet;
 NEXUS checks metadata first and returns a controlled error for that case instead
 of invoking the panic path.
 

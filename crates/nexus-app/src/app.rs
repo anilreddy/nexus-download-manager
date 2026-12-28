@@ -401,7 +401,12 @@ async fn handle_command(
             }
         }
         UiCommand::DeleteTask(id) => {
-            let _ = engine.cancel(id, &state.tasks, download_repository).await;
+            if let Err(error) = engine.cancel(id, &state.tasks, download_repository).await {
+                state.error = Some(format!(
+                    "Download could not be removed because cancellation failed: {error}"
+                ));
+                return false;
+            }
             match download_repository.delete_task(id).await {
                 Ok(_) => {
                     state.tasks.retain(|task| task.id != id);
