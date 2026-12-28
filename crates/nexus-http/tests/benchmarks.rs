@@ -24,7 +24,15 @@ async fn run_once(config: DownloadsConfig, url: &str, dir: &tempfile::TempDir) -
     loop {
         let task = engine.inspect(task.id).await.unwrap();
         if task.status.is_terminal() {
-            assert_eq!(task.status, DownloadStatus::Completed);
+            assert_eq!(
+                task.status,
+                DownloadStatus::Completed,
+                "download ended {:?} ({} bytes of {}): {:?}",
+                task.status,
+                task.downloaded_bytes,
+                task.total_size,
+                task.error
+            );
             let elapsed = started.elapsed();
             let size = task.total_size;
             return (elapsed, size);

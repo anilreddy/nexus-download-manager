@@ -20,7 +20,7 @@ if [[ "${1:-}" != "--inner" ]]; then
     trap cleanup EXIT
     timeout --signal=TERM --kill-after=5s 90s \
         xvfb-run -a -s '-screen 0 1280x800x24' \
-        "$0" --inner "$binary" "$artifacts"
+        bash "$0" --inner "$binary" "$artifacts"
     exit
 fi
 
