@@ -449,23 +449,23 @@ async fn cors(request: axum::extract::Request, next: Next) -> Response {
         .and_then(|value| value.to_str().ok())
         .map(str::to_owned);
     let mut response = next.run(request).await;
-    if let Some(origin) = origin.filter(|origin| is_extension_origin(origin)) {
-        if let Ok(value) = HeaderValue::from_bytes(origin.as_bytes()) {
-            response
-                .headers_mut()
-                .insert(ACCESS_CONTROL_ALLOW_ORIGIN, value);
-            response
-                .headers_mut()
-                .insert(VARY, HeaderValue::from_static("Origin"));
-            response.headers_mut().insert(
-                ACCESS_CONTROL_ALLOW_HEADERS,
-                HeaderValue::from_static("content-type, x-nexus-auth"),
-            );
-            response.headers_mut().insert(
-                ACCESS_CONTROL_ALLOW_METHODS,
-                HeaderValue::from_static("GET, POST, OPTIONS"),
-            );
-        }
+    if let Some(origin) = origin.filter(|origin| is_extension_origin(origin))
+        && let Ok(value) = HeaderValue::from_bytes(origin.as_bytes())
+    {
+        response
+            .headers_mut()
+            .insert(ACCESS_CONTROL_ALLOW_ORIGIN, value);
+        response
+            .headers_mut()
+            .insert(VARY, HeaderValue::from_static("Origin"));
+        response.headers_mut().insert(
+            ACCESS_CONTROL_ALLOW_HEADERS,
+            HeaderValue::from_static("content-type, x-nexus-auth"),
+        );
+        response.headers_mut().insert(
+            ACCESS_CONTROL_ALLOW_METHODS,
+            HeaderValue::from_static("GET, POST, OPTIONS"),
+        );
     }
     response
 }
