@@ -15,13 +15,13 @@ use librqbit::{
 };
 use nexus_core::{
     DownloadEngine, DownloadProtocol, DownloadStatus, DownloadTask, EngineError, EngineEvent,
-    EngineEventKind, EventBus, TorrentConfig, TorrentMetadata, TorrentStatistics,
+    EngineEventKind, EventBus, InfoHash, TorrentConfig, TorrentMetadata, TorrentStatistics,
 };
 use nexus_storage::DownloadRepository;
 use std::{
     collections::HashMap,
     num::NonZeroU32,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc, Weak,
         atomic::{AtomicBool, Ordering},
@@ -29,11 +29,15 @@ use std::{
     time::{Duration, Instant},
 };
 use thiserror::Error;
-use tokio::sync::RwLock;
+use tokio::{
+    io::{AsyncReadExt as _, AsyncWriteExt as _},
+    sync::RwLock,
+};
 use uuid::Uuid;
 
 const MONITOR_INTERVAL: Duration = Duration::from_millis(500);
 const PERSIST_INTERVAL: Duration = Duration::from_secs(5);
+const MAX_SESSION_JSON_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, Error)]
 pub enum TorrentEngineError {
@@ -91,43 +95,78 @@ impl TorrentEngine {
             .validate()
             .map_err(|error| TorrentEngineError::Start(error.to_string()))?;
         let storage = NexusStorageFactory::new(output_directory.clone());
-        let mut session_options = SessionOptions::default();
-        session_options.dht = if config.enable_dht {
-            let mut dht = DhtSessionConfig::default();
-            dht.persistence =
-                persistence_directory
+        if let Some(directory) = persistence_directory.as_ref() {
+            let allowed_destinations = if let Some(repository) = repository.as_ref() {
+                repository
+                    .list_tasks()
+                    .await
+                    .map_err(|error| {
+                        TorrentEngineError::Start(format!(
+                            "could not reconcile persisted torrent tasks: {error}"
+                        ))
+                    })?
+                    .into_iter()
+                    .filter(|task| task.protocol == DownloadProtocol::BitTorrent)
+                    .map(|task| task.destination)
+                    .collect::<Vec<_>>()
+            } else {
+                Vec::new()
+            };
+            prepare_session_persistence(
+                directory,
+                &storage,
+                &output_directory,
+                &allowed_destinations,
+            )
+            .await?;
+        }
+        let dht = if config.enable_dht && !offline {
+            Some(DhtSessionConfig {
+                persistence: persistence_directory
                     .as_ref()
                     .map(|directory| DhtPersistenceConfig {
                         dump_interval: None,
                         config_filename: Some(directory.join("dht.json")),
-                    });
-            Some(dht)
+                    }),
+                ..Default::default()
+            })
         } else {
             None
         };
-        session_options.disable_trackers = !config.enable_trackers;
-        session_options.disable_local_service_discovery = !config.enable_dht;
         // Incoming TCP peers are required for uploading/seeding in the normal
         // engine. Test/offline sessions bind only to IPv4 loopback and never
         // expose a listener to the local network.
-        if offline {
-            let mut listener = ListenerOptions::default();
-            listener.listen_addr = ([127, 0, 0, 1], 0).into();
-            listener.ipv4_only = true;
-            session_options.listen = Some(listener);
-            session_options.ipv4_only = true;
+        let listen = if offline {
+            Some(ListenerOptions {
+                listen_addr: ([127, 0, 0, 1], 0).into(),
+                ipv4_only: true,
+                ..Default::default()
+            })
         } else {
-            session_options.listen = Some(ListenerOptions::default());
-        }
-        session_options.fastresume = persistence_directory.is_some();
-        session_options.persistence =
+            Some(ListenerOptions::default())
+        };
+        let fastresume = persistence_directory.is_some() && !offline;
+        let persistence = if offline {
+            None
+        } else {
             persistence_directory.map(|directory| SessionPersistenceConfig::Json {
                 folder: Some(directory),
-            });
-        session_options.default_storage_factory = Some(storage.clone().boxed());
-        session_options.peer_limit = Some(config.max_connections_per_torrent as usize);
-        session_options.ratelimits = limits_config(&config)?;
-        session_options.client_name_and_version = Some("NEXUS/0.1".to_owned());
+            })
+        };
+        let session_options = SessionOptions {
+            dht,
+            disable_trackers: !config.enable_trackers || offline,
+            disable_local_service_discovery: !config.enable_dht || offline,
+            listen,
+            fastresume,
+            persistence,
+            default_storage_factory: Some(storage.clone().boxed()),
+            peer_limit: Some(config.max_connections_per_torrent as usize),
+            ratelimits: limits_config(&config)?,
+            client_name_and_version: Some("NEXUS/0.1".to_owned()),
+            ipv4_only: offline,
+            ..Default::default()
+        };
         let session = Session::new_with_opts(output_directory, session_options)
             .await
             .map_err(|error| TorrentEngineError::Start(error.to_string()))?;
@@ -213,6 +252,9 @@ impl TorrentEngine {
                 None
             });
             if let Some(handle) = existing {
+                if !handle.is_paused() {
+                    self.session.pause(&handle).await.map_err(engine_error)?;
+                }
                 self.handles.write().await.insert(task.id, handle);
                 self.tasks.write().await.insert(task.id, task.clone());
                 if matches!(
@@ -280,24 +322,29 @@ impl TorrentEngine {
         if let Some(parsed) = &parsed {
             task.filename = parsed.metadata.name.clone();
             task.total_size = parsed.metadata.total_size;
-        } else if let Some(magnet) = &magnet {
-            if let Some(name) = &magnet.name {
-                task.filename = name.clone();
-            }
+        } else if let Some(magnet) = &magnet
+            && let Some(name) = &magnet.name
+        {
+            task.filename = name.clone();
         }
-        let mut options = AddTorrentOptions::default();
-        options.output_folder = Some(destination);
-        options.overwrite = overwrite;
-        options.paused = start_paused || task.status == DownloadStatus::Paused;
-        options.peer_limit = Some(self.config.max_connections_per_torrent as usize);
-        options.ratelimits = limits_config(&self.config)
-            .map_err(|error| EngineError::Internal(error.to_string()))?;
-        options.storage_factory = Some(self.storage.clone().boxed());
-        if let Some(parsed) = &parsed {
-            options.only_files = selected_files(&parsed.metadata)?;
+        let only_files = if let Some(parsed) = &parsed {
+            selected_files(&parsed.metadata)?
         } else if let Some(magnet) = &magnet {
-            options.only_files = magnet.only_files.clone();
-        }
+            magnet.only_files.clone()
+        } else {
+            None
+        };
+        let options = AddTorrentOptions {
+            output_folder: Some(destination),
+            overwrite,
+            paused: start_paused || task.status == DownloadStatus::Paused,
+            peer_limit: Some(self.config.max_connections_per_torrent as usize),
+            ratelimits: limits_config(&self.config)
+                .map_err(|error| EngineError::Internal(error.to_string()))?,
+            storage_factory: Some(self.storage.clone().boxed()),
+            only_files,
+            ..Default::default()
+        };
         if matches!(
             task.status,
             DownloadStatus::Pending | DownloadStatus::Queued
@@ -398,11 +445,6 @@ impl TorrentEngine {
             .await
             .get(&task_id)
             .cloned()
-            .or_else(|| {
-                // The repository is the fallback for a restored record whose
-                // in-memory map has not been populated yet.
-                None
-            })
             .ok_or(EngineError::TaskNotFound(task_id))?;
         let stats = handle.stats();
         let previous_status = task.status;
@@ -481,18 +523,18 @@ impl TorrentEngine {
                 .emit(EngineEvent::new(task_id, EngineEventKind::Completed))
                 .await;
         }
-        if task.status == DownloadStatus::Failed {
-            if let Some(error) = &task.error {
-                let _ = self
-                    .events
-                    .emit(EngineEvent::new(
-                        task_id,
-                        EngineEventKind::Error {
-                            error: error.clone(),
-                        },
-                    ))
-                    .await;
-            }
+        if task.status == DownloadStatus::Failed
+            && let Some(error) = &task.error
+        {
+            let _ = self
+                .events
+                .emit(EngineEvent::new(
+                    task_id,
+                    EngineEventKind::Error {
+                        error: error.clone(),
+                    },
+                ))
+                .await;
         }
         let should_persist = self
             .last_persist
@@ -549,7 +591,9 @@ impl DownloadEngine for TorrentEngine {
 
     async fn pause(&self, task_id: Uuid) -> Result<(), EngineError> {
         let handle = self.handle(task_id).await?;
-        self.session.pause(&handle).await.map_err(engine_error)?;
+        if !handle.is_paused() {
+            self.session.pause(&handle).await.map_err(engine_error)?;
+        }
         let mut task = self
             .tasks
             .read()
@@ -575,7 +619,6 @@ impl DownloadEngine for TorrentEngine {
 
     async fn resume(&self, task_id: Uuid) -> Result<(), EngineError> {
         let handle = self.handle(task_id).await?;
-        self.session.unpause(&handle).await.map_err(engine_error)?;
         let mut task = self
             .tasks
             .read()
@@ -583,9 +626,19 @@ impl DownloadEngine for TorrentEngine {
             .get(&task_id)
             .cloned()
             .ok_or(EngineError::TaskNotFound(task_id))?;
+        if matches!(
+            task.status,
+            DownloadStatus::Completed | DownloadStatus::Cancelled
+        ) {
+            return Err(EngineError::InvalidState);
+        }
+        if matches!(task.status, DownloadStatus::Failed) {
+            return Err(EngineError::InvalidState);
+        }
+        self.session.unpause(&handle).await.map_err(engine_error)?;
         if task.status == DownloadStatus::Paused {
-            task.transition_to(DownloadStatus::Downloading)
-                .map_err(engine_error)?;
+            task.status = DownloadStatus::Queued;
+            task.updated_at = nexus_core::Timestamp::now();
         }
         self.tasks.write().await.insert(task_id, task.clone());
         self.persist_task(&task).await?;
@@ -601,8 +654,10 @@ impl DownloadEngine for TorrentEngine {
             .get(&task_id)
             .cloned()
             .ok_or(EngineError::TaskNotFound(task_id))?;
-        task.transition_to(DownloadStatus::Cancelled)
-            .map_err(engine_error)?;
+        if task.status != DownloadStatus::Cancelled {
+            task.status = DownloadStatus::Cancelled;
+            task.updated_at = nexus_core::Timestamp::now();
+        }
         self.session
             .delete(TorrentIdOrHash::Id(handle.id()), false)
             .await
@@ -627,6 +682,20 @@ impl DownloadEngine for TorrentEngine {
         if self.shutting_down.swap(true, Ordering::AcqRel) {
             return Ok(());
         }
+        let handles = self
+            .handles
+            .read()
+            .await
+            .values()
+            .cloned()
+            .collect::<Vec<_>>();
+        for handle in handles {
+            if !handle.is_paused() {
+                if let Err(error) = self.session.pause(&handle).await {
+                    tracing::debug!(%error, "could not pause torrent during shutdown");
+                }
+            }
+        }
         let tasks = self
             .tasks
             .read()
@@ -650,6 +719,170 @@ impl DownloadEngine for TorrentEngine {
         self.speeds.write().await.clear();
         Ok(())
     }
+}
+
+async fn prepare_session_persistence(
+    directory: &Path,
+    storage: &NexusStorageFactory,
+    output_directory: &Path,
+    allowed_destinations: &[PathBuf],
+) -> Result<(), TorrentEngineError> {
+    let session_path = directory.join("session.json");
+    let Some(bytes) = read_bounded_file(&session_path, MAX_SESSION_JSON_BYTES).await? else {
+        return Ok(());
+    };
+    let mut root: serde_json::Value = serde_json::from_slice(&bytes).map_err(|error| {
+        TorrentEngineError::Start(format!("could not parse persisted session: {error}"))
+    })?;
+    let torrents = root
+        .get_mut("torrents")
+        .and_then(serde_json::Value::as_object_mut)
+        .ok_or_else(|| {
+            TorrentEngineError::Start("persisted session has no torrent map".to_owned())
+        })?;
+    let mut changed = false;
+    for (torrent_id, torrent) in torrents {
+        let object = torrent.as_object_mut().ok_or_else(|| {
+            TorrentEngineError::Start(format!(
+                "persisted torrent {torrent_id} is not an object"
+            ))
+        })?;
+        let hash_text = object
+            .get("info_hash")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| {
+                TorrentEngineError::Start(format!(
+                    "persisted torrent {torrent_id} has no info hash"
+                ))
+            })?
+            .to_owned();
+        let info_hash = hash_text.parse::<InfoHash>().map_err(|error| {
+            TorrentEngineError::Start(format!(
+                "persisted torrent {torrent_id} has an invalid info hash: {error}"
+            ))
+        })?;
+        let output_folder = object
+            .get("output_folder")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| {
+                TorrentEngineError::Start(format!(
+                    "persisted torrent {torrent_id} has no output folder"
+                ))
+            })?;
+        let destination = PathBuf::from(output_folder);
+        if !destination_is_allowed(&destination, output_directory, allowed_destinations) {
+            return Err(TorrentEngineError::Start(format!(
+                "persisted torrent {torrent_id} has an unowned output folder; refusing restore"
+            )));
+        }
+        storage.register(info_hash, destination, true);
+        if object.get("is_paused") != Some(&serde_json::Value::Bool(true)) {
+            object.insert("is_paused".to_owned(), serde_json::Value::Bool(true));
+            changed = true;
+        }
+    }
+    if changed {
+        write_sanitized_session(&session_path, &root).await?;
+    }
+    Ok(())
+}
+
+fn destination_is_allowed(
+    destination: &Path,
+    output_directory: &Path,
+    allowed_destinations: &[PathBuf],
+) -> bool {
+    allowed_destinations
+        .iter()
+        .chain(std::iter::once(output_directory))
+        .any(|allowed| paths_equal(destination, allowed))
+}
+
+fn paths_equal(left: &Path, right: &Path) -> bool {
+    if left == right {
+        return true;
+    }
+    match (left.canonicalize(), right.canonicalize()) {
+        (Ok(left), Ok(right)) => left == right,
+        _ => false,
+    }
+}
+
+async fn read_bounded_file(
+    path: &Path,
+    maximum: usize,
+) -> Result<Option<Vec<u8>>, TorrentEngineError> {
+    let metadata = match tokio::fs::symlink_metadata(path).await {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(TorrentEngineError::Start(format!(
+                "could not inspect persisted session {}: {error}",
+                path.display()
+            )));
+        }
+    };
+    if !metadata.is_file() || metadata.file_type().is_symlink() {
+        return Err(TorrentEngineError::Start(format!(
+            "persisted session {} is not a regular file",
+            path.display()
+        )));
+    }
+    let file = tokio::fs::File::open(path).await.map_err(|error| {
+        TorrentEngineError::Start(format!("could not open persisted session: {error}"))
+    })?;
+    let mut bytes = Vec::new();
+    file.take(maximum as u64 + 1)
+        .read_to_end(&mut bytes)
+        .await
+        .map_err(|error| {
+            TorrentEngineError::Start(format!("could not read persisted session: {error}"))
+        })?;
+    if bytes.len() > maximum {
+        return Err(TorrentEngineError::Start(format!(
+            "persisted session exceeds the {maximum} byte safety limit"
+        )));
+    }
+    Ok(Some(bytes))
+}
+
+async fn write_sanitized_session(
+    session_path: &Path,
+    root: &serde_json::Value,
+) -> Result<(), TorrentEngineError> {
+    let directory = session_path.parent().ok_or_else(|| {
+        TorrentEngineError::Start("persisted session has no parent directory".to_owned())
+    })?;
+    let temporary = directory.join(format!(".session.json.{}.tmp", std::process::id()));
+    let bytes = serde_json::to_vec(root).map_err(|error| {
+        TorrentEngineError::Start(format!("could not serialize persisted session: {error}"))
+    })?;
+    let write_result = async {
+        let mut file = tokio::fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&temporary)
+            .await
+            .map_err(|error| format!("could not create temporary session file: {error}"))?;
+        file.write_all(&bytes)
+            .await
+            .map_err(|error| format!("could not write temporary session file: {error}"))?;
+        file.sync_all()
+            .await
+            .map_err(|error| format!("could not sync temporary session file: {error}"))
+    }
+    .await;
+    if let Err(error) = write_result {
+        let _ = tokio::fs::remove_file(&temporary).await;
+        return Err(TorrentEngineError::Start(error));
+    }
+    if let Err(error) = nexus_platform::atomic_finalize(&temporary, session_path) {
+        let _ = tokio::fs::remove_file(&temporary).await;
+        return Err(TorrentEngineError::Start(format!(
+            "could not replace persisted session: {error}"
+        )));
+    }
+    Ok(())
 }
 
 fn engine_error(error: impl std::fmt::Display) -> EngineError {

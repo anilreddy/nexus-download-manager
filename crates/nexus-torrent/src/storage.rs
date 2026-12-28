@@ -184,7 +184,7 @@ impl TorrentStorage for NexusFilesystemStorage {
         let mut seen = HashSet::with_capacity(metadata.file_infos.len());
         for file in &metadata.file_infos {
             let full_path = safe_full_path(&root, &file.relative_filename)?;
-            if !seen.insert(full_path.clone()) {
+            if !file.attrs.padding && !seen.insert(full_path.clone()) {
                 bail!("duplicate torrent output path: {}", full_path.display());
             }
             planned.push((full_path, file.attrs.padding));

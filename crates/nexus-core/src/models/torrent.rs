@@ -1,6 +1,6 @@
 use super::{TaskError, Timestamp};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use std::{fmt, str::FromStr};
+use std::{collections::HashMap, fmt, str::FromStr};
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -221,8 +221,14 @@ impl TorrentMetadata {
         }
         let mut expected_offset = 0_u64;
         let mut calculated_size = 0_u64;
+        let mut paths = HashMap::with_capacity(self.files.len());
         for file in &self.files {
             validate_relative_torrent_path(&file.path)?;
+            if let Some(previous_selected) = paths.insert(file.path.clone(), file.selected)
+                && (previous_selected || file.selected)
+            {
+                return Err(TorrentMetadataError::DuplicatePath);
+            }
             if file.offset != expected_offset {
                 return Err(TorrentMetadataError::NonContiguousFiles);
             }
@@ -242,6 +248,10 @@ impl TorrentMetadata {
             .any(|tracker| tracker.url.trim().is_empty())
         {
             return Err(TorrentMetadataError::EmptyTracker);
+        }
+        let expected_pieces = self.total_size.div_ceil(u64::from(self.piece_length));
+        if expected_pieces != self.pieces.len() as u64 {
+            return Err(TorrentMetadataError::PieceCountMismatch);
         }
         if self.pieces.iter().any(|piece| {
             !matches!(
@@ -294,6 +304,10 @@ pub enum TorrentMetadataError {
     PieceVersionMismatch,
     #[error("torrent paths must be safe relative paths")]
     UnsafePath,
+    #[error("torrent contains duplicate output paths")]
+    DuplicatePath,
+    #[error("piece hash count does not match the declared content length")]
+    PieceCountMismatch,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]

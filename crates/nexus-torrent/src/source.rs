@@ -15,6 +15,7 @@ use std::{
     path::PathBuf,
 };
 use thiserror::Error;
+use tokio::io::AsyncReadExt as _;
 use url::Url;
 
 pub const MAX_METAINFO_BYTES: usize = 16 * 1024 * 1024;
@@ -169,13 +170,23 @@ pub async fn read_source_bytes(
             Ok(Some(bytes.clone()))
         }
         TorrentSource::TorrentFile(path) => {
-            let metadata = tokio::fs::metadata(path)
+            let metadata = tokio::fs::symlink_metadata(path)
                 .await
                 .map_err(|error| SourceError::Io(error.to_string()))?;
+            if !metadata.is_file() || metadata.file_type().is_symlink() {
+                return Err(SourceError::Io(
+                    "torrent source is not a regular file".to_owned(),
+                ));
+            }
             if metadata.len() > MAX_METAINFO_BYTES as u64 {
                 return Err(SourceError::MetainfoTooLarge(MAX_METAINFO_BYTES));
             }
-            let bytes = tokio::fs::read(path)
+            let file = tokio::fs::File::open(path)
+                .await
+                .map_err(|error| SourceError::Io(error.to_string()))?;
+            let mut bytes = Vec::new();
+            file.take(MAX_METAINFO_BYTES as u64 + 1)
+                .read_to_end(&mut bytes)
                 .await
                 .map_err(|error| SourceError::Io(error.to_string()))?;
             if bytes.len() > MAX_METAINFO_BYTES {
@@ -236,7 +247,7 @@ pub fn parse_metainfo(bytes: &[u8]) -> Result<ParsedMetainfo, SourceError> {
     if dict_get(root, b"piece layers").is_some() {
         return Err(SourceError::UnsupportedVersion);
     }
-    if dict_get(root, b"url-list").is_some() {
+    if dict_get(root, b"url-list").is_some() || dict_get(root, b"httpseeds").is_some() {
         return Err(SourceError::UnsupportedWebSeed);
     }
     let info = dict_get(root, b"info")
@@ -250,6 +261,10 @@ pub fn parse_metainfo(bytes: &[u8]) -> Result<ParsedMetainfo, SourceError> {
     {
         return Err(SourceError::UnsupportedVersion);
     }
+    if dict_get(info_dict, b"url-list").is_some() || dict_get(info_dict, b"httpseeds").is_some() {
+        return Err(SourceError::UnsupportedWebSeed);
+    }
+    validate_v1_shape(info_dict)?;
     let trackers = extract_trackers(root)?;
 
     let parsed = torrent_from_bytes(bytes)
@@ -304,6 +319,189 @@ pub fn parse_metainfo(bytes: &[u8]) -> Result<ParsedMetainfo, SourceError> {
         metadata,
         info_hash,
     })
+}
+
+/// Validate the arithmetic and path invariants which upstream `Lengths`
+/// assumes. In particular, do not call its validator with a zero piece length
+/// or with file lengths whose sum can overflow.
+fn validate_v1_shape<B>(info: &HashMap<B, BencodeValue<B>>) -> Result<(), SourceError>
+where
+    B: AsRef<[u8]> + Eq + std::hash::Hash,
+{
+    let piece_length = match dict_get(info, b"piece length") {
+        Some(BencodeValue::Integer(value)) if *value > 0 && *value <= i64::from(u32::MAX) => {
+            *value as u32
+        }
+        _ => {
+            return Err(SourceError::InvalidMetainfo(
+                "piece length must be a positive 32-bit integer".to_owned(),
+            ));
+        }
+    };
+    let pieces = match dict_get(info, b"pieces") {
+        Some(BencodeValue::Bytes(pieces)) if pieces.as_ref().len() % 20 == 0 => pieces.as_ref(),
+        _ => {
+            return Err(SourceError::InvalidMetainfo(
+                "pieces must be a byte string containing 20-byte hashes".to_owned(),
+            ));
+        }
+    };
+
+    let length = dict_get(info, b"length");
+    let files = dict_get(info, b"files");
+    let mut total_length = 0_u64;
+    let mut seen_paths = HashSet::new();
+    match (length, files) {
+        (Some(_), Some(_)) => {
+            return Err(SourceError::InvalidMetainfo(
+                "torrent cannot mix single-file length and a file list".to_owned(),
+            ));
+        }
+        (Some(BencodeValue::Integer(length)), None) => {
+            let length = u64::try_from(*length)
+                .map_err(|_| SourceError::InvalidMetainfo("file length is negative".to_owned()))?;
+            total_length = length;
+            let name = match dict_get(info, b"name") {
+                Some(BencodeValue::Bytes(name)) => name.as_ref(),
+                _ => {
+                    return Err(SourceError::InvalidMetainfo(
+                        "single-file torrent has no valid name".to_owned(),
+                    ));
+                }
+            };
+            validate_component_bytes(name)?;
+            if reject_symlink_attribute(info)? {
+                return Err(SourceError::InvalidMetainfo(
+                    "symlink torrent entries are not supported".to_owned(),
+                ));
+            }
+            seen_paths.insert(vec![name.to_vec()]);
+        }
+        (None, Some(BencodeValue::List(files))) => {
+            if files.is_empty() {
+                return Err(SourceError::InvalidMetainfo(
+                    "multi-file torrent has no files".to_owned(),
+                ));
+            }
+            for file in files {
+                let BencodeValue::Dict(file) = file else {
+                    return Err(SourceError::InvalidMetainfo(
+                        "torrent file entry is not a dictionary".to_owned(),
+                    ));
+                };
+                let file_length = match dict_get(file, b"length") {
+                    Some(BencodeValue::Integer(length)) => u64::try_from(*length).map_err(|_| {
+                        SourceError::InvalidMetainfo("file length is negative".to_owned())
+                    })?,
+                    _ => {
+                        return Err(SourceError::InvalidMetainfo(
+                            "torrent file has no valid length".to_owned(),
+                        ));
+                    }
+                };
+                total_length = total_length.checked_add(file_length).ok_or_else(|| {
+                    SourceError::InvalidMetainfo("torrent size overflow".to_owned())
+                })?;
+                let BencodeValue::List(path) = dict_get(file, b"path").ok_or_else(|| {
+                    SourceError::InvalidMetainfo("torrent file has no path".to_owned())
+                })? else {
+                    return Err(SourceError::InvalidMetainfo(
+                        "torrent file path is not a list".to_owned(),
+                    ));
+                };
+                if path.is_empty() {
+                    return Err(SourceError::InvalidMetainfo(
+                        "torrent file path is empty".to_owned(),
+                    ));
+                }
+                let mut raw_path = Vec::with_capacity(path.len());
+                for component in path {
+                    let BencodeValue::Bytes(component) = component else {
+                        return Err(SourceError::InvalidMetainfo(
+                            "torrent path component is not a byte string".to_owned(),
+                        ));
+                    };
+                    validate_component_bytes(component.as_ref())?;
+                    raw_path.push(component.as_ref().to_vec());
+                }
+                if reject_symlink_attribute(file)? {
+                    return Err(SourceError::InvalidMetainfo(
+                        "symlink torrent entries are not supported".to_owned(),
+                    ));
+                }
+                let padding = match dict_get(file, b"attr") {
+                    Some(BencodeValue::Bytes(attr)) => attr.as_ref().contains(&b'p'),
+                    Some(_) => {
+                        return Err(SourceError::InvalidMetainfo(
+                            "torrent file attributes are invalid".to_owned(),
+                        ));
+                    }
+                    None => false,
+                };
+                // Padding entries may legitimately share a conventional name;
+                // they are never materialized by the storage backend.
+                if !padding && !seen_paths.insert(raw_path) {
+                    return Err(SourceError::InvalidMetainfo(
+                        "torrent contains duplicate output paths".to_owned(),
+                    ));
+                }
+            }
+        }
+        _ => {
+            return Err(SourceError::InvalidMetainfo(
+                "torrent must contain exactly one file layout".to_owned(),
+            ));
+        }
+    }
+    if total_length == 0 {
+        return Err(SourceError::InvalidMetainfo(
+            "torrent content length must be nonzero".to_owned(),
+        ));
+    }
+    let expected_pieces = total_length.div_ceil(u64::from(piece_length));
+    if expected_pieces > u64::from(u32::MAX)
+        || expected_pieces != (pieces.len() / 20) as u64
+    {
+        return Err(SourceError::InvalidMetainfo(
+            "piece hash count does not match the declared content length".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_component_bytes(component: &[u8]) -> Result<(), SourceError> {
+    let text = std::str::from_utf8(component).map_err(|_| {
+        SourceError::InvalidMetainfo("torrent path is not valid UTF-8".to_owned())
+    })?;
+    if component.is_empty()
+        || component == b"."
+        || component == b".."
+        || component
+            .iter()
+            .any(|byte| matches!(*byte, b'/' | b'\\' | b':' | 0))
+        || text.chars().any(char::is_control)
+    {
+        return Err(SourceError::InvalidMetainfo(
+            "torrent contains an unsafe path component".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn reject_symlink_attribute<B>(dict: &HashMap<B, BencodeValue<B>>) -> Result<bool, SourceError>
+where
+    B: AsRef<[u8]> + Eq + std::hash::Hash,
+{
+    if dict_get(dict, b"symlink path").is_some() {
+        return Ok(true);
+    }
+    match dict_get(dict, b"attr") {
+        Some(BencodeValue::Bytes(attr)) => Ok(attr.as_ref().contains(&b'l')),
+        Some(_) => Err(SourceError::InvalidMetainfo(
+            "torrent file attributes are invalid".to_owned(),
+        )),
+        None => Ok(false),
+    }
 }
 
 fn dict_get<'a, B>(dict: &'a HashMap<B, BencodeValue<B>>, key: &[u8]) -> Option<&'a BencodeValue<B>>
@@ -369,6 +567,47 @@ mod tests {
     use super::*;
 
     const HEX: &str = "cfe1119f124881ca70f7306f32e292194c88c195";
+
+    fn single_file_metainfo(
+        name: &[u8],
+        piece_length: i64,
+        length: i64,
+        pieces: &[u8],
+    ) -> Vec<u8> {
+        let mut bytes = format!(
+            "d4:infod6:lengthi{length}e4:name{}:{}12:piece lengthi{piece_length}e6:pieces{}:",
+            name.len(),
+            String::from_utf8_lossy(name),
+            pieces.len()
+        )
+        .into_bytes();
+        bytes.extend_from_slice(pieces);
+        bytes.extend_from_slice(b"ee");
+        bytes
+    }
+
+    #[test]
+    fn valid_single_file_metainfo_is_converted() {
+        let bytes = single_file_metainfo(b"file.bin", 4, 4, b"01234567890123456789");
+        let parsed = parse_metainfo(&bytes).unwrap();
+        assert_eq!(parsed.metadata.name, "file.bin");
+        assert_eq!(parsed.metadata.total_size, 4);
+        assert_eq!(parsed.metadata.pieces.len(), 1);
+        assert_eq!(parsed.metadata.files[0].path, "file.bin");
+    }
+
+    #[test]
+    fn malformed_lengths_and_paths_are_rejected_before_upstream_validation() {
+        let zero_piece = single_file_metainfo(b"file.bin", 0, 4, b"01234567890123456789");
+        assert!(matches!(
+            parse_metainfo(&zero_piece),
+            Err(SourceError::InvalidMetainfo(_))
+        ));
+        let wrong_pieces = single_file_metainfo(b"file.bin", 4, 4, b"short");
+        assert!(parse_metainfo(&wrong_pieces).is_err());
+        let traversal = single_file_metainfo(b"../escape", 4, 4, b"01234567890123456789");
+        assert!(parse_metainfo(&traversal).is_err());
+    }
 
     #[test]
     fn magnet_accepts_v1_hex_and_base32() {
