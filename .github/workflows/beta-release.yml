@@ -39,6 +39,8 @@ jobs:
         shell: pwsh
         run: choco install cmake --no-progress -y
       - uses: ilammy/msvc-dev-cmd@v1
+      - name: Run workspace tests
+        run: cargo test --locked --workspace --all-targets
       - name: Build release binary
         run: cargo build --locked -p nexus --release --target x86_64-pc-windows-msvc
       - name: Package portable executable and installer
@@ -105,6 +107,8 @@ jobs:
           toolchain: ${{ env.RUST_VERSION }}
           targets: aarch64-apple-darwin
       - uses: Swatinem/rust-cache@v2
+      - name: Run workspace tests
+        run: cargo test --locked --workspace --all-targets
       - name: Build release binary
         run: cargo build --locked -p nexus --release --target aarch64-apple-darwin
       - name: Package app bundle and DMG
@@ -160,6 +164,8 @@ jobs:
             libfontconfig-dev libwayland-dev libwebkit2gtk-4.1-dev \
             libxkbcommon-x11-dev libx11-xcb-dev libssl-dev libzstd-dev \
             libasound2-dev libvulkan1 mesa-vulkan-drivers dpkg-dev imagemagick
+      - name: Run workspace tests
+        run: cargo test --locked --workspace --all-targets
       - name: Build release binary
         run: cargo build --locked -p nexus --release --target x86_64-unknown-linux-gnu
       - name: Package AppImage, deb and portable archive
@@ -195,7 +201,7 @@ jobs:
           Architecture: amd64
           Maintainer: NEXUS Download Manager
           Description: Cross-platform desktop download manager
-         CONTROL
+          CONTROL
           dpkg-deb --build --root-owner-group dist/deb "dist/NEXUS-${version}-linux-x64.deb"
           mkdir -p dist/AppDir/usr/bin dist/AppDir/usr/share/applications dist/AppDir/usr/share/icons/hicolor/scalable/apps
           install -m 0755 dist/stage/usr/bin/nexus dist/AppDir/usr/bin/nexus
