@@ -74,3 +74,16 @@ validated by these builds.
   native operating-system notification delivery.
 - Native windowing and rendering dependencies come through GPUI Kit; use the
   platform prerequisites listed above.
+
+## Classic Dense presentation
+
+The native UI starts on **All Downloads** with a compact sidebar, a dense
+transfer table, summary metrics, and the existing dark/light theme controls.
+Windows 11 uses GPUI Kit's Mica backdrop and macOS uses its blurred backdrop
+with translucent panels. GPUI Kit 1.1.0 does not expose a separate native Liquid
+Glass variant, so the macOS treatment is Liquid Glass-inspired rather than a
+claim of native macOS 26 Liquid Glass. Linux retains opaque surfaces.
+
+These presentation changes do not establish hands-on graphical acceptance,
+reviewed screenshots, macOS arm64 validation, real-network performance, or a
+release. Validate the actual window on each target platform before sign-off.

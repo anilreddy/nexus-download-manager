@@ -17,3 +17,16 @@ not create, pause, resume or delete a torrent.
 
 Windows and macOS screenshot captures remain pending, as does the full manual
 interaction checklist in [Testing and acceptance](../testing.md).
+
+## Current interface capture
+
+For PR #9, CI run `52325232083` uploaded artifact
+`nexus-linux-ui-52325232083` (artifact ID `18063561262`). The artifact metadata
+was available, but both the GitHub API and `gh run download` routes failed while
+following the Azure-hosted download redirect with `EOF`. The screenshot was
+therefore not downloaded or visually reviewed, and no image is embedded in the
+README as a substitute.
+
+After a validated capture is available, review the actual window and record the
+OS, architecture, Rust version and GPUI Kit version before adding it to the
+README. A CI artifact's presence is not visual acceptance.

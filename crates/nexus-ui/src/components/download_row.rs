@@ -47,12 +47,18 @@ impl crate::state::NexusView {
             DownloadProtocol::BitTorrent => IconName::Network,
             DownloadProtocol::Http | DownloadProtocol::Https => IconName::Globe,
         };
+        let speed_line = self.speed_line(task);
+        let progress_detail = if speed_line.is_empty() {
+            format!("{progress_percent}%")
+        } else {
+            format!("{progress_percent}% · {speed_line}")
+        };
         let row_id = format!("download-{id}");
         div()
             .id(row_id)
             .w_full()
-            .p_3()
-            .rounded(px(6.))
+            .p_2()
+            .rounded(px(4.))
             .border_1()
             .border_color(if selected {
                 palette.accent
@@ -78,15 +84,16 @@ impl crate::state::NexusView {
             .context_menu(|menu, _, _| menu.menu("Remove metadata", Box::new(RemoveDownload)))
             .child(
                 h_flex()
+                    .w_full()
                     .items_center()
-                    .gap_3()
+                    .gap_2()
                     .child(
                         div()
-                            .size_8()
+                            .size_6()
                             .items_center()
                             .justify_center()
-                            .rounded(px(5.))
-                            .bg(palette.surface_muted)
+                            .rounded(px(3.))
+                            .bg(palette.accent.alpha(0.14))
                             .text_color(palette.accent)
                             .child(protocol_icon),
                     )
@@ -94,36 +101,49 @@ impl crate::state::NexusView {
                         v_flex()
                             .flex_1()
                             .min_w_0()
-                            .gap_1()
                             .child(
-                                h_flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(div().font_bold().truncate().child(filename.clone()))
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(palette.text_muted)
-                                            .child(origin.label()),
-                                    ),
+                                div()
+                                    .text_sm()
+                                    .font_bold()
+                                    .truncate()
+                                    .child(filename.clone()),
                             )
                             .child(
                                 div()
                                     .text_xs()
                                     .text_color(palette.text_muted)
                                     .truncate()
-                                    .child(format!("{protocol} · {file_type} · {destination}")),
-                            )
-                            .child(
-                                h_flex()
-                                    .gap_3()
-                                    .child(div().text_xs().child(format!("{downloaded} / {size}")))
-                                    .child(div().text_xs().text_color(status_color).child(status)),
+                                    .child(format!(
+                                        "{} · {file_type} · {destination}",
+                                        origin.label()
+                                    )),
                             ),
                     )
                     .child(
+                        div()
+                            .w(px(64.))
+                            .text_xs()
+                            .text_color(palette.text_muted)
+                            .child(protocol),
+                    )
+                    .child(
+                        div()
+                            .w(px(88.))
+                            .text_xs()
+                            .text_color(status_color)
+                            .child(status),
+                    )
+                    .child(
+                        div()
+                            .w(px(96.))
+                            .text_xs()
+                            .text_color(palette.text_muted)
+                            .truncate()
+                            .child(format!("{downloaded} / {size}")),
+                    )
+                    .child(
                         v_flex()
-                            .w(px(180.))
+                            .w(px(150.))
                             .gap_1()
                             .child(
                                 Progress::new(format!("progress-{id}"))
@@ -134,14 +154,14 @@ impl crate::state::NexusView {
                                 div()
                                     .text_xs()
                                     .text_color(palette.text_muted)
-                                    .child(format!("{progress_percent}%")),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(palette.text_muted)
-                                    .child(self.speed_line(task)),
-                            )
+                                    .truncate()
+                                    .child(progress_detail),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .w(px(120.))
+                            .justify_end()
                             .child(self.task_actions(task, origin, cx)),
                     ),
             )

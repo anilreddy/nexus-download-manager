@@ -15,9 +15,9 @@ impl NexusView {
         let palette = crate::theme::NexusTokens::for_mode(cx.theme().is_dark()).palette;
         let mut dialog = v_flex()
             .w(px(520.))
-            .gap_3()
-            .p_4()
-            .rounded(px(10.))
+            .gap_2()
+            .p_3()
+            .rounded(px(7.))
             .border_1()
             .border_color(palette.border)
             .bg(palette.surface)

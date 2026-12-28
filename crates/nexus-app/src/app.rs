@@ -1,6 +1,9 @@
 use crate::engines::WorkerEngines;
 use anyhow::Context as _;
-use gpui_kit::{AppContext as _, KeyBinding, TaskExt as _, WindowBounds, WindowOptions, px, size};
+use gpui_kit::{
+    AppContext as _, KeyBinding, TaskExt as _, WindowBackgroundAppearance, WindowBounds,
+    WindowOptions, px, size,
+};
 use nexus_core::{
     AppConfig, DownloadTask, DownloadsConfig, EngineEvent, EngineEventKind, LogLevel, UserSettings,
     bounded_event_channel,
@@ -17,6 +20,17 @@ use tokio::sync::{mpsc, watch};
 use uuid::Uuid;
 
 gpui_kit::actions!(nexus_app, [Quit]);
+
+/// Decode the bundled icon once when the native window is created.
+/// GPUI uses this image for X11 window icons. The same SVG/PNG masters can be
+/// used by the Windows installer and macOS application bundle.
+fn load_app_icon() -> Option<Arc<image::RgbaImage>> {
+    let bytes = include_bytes!("../../../assets/icons/nexus-app-icon-256.png");
+    let icon = image::load_from_memory_with_format(bytes, image::ImageFormat::Png)
+        .ok()?
+        .into_rgba8();
+    Some(Arc::new(icon))
+}
 
 #[derive(Clone)]
 struct CommandBridge {
@@ -83,8 +97,21 @@ pub fn run() -> anyhow::Result<()> {
                 cx.quit();
             });
 
+            // Use the native materials exposed by the pinned GPUI Kit version.
+            // macOS falls back to its system blur; Windows 11 uses Mica. The
+            // UI adds translucent panel colors so those materials remain visible.
+            let window_background = if cfg!(target_os = "macos") {
+                WindowBackgroundAppearance::Blurred
+            } else if cfg!(target_os = "windows") {
+                WindowBackgroundAppearance::MicaBackdrop
+            } else {
+                WindowBackgroundAppearance::Opaque
+            };
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::centered(None, size(px(1180.), px(760.)), cx)),
+                window_min_size: Some(size(px(960.), px(600.))),
+                window_background,
+                icon: load_app_icon(),
                 ..Default::default()
             };
             gpui_kit::open_window(options, cx, move |window, cx| {

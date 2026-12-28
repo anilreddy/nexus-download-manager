@@ -14,11 +14,11 @@ impl NexusView {
     pub(crate) fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let palette = crate::theme::NexusTokens::for_mode(cx.theme().is_dark()).palette;
         let mut sidebar = v_flex()
-            .w(px(224.))
+            .w(px(192.))
             .h_full()
-            .p_3()
+            .p_2()
             .gap_1()
-            .bg(palette.sidebar)
+            .bg(crate::theme::material_panel(palette.sidebar))
             .border_1()
             .border_color(palette.border);
         sidebar = sidebar.child(
@@ -75,19 +75,19 @@ impl NexusView {
         let palette = crate::theme::NexusTokens::for_mode(cx.theme().is_dark()).palette;
         let dark = cx.theme().is_dark();
         h_flex()
-            .h(px(64.))
-            .px_4()
+            .h(px(52.))
+            .px_3()
             .items_center()
-            .gap_3()
-            .bg(palette.surface)
+            .gap_2()
+            .bg(crate::theme::material_panel(palette.surface))
             .border_1()
             .border_color(palette.border)
             .child(div().font_bold().child("NEXUS"))
             .child(
-                h_flex().flex_1().items_center().child(
+                h_flex().flex_1().min_w_0().items_center().child(
                     Input::new(&self.search_input)
                         .prefix(IconName::Search)
-                        .w(px(260.)),
+                        .w_full(),
                 ),
             )
             .child(
@@ -130,9 +130,14 @@ impl NexusView {
         };
         div()
             .id("status-message")
-            .p_2()
-            .px_4()
+            .h(px(28.))
+            .w_full()
+            .min_w_0()
+            .px_3()
+            .items_center()
+            .bg(crate::theme::material_panel(palette.sidebar))
             .text_xs()
+            .truncate()
             .text_color(if is_error {
                 palette.error
             } else {

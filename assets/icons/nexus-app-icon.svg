@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-labelledby="title description">
+  <title id="title">NEXUS Download Manager</title>
+  <desc id="description">A rounded indigo application tile with a blue-green download arrow and connected torrent nodes.</desc>
+  <defs>
+    <linearGradient id="background" x1="180" y1="100" x2="850" y2="940" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#243B70"/>
+      <stop offset="0.52" stop-color="#111E3B"/>
+      <stop offset="1" stop-color="#080E1D"/>
+    </linearGradient>
+    <radialGradient id="sheen" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(280 180) rotate(48) scale(760)">
+      <stop stop-color="#7C9CFF" stop-opacity="0.34"/>
+      <stop offset="1" stop-color="#7C9CFF" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="accent" x1="360" y1="280" x2="680" y2="760" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#9AB4FF"/>
+      <stop offset="0.52" stop-color="#7C9CFF"/>
+      <stop offset="1" stop-color="#65D6A6"/>
+    </linearGradient>
+  </defs>
+  <rect x="48" y="48" width="928" height="928" rx="224" fill="url(#background)"/>
+  <rect x="48" y="48" width="928" height="928" rx="224" fill="url(#sheen)"/>
+  <rect x="52" y="52" width="920" height="920" rx="220" fill="none" stroke="#FFFFFF" stroke-opacity="0.12" stroke-width="4"/>
+  <path d="M256 336L512 224L768 336" fill="none" stroke="#9AB4FF" stroke-opacity="0.32" stroke-width="12" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="256" cy="336" r="28" fill="#65D6A6" fill-opacity="0.9"/>
+  <circle cx="512" cy="224" r="28" fill="#9AB4FF" fill-opacity="0.9"/>
+  <circle cx="768" cy="336" r="28" fill="#65D6A6" fill-opacity="0.9"/>
+  <rect x="452" y="272" width="120" height="272" rx="60" fill="url(#accent)"/>
+  <path d="M344 500L512 668L680 500" fill="none" stroke="url(#accent)" stroke-width="76" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M304 736H720" fill="none" stroke="#F4F7FB" stroke-width="56" stroke-linecap="round"/>
+</svg>

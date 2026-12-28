@@ -123,7 +123,7 @@ impl NexusView {
             demo_tasks,
             hidden_demo_tasks: Vec::new(),
             storage_ready,
-            destination: NavigationDestination::Overview,
+            destination: NavigationDestination::AllDownloads,
             selected_task: None,
             search_query: SharedString::default(),
             show_add_dialog: false,
@@ -547,7 +547,7 @@ impl Render for NexusView {
         let palette = crate::theme::NexusTokens::for_mode(cx.theme().is_dark()).palette;
         let mut root = h_flex()
             .size_full()
-            .bg(palette.background)
+            .bg(crate::theme::material_panel(palette.background))
             .text_color(palette.text)
             .child(sidebar)
             .child(
@@ -555,7 +555,6 @@ impl Render for NexusView {
                     .flex_1()
                     .min_w_0()
                     .child(toolbar)
-                    .child(status)
                     .child(
                         div()
                             .id("main-content")
@@ -563,7 +562,8 @@ impl Render for NexusView {
                             .min_h_0()
                             .overflow_y_scroll()
                             .child(content),
-                    ),
+                    )
+                    .child(status),
             )
             .on_action(cx.listener(Self::remove_download_action));
         if self.show_add_dialog {

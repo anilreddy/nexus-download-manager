@@ -1,4 +1,4 @@
-use crate::state::NexusView;
+use crate::{state::NexusView, theme::NexusPalette};
 use gpui_kit::component::{
     ActiveTheme as _, Selectable as _, Sizable as _, StyledExt as _,
     button::{Button, ButtonVariants as _},
@@ -14,7 +14,7 @@ use nexus_core::{LogLevel, ThemePreference};
 impl NexusView {
     pub(crate) fn render_settings(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let palette = crate::theme::NexusTokens::for_mode(cx.theme().is_dark()).palette;
-        let mut page = v_flex().size_full().p_4().gap_4();
+        let mut page = v_flex().w_full().p_3().gap_3();
         page = page.child(
             v_flex().child(div().font_bold().child("Settings")).child(
                 div()
@@ -32,6 +32,7 @@ impl NexusView {
         page = page.child(Self::settings_section(
             "Appearance",
             "Changes apply immediately and survive restart.",
+            palette,
             appearance.into_any_element(),
         ));
 
@@ -91,6 +92,7 @@ impl NexusView {
         page = page.child(Self::settings_section(
             "Downloads",
             "Segment count, retries and recovery apply to downloads started afterwards.",
+            palette,
             downloads.into_any_element(),
         ));
 
@@ -117,6 +119,7 @@ impl NexusView {
         page = page.child(Self::settings_section(
             "Destination",
             "Destination metadata is validated before it is saved.",
+            palette,
             directory.into_any_element(),
         ));
 
@@ -151,6 +154,7 @@ impl NexusView {
         page = page.child(Self::settings_section(
             "Startup",
             "Startup preferences persist; native window and login behavior is a follow-up.",
+            palette,
             startup.into_any_element(),
         ));
 
@@ -181,6 +185,7 @@ impl NexusView {
         page = page.child(Self::settings_section(
             "Interface",
             "The shell uses event-driven updates and restrained motion.",
+            palette,
             interface.into_any_element(),
         ));
 
@@ -201,6 +206,7 @@ impl NexusView {
         page = page.child(Self::settings_section(
             "Logging",
             "Default log level; applied at startup. RUST_LOG overrides it.",
+            palette,
             logging.into_any_element(),
         ));
 
@@ -233,6 +239,7 @@ impl NexusView {
         page = page.child(Self::settings_section(
             "Application information",
             "Phase boundaries are explicit.",
+            palette,
             information.into_any_element(),
         ));
         page
@@ -288,16 +295,23 @@ impl NexusView {
     fn settings_section(
         title: &'static str,
         description: &'static str,
+        palette: NexusPalette,
         content: AnyElement,
     ) -> impl IntoElement + use<> {
         v_flex()
             .gap_2()
             .p_3()
-            .rounded(px(7.))
+            .rounded(px(4.))
             .border_1()
-            .border_color(gpui_kit::component::black().alpha(0.12))
+            .border_color(palette.border)
+            .bg(palette.surface)
             .child(div().font_bold().child(title))
-            .child(div().text_xs().child(description))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(palette.text_muted)
+                    .child(description),
+            )
             .child(content)
     }
 }
