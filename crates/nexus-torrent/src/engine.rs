@@ -54,7 +54,7 @@ pub struct TorrentEngine {
     this: Weak<TorrentEngine>,
     session: Arc<Session>,
     storage: NexusStorageFactory,
-    config: TorrentConfig,
+    config: RwLock<TorrentConfig>,
     repository: Option<Arc<DownloadRepository>>,
     events: EventBus,
     client: reqwest::Client,
@@ -181,7 +181,7 @@ impl TorrentEngine {
             this: weak.clone(),
             session,
             storage,
-            config,
+            config: RwLock::new(config),
             repository,
             events,
             client,
@@ -212,6 +212,21 @@ impl TorrentEngine {
         self.speeds.read().await.clone()
     }
 
+    /// Apply validated limits to the session and torrents added afterwards.
+    /// Existing upstream handles retain the limiter configuration they received
+    /// when they were added.
+    pub async fn apply_settings(&self, config: TorrentConfig) -> Result<(), EngineError> {
+        config
+            .validate()
+            .map_err(|error| EngineError::Internal(error.to_string()))?;
+        let limits = limits_config(&config)
+            .map_err(|error| EngineError::Internal(error.to_string()))?;
+        *self.config.write().await = config;
+        self.session.ratelimits.set_upload_bps(limits.upload_bps);
+        self.session.ratelimits.set_download_bps(limits.download_bps);
+        Ok(())
+    }
+
     pub async fn statistics(&self) -> HashMap<Uuid, TorrentStatistics> {
         let handles = self.handles.read().await.clone();
         let mut result = HashMap::new();
@@ -224,15 +239,18 @@ impl TorrentEngine {
     }
 
     /// Restore NEXUS task records to handles already restored by the session,
-    /// adding missing torrents in a paused state. Active records are never
-    /// started automatically during recovery.
+    /// adding missing nonterminal torrents in a paused state. Active records
+    /// are never started automatically during recovery. Missing terminal
+    /// records remain saved without creating a new upstream torrent.
     pub async fn recover(
         &self,
         tasks: Vec<DownloadTask>,
     ) -> Result<Vec<DownloadTask>, EngineError> {
         let mut recovered = Vec::with_capacity(tasks.len());
         for mut task in tasks {
-            if task.protocol != DownloadProtocol::BitTorrent {
+            if task.protocol != DownloadProtocol::BitTorrent
+                || task.status == DownloadStatus::Cancelled
+            {
                 continue;
             }
             let source = parse_source(&task.source_uri).map_err(engine_error)?;
@@ -248,17 +266,14 @@ impl TorrentEngine {
             };
             let existing = self.session_handle(info_hash);
             if let Some(handle) = existing {
-                if matches!(
+                let restore_paused = !matches!(
                     task.status,
-                    DownloadStatus::Initializing | DownloadStatus::Downloading
-                ) && !handle.is_paused()
-                {
+                    DownloadStatus::Completed | DownloadStatus::Failed | DownloadStatus::Cancelled
+                );
+                if restore_paused && !handle.is_paused() {
                     self.session.pause(&handle).await.map_err(engine_error)?;
                 }
-                if matches!(
-                    task.status,
-                    DownloadStatus::Initializing | DownloadStatus::Downloading
-                ) {
+                if restore_paused {
                     task.status = DownloadStatus::Paused;
                     task.updated_at = nexus_core::Timestamp::now();
                 }
@@ -268,13 +283,15 @@ impl TorrentEngine {
                 self.spawn_monitor(task.id);
                 recovered.push(task);
             } else {
-                if !matches!(
+                if matches!(
                     task.status,
-                    DownloadStatus::Completed | DownloadStatus::Failed | DownloadStatus::Cancelled
+                    DownloadStatus::Completed | DownloadStatus::Failed
                 ) {
-                    task.status = DownloadStatus::Paused;
-                    task.updated_at = nexus_core::Timestamp::now();
+                    recovered.push(task);
+                    continue;
                 }
+                task.status = DownloadStatus::Paused;
+                task.updated_at = nexus_core::Timestamp::now();
                 self.add_task(task.clone(), true, true, false).await?;
                 recovered.push(task);
             }
@@ -296,6 +313,7 @@ impl TorrentEngine {
             return Err(EngineError::Shutdown("engine is shutting down".to_owned()));
         }
         let _add_guard = self.add_lock.lock().await;
+        let config = self.config.read().await.clone();
         if self.handles.read().await.contains_key(&task.id) {
             return Err(EngineError::InvalidState);
         }
@@ -315,8 +333,8 @@ impl TorrentEngine {
                     paused: true,
                     output_folder: Some(destination.clone()),
                     only_files: magnet.only_files.clone(),
-                    peer_limit: Some(self.config.max_connections_per_torrent as usize),
-                    ratelimits: limits_config(&self.config)
+                    peer_limit: Some(config.max_connections_per_torrent as usize),
+                    ratelimits: limits_config(&config)
                         .map_err(|error| EngineError::Internal(error.to_string()))?,
                     ..Default::default()
                 };
@@ -379,8 +397,8 @@ impl TorrentEngine {
             output_folder: Some(destination),
             overwrite,
             paused: start_paused || task.status == DownloadStatus::Paused,
-            peer_limit: Some(self.config.max_connections_per_torrent as usize),
-            ratelimits: limits_config(&self.config)
+            peer_limit: Some(config.max_connections_per_torrent as usize),
+            ratelimits: limits_config(&config)
                 .map_err(|error| EngineError::Internal(error.to_string()))?,
             storage_factory: Some(self.storage.clone().boxed()),
             only_files,
@@ -396,7 +414,7 @@ impl TorrentEngine {
         task.error = None;
         let response = self
             .session
-            .add_torrent(AddTorrent::from_bytes(bytes), Some(options))
+            .add_torrent(AddTorrent::from_bytes(bytes.clone()), Some(options))
             .await
             .map_err(engine_error)?;
         let handle = match response {
@@ -423,6 +441,20 @@ impl TorrentEngine {
         self.tasks.write().await.insert(task.id, task.clone());
         if persist && let Some(repository) = &self.repository {
             repository.insert_task(&task).await.map_err(engine_error)?;
+        }
+        if let Some(repository) = &self.repository {
+            if let Err(error) = repository
+                .save_torrent_metadata(task.id, &parsed.metadata, Some(&bytes))
+                .await
+            {
+                // A newly inserted task must not be left without the metadata
+                // needed to recover it after a restart. Existing tasks are
+                // retained and reported as a failed metadata update.
+                if persist {
+                    let _ = repository.delete_task(task.id).await;
+                }
+                return Err(engine_error(error));
+            }
         }
         let _ = self
             .events

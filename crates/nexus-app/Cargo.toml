@@ -18,6 +18,7 @@ nexus-core.workspace = true
 nexus-http = { path = "../nexus-http" }
 nexus-platform.workspace = true
 nexus-storage.workspace = true
+nexus-torrent = { path = "../nexus-torrent" }
 nexus-ui.workspace = true
 tokio.workspace = true
 tracing.workspace = true

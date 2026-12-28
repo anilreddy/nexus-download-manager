@@ -1,12 +1,14 @@
+use crate::engines::WorkerEngines;
 use anyhow::Context as _;
 use gpui_kit::{AppContext as _, KeyBinding, TaskExt as _, WindowBounds, WindowOptions, px, size};
 use nexus_core::{
-    AppConfig, DownloadEngine, DownloadTask, DownloadsConfig, EngineEvent, EngineEventKind,
+    AppConfig, DownloadTask, DownloadsConfig, EngineEvent, EngineEventKind,
     LogLevel, UserSettings, bounded_event_channel,
 };
 use nexus_http::HttpEngine;
 use nexus_platform::{FileSystem as _, LocalApplicationPaths, LocalFileSystem};
 use nexus_storage::{Database, DownloadRepository, SettingsRepository};
+use nexus_torrent::TorrentEngine;
 use nexus_ui::{NexusView, SettingsSaveResult, UiCommand, UiCommandSink, UiSnapshot};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -177,7 +179,25 @@ async fn worker_main(
     ensure_default_directory(&mut settings);
     let downloads_config = DownloadsConfig::from_settings(&settings);
     let (event_bus, mut event_receiver) = bounded_event_channel(256);
-    let engine = match HttpEngine::with_defaults(
+    let torrent_engine = match TorrentEngine::new(
+        settings.torrent.clone(),
+        settings.default_directory.clone(),
+        Some(paths.root().join("torrent-session")),
+        Some(download_repository.clone()),
+        event_bus.clone(),
+    )
+    .await
+    {
+        Ok(engine) => Some(engine),
+        Err(error) => {
+            tracing::warn!(error = %error, "BitTorrent engine could not start");
+            warning = Some(
+                "BitTorrent support is unavailable; HTTP downloads remain available.".to_owned(),
+            );
+            None
+        }
+    };
+    let http_engine = match HttpEngine::with_defaults(
         downloads_config.clone(),
         Some(download_repository.clone()),
         event_bus,
@@ -189,6 +209,19 @@ async fn worker_main(
                 &snapshots,
                 settings,
                 "The download engine could not start; saved downloads are shown read-only.",
+            );
+            database.close().await;
+            return;
+        }
+    };
+    let engine = match WorkerEngines::new(http_engine, torrent_engine) {
+        Ok(engine) => engine,
+        Err(error) => {
+            tracing::error!(error = %error, "download engine registry could not be initialized");
+            publish_failure(
+                &snapshots,
+                settings,
+                "The download engine registry could not start; saved downloads are shown read-only.",
             );
             database.close().await;
             return;
@@ -208,18 +241,18 @@ async fn worker_main(
             return;
         }
     };
-    // Startup recovery: validate partial files for incomplete tasks.
-    // Interrupted active downloads become Paused; queued/paused tasks
-    // are kept. Recovery never starts a transfer on its own.
-    match download_repository.incomplete_tasks().await {
-        Ok(incomplete) if !incomplete.is_empty() => match engine.recover(incomplete).await {
+    // Startup recovery never starts a transfer on its own. The router limits
+    // HTTP recovery to nonterminal records and lets the torrent engine map
+    // restored terminal handles needed by later retry/cancel operations.
+    if !tasks.is_empty() {
+        match engine.recover(tasks.clone()).await {
             Ok(recovered) => {
                 for recovered_task in recovered {
                     if let Some(task) = tasks.iter_mut().find(|task| task.id == recovered_task.id) {
                         *task = recovered_task;
                     }
                 }
-                if settings.resume_on_startup {
+                if settings.resume_on_startup && warning.is_none() {
                     warning = Some(
                         "Interrupted downloads were restored as paused; resume them when ready."
                             .to_owned(),
@@ -233,10 +266,6 @@ async fn worker_main(
                         .to_owned(),
                 );
             }
-        },
-        Ok(_) => {}
-        Err(error) => {
-            tracing::warn!(error = %error, "Could not list incomplete downloads");
         }
     }
 
@@ -305,7 +334,7 @@ async fn handle_command(
     state: &mut WorkerState,
     settings_repository: &SettingsRepository,
     download_repository: &DownloadRepository,
-    engine: &Arc<HttpEngine>,
+    engine: &WorkerEngines,
 ) -> bool {
     state.settings_save = None;
     state.error = None;
@@ -317,14 +346,20 @@ async fn handle_command(
             Ok(()) => {
                 state.settings = next;
                 ensure_default_directory(&mut state.settings);
-                engine
-                    .apply_settings(&DownloadsConfig::from_settings(&state.settings))
-                    .await;
+                let downloads = DownloadsConfig::from_settings(&state.settings);
+                let torrent = state.settings.torrent.clone();
+                let result = engine.apply_settings(&downloads, &torrent).await;
                 state.settings_save = request_id.map(|request_id| SettingsSaveResult {
                     request_id,
-                    succeeded: true,
+                    succeeded: result.is_ok(),
                 });
-                state.notice = Some("Settings saved.".to_owned());
+                match result {
+                    Ok(()) => state.notice = Some("Settings saved.".to_owned()),
+                    Err(error) => {
+                        tracing::warn!(error = %error, "Could not apply download settings");
+                        state.error = Some("Settings could not be applied.".to_owned());
+                    }
+                }
             }
             Err(error) => {
                 tracing::warn!(error = %error, "Could not save settings");
@@ -337,9 +372,9 @@ async fn handle_command(
         },
         UiCommand::CreateTask(task) => {
             let task = *task;
-            match engine.create_task(task.clone()).await {
-                Ok(()) => {
-                    state.tasks.push(task);
+            match engine.create_task(task).await {
+                Ok(created) => {
+                    state.tasks.push(created);
                     state.notice = Some("Download started.".to_owned());
                 }
                 Err(error) => {
@@ -349,24 +384,24 @@ async fn handle_command(
             }
         }
         UiCommand::PauseTask(id) => {
-            if let Err(error) = engine.pause(id).await {
+            if let Err(error) = engine.pause(id, &state.tasks, download_repository).await {
                 state.error = Some(format!("Download could not pause: {error}"));
             }
         }
         UiCommand::ResumeTask(id) | UiCommand::RetryTask(id) => {
-            if let Err(error) = engine.resume(id).await {
+            if let Err(error) = engine.resume(id, &state.tasks, download_repository).await {
                 state.error = Some(format!("Download could not resume: {error}"));
             } else {
                 state.notice = Some("Download resumed.".to_owned());
             }
         }
         UiCommand::CancelTask(id) => {
-            if let Err(error) = engine.cancel(id).await {
+            if let Err(error) = engine.cancel(id, &state.tasks, download_repository).await {
                 state.error = Some(format!("Download could not cancel: {error}"));
             }
         }
         UiCommand::DeleteTask(id) => {
-            let _ = engine.cancel(id).await;
+            let _ = engine.cancel(id, &state.tasks, download_repository).await;
             match download_repository.delete_task(id).await {
                 Ok(_) => {
                     state.tasks.retain(|task| task.id != id);
