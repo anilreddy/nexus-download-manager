@@ -494,7 +494,14 @@ impl HttpEngine {
                 expected: total,
             });
         }
-        let file = tokio::fs::File::open(&temp)
+        // Open for writing, not reading: on Windows `sync_all` maps to
+        // `FlushFileBuffers`, which requires a handle with GENERIC_WRITE
+        // access. A read-only handle fails here with "Access is denied"
+        // (os error 5) even though the same call succeeds on Linux/macOS,
+        // where fsync works on a read-only descriptor.
+        let file = OpenOptions::new()
+            .write(true)
+            .open(&temp)
             .await
             .map_err(|error| HttpError::Io(error.to_string()))?;
         file.sync_all()
