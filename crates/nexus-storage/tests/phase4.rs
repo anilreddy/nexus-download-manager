@@ -132,7 +132,9 @@ async fn browser_submission_survives_database_reopen() {
     let downloads = DownloadRepository::new(database.clone());
     let phase4 = Phase4Repository::new(database.clone());
     let saved = task("saved.zip");
+    let other = task("other.zip");
     downloads.insert_task(&saved).await.unwrap();
+    downloads.insert_task(&other).await.unwrap();
     let key = "https://example.com/saved.zip";
     assert_eq!(
         phase4
@@ -151,7 +153,7 @@ async fn browser_submission_survives_database_reopen() {
     );
     assert_eq!(
         phase4
-            .record_browser_submission(key, Uuid::new_v4())
+            .record_browser_submission(key, other.id)
             .await
             .unwrap(),
         saved.id

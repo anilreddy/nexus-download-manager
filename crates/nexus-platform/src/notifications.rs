@@ -16,15 +16,15 @@ pub struct NativeNotificationSink;
 #[async_trait]
 impl NotificationSink for NativeNotificationSink {
     async fn show(&self, title: &str, message: &str) {
-        let title = title.to_owned();
-        let message = message.to_owned();
+        let notification_title = title.to_owned();
+        let notification_message = message.to_owned();
         // Notification backends can block while talking to a desktop service.
         // Keep that work off the async worker thread and retain the tracing
         // fallback as an observable diagnostic when no desktop is available.
         let result = tokio::task::spawn_blocking(move || {
             notify_rust::Notification::new()
-                .summary(&title)
-                .body(&message)
+                .summary(&notification_title)
+                .body(&notification_message)
                 .show()
         })
         .await;
