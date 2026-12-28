@@ -11,6 +11,7 @@ pub mod engine;
 pub mod events;
 pub mod models;
 pub mod phase4;
+pub mod phase4_schedule;
 pub mod queue;
 pub mod scheduler;
 pub mod services;
@@ -39,6 +40,9 @@ pub use phase4::{
     NotificationPreferences, Phase4Error, Phase4Settings, Priority, Queue, QueueItem, QueueState,
     QuietHours, Recurrence, Schedule, ScheduleAction, ScheduleTarget, TaskOrganisation, Weekday,
     allocate_bandwidth, assign_category, duplicate_key, plan_queue_starts,
+};
+pub use phase4_schedule::{
+    ScheduledOccurrence, due_occurrence, is_quiet, next_occurrence_after, upcoming_occurrences,
 };
 pub use queue::DownloadQueue;
 pub use scheduler::{Scheduler, SchedulerError};

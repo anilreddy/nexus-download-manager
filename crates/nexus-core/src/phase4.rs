@@ -789,6 +789,12 @@ pub enum Phase4Error {
     InvalidScheduleAction(String),
     #[error("timezone cannot be empty")]
     EmptyTimezone,
+    #[error("timezone is invalid: {0}")]
+    InvalidTimezone(String),
+    #[error("schedule timestamp is outside the supported range")]
+    ScheduleOutOfRange,
+    #[error("schedule occurrence could not be calculated")]
+    ScheduleCalculationFailed,
     #[error("quiet-hours minute must be less than 1440")]
     InvalidQuietHours,
     #[error("bandwidth profile time range is invalid")]
@@ -813,6 +819,12 @@ pub enum Phase4Error {
     NotFound,
     #[error("operation would violate queue concurrency or state constraints")]
     InvalidOperation,
+}
+
+impl From<jiff::Error> for Phase4Error {
+    fn from(_: jiff::Error) -> Self {
+        Self::ScheduleCalculationFailed
+    }
 }
 
 fn validate_name(kind: &str, value: &str) -> Result<(), Phase4Error> {
