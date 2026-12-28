@@ -105,7 +105,8 @@ jobs:
 
   macos:
     name: macOS Apple Silicon app and disk image
-    runs-on: macos-14
+    # Use the proven macOS Intel hosted runner; cross-compile the Apple Silicon target.
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
       - name: Install Rust
