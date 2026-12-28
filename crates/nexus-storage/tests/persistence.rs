@@ -106,3 +106,55 @@ async fn corrupt_database_is_reported_without_overwriting_it() {
         b"not a sqlite database"
     );
 }
+
+#[tokio::test]
+async fn phase2_resume_metadata_and_segments_round_trip() {
+    use nexus_core::{ResumeMetadata, Segment};
+    let database = Database::connect(":memory:").await.unwrap();
+    let repository = DownloadRepository::new(database.clone());
+    let mut task = task();
+    task.total_size = 1_000_000;
+    task.resume = ResumeMetadata {
+        etag: Some("\"abc\"".to_owned()),
+        last_modified: Some("Wed, 01 Jan 2025 00:00:00 GMT".to_owned()),
+        accept_ranges: true,
+        retry_count: 2,
+        content_md5: None,
+        temp_path: Some("/tmp/example.iso.part".to_owned()),
+        segments: vec![
+            Segment {
+                index: 0,
+                start: 0,
+                end: 499_999,
+                downloaded_bytes: 499_999,
+            },
+            Segment {
+                index: 1,
+                start: 500_000,
+                end: 999_999,
+                downloaded_bytes: 0,
+            },
+        ],
+    };
+    task.downloaded_bytes = 499_999;
+    repository.insert_task(&task).await.unwrap();
+    repository.save_resume_metadata(&task).await.unwrap();
+
+    let stored = repository
+        .get_task_with_segments(task.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.resume.etag.as_deref(), Some("\"abc\""));
+    assert!(stored.resume.accept_ranges);
+    assert_eq!(stored.resume.retry_count, 2);
+    assert_eq!(stored.resume.segments.len(), 2);
+    assert_eq!(stored.resume.segments[0].downloaded_bytes, 499_999);
+    assert_eq!(stored.resume.segments[1].start, 500_000);
+
+    // Incomplete tasks are the recovery candidates.
+    let incomplete = repository.incomplete_tasks().await.unwrap();
+    assert_eq!(incomplete.len(), 1);
+    assert_eq!(incomplete[0].resume.segments.len(), 2);
+    database.close().await;
+}

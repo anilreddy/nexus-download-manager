@@ -1,11 +1,18 @@
 use anyhow::Context as _;
 use gpui_kit::{AppContext as _, KeyBinding, TaskExt as _, WindowBounds, WindowOptions, px, size};
-use nexus_core::{AppConfig, DownloadTask, LogLevel, UserSettings};
+use nexus_core::{
+    AppConfig, DownloadEngine, DownloadTask, DownloadsConfig, EngineEvent, EngineEventKind,
+    LogLevel, UserSettings, bounded_event_channel,
+};
+use nexus_http::HttpEngine;
 use nexus_platform::{FileSystem as _, LocalApplicationPaths, LocalFileSystem};
 use nexus_storage::{Database, DownloadRepository, SettingsRepository};
 use nexus_ui::{NexusView, SettingsSaveResult, UiCommand, UiCommandSink, UiSnapshot};
+use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, watch};
+use uuid::Uuid;
 
 gpui_kit::actions!(nexus_app, [Quit]);
 
@@ -26,9 +33,10 @@ impl UiCommandSink for CommandBridge {
     }
 }
 
-/// Start the native application and its single storage worker. The worker owns
-/// all database handles. Commands use bounded MPSC; snapshots use a single-slot
-/// watch channel so rendering always receives the latest state without backpressure.
+/// Start the native application and its single worker thread. The worker
+/// owns the SQLite pool and the HTTP engine; commands use bounded MPSC;
+/// snapshots use a single-slot watch channel so rendering always receives
+/// the latest state without backpressure.
 pub fn run() -> anyhow::Result<()> {
     let paths = LocalApplicationPaths::discover();
     let (command_sender, command_receiver) = mpsc::channel(32);
@@ -42,18 +50,18 @@ pub fn run() -> anyhow::Result<()> {
         .worker_threads(2)
         .enable_all()
         .build()
-        .context("could not create the NEXUS storage runtime")?;
+        .context("could not create the NEXUS worker runtime")?;
     let worker = std::thread::Builder::new()
-        .name("nexus-storage".to_owned())
+        .name("nexus-worker".to_owned())
         .spawn(move || {
-            runtime.block_on(storage_worker(
+            runtime.block_on(worker_main(
                 paths,
                 command_receiver,
                 snapshot_sender,
                 shutdown_receiver,
             ));
         })
-        .context("could not start the NEXUS storage worker")?;
+        .context("could not start the NEXUS worker")?;
 
     let app_bridge = bridge.clone();
     let view_bridge = bridge.clone();
@@ -95,14 +103,36 @@ pub fn run() -> anyhow::Result<()> {
         });
 
     // The native event loop has ended. Signal shutdown independently of the
-    // command queue, then wait for SQLite to close and the worker to exit.
+    // command queue, then wait for the worker to exit.
     bridge.shutdown.send_replace(true);
     bridge.send(UiCommand::Shutdown);
     let _ = worker.join();
     Ok(())
 }
 
-async fn storage_worker(
+struct WorkerState {
+    settings: UserSettings,
+    tasks: Vec<DownloadTask>,
+    speeds: HashMap<Uuid, u64>,
+    total_speed_bps: u64,
+    notice: Option<String>,
+    error: Option<String>,
+    settings_save: Option<SettingsSaveResult>,
+}
+
+impl WorkerState {
+    fn snapshot(&self) -> UiSnapshot {
+        let mut snapshot = UiSnapshot::loaded(self.settings.clone(), self.tasks.clone());
+        snapshot.speeds = self.speeds.clone();
+        snapshot.total_speed_bps = self.total_speed_bps;
+        snapshot.notice = self.notice.clone();
+        snapshot.error = self.error.clone();
+        snapshot.settings_save = self.settings_save.clone();
+        snapshot
+    }
+}
+
+async fn worker_main(
     paths: LocalApplicationPaths,
     mut commands: mpsc::Receiver<UiCommand>,
     snapshots: watch::Sender<UiSnapshot>,
@@ -132,7 +162,7 @@ async fn storage_worker(
         }
     };
     let settings_repository = SettingsRepository::new(database.clone());
-    let download_repository = DownloadRepository::new(database.clone());
+    let download_repository = Arc::new(DownloadRepository::new(database.clone()));
 
     match settings_repository.get_settings().await {
         Ok(Some(saved)) => settings = saved,
@@ -145,6 +175,26 @@ async fn storage_worker(
     }
     init_logging(settings.log_level);
     ensure_default_directory(&mut settings);
+    let downloads_config = DownloadsConfig::from_settings(&settings);
+    let (event_bus, mut event_receiver) = bounded_event_channel(256);
+    let engine = match HttpEngine::with_defaults(
+        downloads_config.clone(),
+        Some(download_repository.clone()),
+        event_bus,
+    ) {
+        Ok(engine) => engine,
+        Err(error) => {
+            tracing::error!(error = %error, "HTTP engine could not start");
+            publish_failure(
+                &snapshots,
+                settings,
+                "The download engine could not start; saved downloads are shown read-only.",
+            );
+            database.close().await;
+            return;
+        }
+    };
+
     let mut tasks = match download_repository.list_tasks().await {
         Ok(tasks) => tasks,
         Err(error) => {
@@ -158,115 +208,215 @@ async fn storage_worker(
             return;
         }
     };
-    if !publish(&snapshots, &settings, &tasks, None, warning) {
+    // Startup recovery: validate partial files for incomplete tasks.
+    // Interrupted active downloads become Paused; queued/paused tasks
+    // are kept. Recovery never starts a transfer on its own.
+    match download_repository.incomplete_tasks().await {
+        Ok(incomplete) if !incomplete.is_empty() => match engine.recover(incomplete).await {
+            Ok(recovered) => {
+                for recovered_task in recovered {
+                    if let Some(task) = tasks.iter_mut().find(|task| task.id == recovered_task.id) {
+                        *task = recovered_task;
+                    }
+                }
+                if settings.resume_on_startup {
+                    warning = Some(
+                        "Interrupted downloads were restored as paused; resume them when ready."
+                            .to_owned(),
+                    );
+                }
+            }
+            Err(error) => {
+                tracing::warn!(error = %error, "Startup recovery failed");
+                warning = Some(
+                    "Some interrupted downloads could not be validated; they are shown as saved."
+                        .to_owned(),
+                );
+            }
+        },
+        Ok(_) => {}
+        Err(error) => {
+            tracing::warn!(error = %error, "Could not list incomplete downloads");
+        }
+    }
+
+    let mut state = WorkerState {
+        settings,
+        tasks,
+        speeds: HashMap::new(),
+        total_speed_bps: 0,
+        notice: warning,
+        error: None,
+        settings_save: None,
+    };
+    if !publish_state(&snapshots, &state) {
+        let _ = engine.shutdown().await;
         database.close().await;
         return;
     }
 
-    while let Some(command) = next_command(&mut commands, &mut shutdown).await {
-        match command {
-            UiCommand::SaveSettings {
-                settings: next,
-                request_id,
-            } => match settings_repository.save_settings(&next).await {
-                Ok(()) => {
-                    settings = next;
-                    ensure_default_directory(&mut settings);
-                    let save_result = request_id.map(|request_id| SettingsSaveResult {
-                        request_id,
-                        succeeded: true,
-                    });
-                    if !publish_settings_save(
-                        &snapshots,
-                        &settings,
-                        &tasks,
-                        save_result,
-                        Some("Settings saved."),
-                        None,
-                    ) {
+    let mut last_publish = Instant::now();
+    loop {
+        tokio::select! {
+            command = next_command(&mut commands, &mut shutdown) => {
+                let Some(command) = command else { break };
+                if handle_command(
+                    command,
+                    &mut state,
+                    &settings_repository,
+                    &download_repository,
+                    &engine,
+                )
+                .await {
+                    break;
+                }
+                if !publish_state(&snapshots, &state) {
+                    break;
+                }
+                last_publish = Instant::now();
+            }
+            event = event_receiver.recv() => {
+                let Some(event) = event else { break };
+                apply_event(&mut state, event);
+                // Throttle snapshot publication to the UI update interval;
+                // the view always receives the latest state, never a queue.
+                let interval = Duration::from_millis(
+                    state.settings.ui_update_interval_ms.max(16),
+                );
+                if last_publish.elapsed() >= interval {
+                    state.speeds = engine.speeds().await;
+                    state.total_speed_bps = state.speeds.values().sum();
+                    if !publish_state(&snapshots, &state) {
                         break;
                     }
+                    last_publish = Instant::now();
+                }
+            }
+        }
+    }
+    let _ = engine.shutdown().await;
+    database.close().await;
+    tracing::info!("NEXUS worker shut down");
+}
+
+/// Handle one UI command. Returns true when the worker should stop.
+async fn handle_command(
+    command: UiCommand,
+    state: &mut WorkerState,
+    settings_repository: &SettingsRepository,
+    download_repository: &DownloadRepository,
+    engine: &Arc<HttpEngine>,
+) -> bool {
+    state.settings_save = None;
+    state.error = None;
+    match command {
+        UiCommand::SaveSettings {
+            settings: next,
+            request_id,
+        } => match settings_repository.save_settings(&next).await {
+            Ok(()) => {
+                state.settings = next;
+                ensure_default_directory(&mut state.settings);
+                engine
+                    .apply_settings(&DownloadsConfig::from_settings(&state.settings))
+                    .await;
+                state.settings_save = request_id.map(|request_id| SettingsSaveResult {
+                    request_id,
+                    succeeded: true,
+                });
+                state.notice = Some("Settings saved.".to_owned());
+            }
+            Err(error) => {
+                tracing::warn!(error = %error, "Could not save settings");
+                state.settings_save = request_id.map(|request_id| SettingsSaveResult {
+                    request_id,
+                    succeeded: false,
+                });
+                state.error = Some("Settings could not be saved.".to_owned());
+            }
+        },
+        UiCommand::CreateTask(task) => {
+            let task = *task;
+            match engine.create_task(task.clone()).await {
+                Ok(()) => {
+                    state.tasks.push(task);
+                    state.notice = Some("Download started.".to_owned());
                 }
                 Err(error) => {
-                    tracing::warn!(error = %error, "Could not save settings");
-                    let save_result = request_id.map(|request_id| SettingsSaveResult {
-                        request_id,
-                        succeeded: false,
-                    });
-                    if !publish_settings_save(
-                        &snapshots,
-                        &settings,
-                        &tasks,
-                        save_result,
-                        None,
-                        Some("Settings could not be saved.".to_owned()),
-                    ) {
-                        break;
-                    }
+                    tracing::warn!(error = %error, "Could not start download");
+                    state.error = Some(format!("Download could not start: {error}"));
                 }
-            },
-            UiCommand::CreateTask(task) => match download_repository.insert_task(&task).await {
-                Ok(()) => {
-                    tasks.push(task);
-                    if !publish(
-                        &snapshots,
-                        &settings,
-                        &tasks,
-                        Some("Metadata queued. No network transfer starts in Phase 1."),
-                        None,
-                    ) {
-                        break;
-                    }
-                }
-                Err(error) => {
-                    tracing::warn!(error = %error, "Could not save download metadata");
-                    if !publish(
-                        &snapshots,
-                        &settings,
-                        &tasks,
-                        None,
-                        Some("Download metadata could not be saved.".to_owned()),
-                    ) {
-                        break;
-                    }
-                }
-            },
-            UiCommand::DeleteTask(id) => match download_repository.delete_task(id).await {
+            }
+        }
+        UiCommand::PauseTask(id) => {
+            if let Err(error) = engine.pause(id).await {
+                state.error = Some(format!("Download could not pause: {error}"));
+            }
+        }
+        UiCommand::ResumeTask(id) | UiCommand::RetryTask(id) => {
+            if let Err(error) = engine.resume(id).await {
+                state.error = Some(format!("Download could not resume: {error}"));
+            } else {
+                state.notice = Some("Download resumed.".to_owned());
+            }
+        }
+        UiCommand::CancelTask(id) => {
+            if let Err(error) = engine.cancel(id).await {
+                state.error = Some(format!("Download could not cancel: {error}"));
+            }
+        }
+        UiCommand::DeleteTask(id) => {
+            let _ = engine.cancel(id).await;
+            match download_repository.delete_task(id).await {
                 Ok(_) => {
-                    tasks.retain(|task| task.id != id);
-                    if !publish(
-                        &snapshots,
-                        &settings,
-                        &tasks,
-                        Some("Saved metadata removed; files were not changed."),
-                        None,
-                    ) {
-                        break;
-                    }
+                    state.tasks.retain(|task| task.id != id);
+                    state.notice =
+                        Some("Saved metadata removed; files were not changed.".to_owned());
                 }
                 Err(error) => {
                     tracing::warn!(error = %error, "Could not remove download metadata");
-                    if !publish(
-                        &snapshots,
-                        &settings,
-                        &tasks,
-                        None,
-                        Some("Download metadata could not be removed.".to_owned()),
-                    ) {
-                        break;
-                    }
+                    state.error = Some("Download metadata could not be removed.".to_owned());
                 }
-            },
-            UiCommand::Shutdown => break,
+            }
+        }
+        UiCommand::Shutdown => return true,
+    }
+    false
+}
+
+fn apply_event(state: &mut WorkerState, event: EngineEvent) {
+    let Some(task) = state.tasks.iter_mut().find(|task| task.id == event.task_id) else {
+        return;
+    };
+    match event.kind {
+        EngineEventKind::Progress {
+            downloaded_bytes,
+            total_size,
+            ..
+        } => {
+            task.downloaded_bytes = downloaded_bytes;
+            task.total_size = total_size;
+            task.updated_at = nexus_core::Timestamp::now();
+        }
+        EngineEventKind::StatusChanged { status } => {
+            task.status = status;
+            task.updated_at = nexus_core::Timestamp::now();
+        }
+        EngineEventKind::Error { error } => {
+            task.error = Some(error);
+            task.updated_at = nexus_core::Timestamp::now();
+        }
+        EngineEventKind::Completed => {
+            task.status = nexus_core::DownloadStatus::Completed;
+            task.downloaded_bytes = task.total_size;
+            task.updated_at = nexus_core::Timestamp::now();
         }
     }
-    database.close().await;
-    tracing::info!("NEXUS storage worker shut down");
 }
 
 fn init_logging(level: LogLevel) {
     // An explicit RUST_LOG remains the operator override. Otherwise the saved
-    // preference is applied when the storage worker starts; changing it in the
+    // preference is applied when the worker starts; changing it in the
     // settings screen persists it for the next launch.
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(level.as_str()));
@@ -294,6 +444,10 @@ fn publish_failure(
     let _ = snapshots.send(UiSnapshot::failure(settings, message));
 }
 
+fn publish_state(snapshots: &watch::Sender<UiSnapshot>, state: &WorkerState) -> bool {
+    snapshots.send(state.snapshot()).is_ok()
+}
+
 fn load_configuration(paths: &LocalApplicationPaths) -> (UserSettings, Option<String>) {
     match AppConfig::load(paths.config_file()) {
         Ok(config) => (config.user_settings(), None),
@@ -313,40 +467,4 @@ fn ensure_default_directory(settings: &mut UserSettings) {
     {
         settings.default_directory = directory;
     }
-}
-
-fn publish(
-    snapshots: &watch::Sender<UiSnapshot>,
-    settings: &UserSettings,
-    tasks: &[DownloadTask],
-    notice: Option<&str>,
-    error: Option<String>,
-) -> bool {
-    publish_snapshot(snapshots, settings, tasks, None, notice, error)
-}
-
-fn publish_settings_save(
-    snapshots: &watch::Sender<UiSnapshot>,
-    settings: &UserSettings,
-    tasks: &[DownloadTask],
-    save_result: Option<SettingsSaveResult>,
-    notice: Option<&str>,
-    error: Option<String>,
-) -> bool {
-    publish_snapshot(snapshots, settings, tasks, save_result, notice, error)
-}
-
-fn publish_snapshot(
-    snapshots: &watch::Sender<UiSnapshot>,
-    settings: &UserSettings,
-    tasks: &[DownloadTask],
-    settings_save: Option<SettingsSaveResult>,
-    notice: Option<&str>,
-    error: Option<String>,
-) -> bool {
-    let mut snapshot = UiSnapshot::loaded(settings.clone(), tasks.to_vec());
-    snapshot.notice = notice.map(str::to_owned);
-    snapshot.error = error;
-    snapshot.settings_save = settings_save;
-    snapshots.send(snapshot).is_ok()
 }

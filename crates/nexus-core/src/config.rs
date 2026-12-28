@@ -75,6 +75,24 @@ pub struct DownloadsConfig {
     /// Empty means that the platform-provided default directory is used.
     pub default_directory: PathBuf,
     pub max_concurrent_downloads: u8,
+    /// Upper bound on segments per download (1 = single-stream only).
+    pub max_segments_per_download: u8,
+    /// Files smaller than this are never segmented (bytes).
+    pub min_segment_size_bytes: u64,
+    /// Global speed cap in bytes/second; 0 means unlimited.
+    pub global_speed_limit_bps: u64,
+    /// Per-download speed cap in bytes/second; 0 means unlimited.
+    pub per_download_speed_limit_bps: u64,
+    pub connect_timeout_secs: u64,
+    pub request_timeout_secs: u64,
+    pub max_redirects: u8,
+    pub max_retries: u32,
+    /// Base delay (ms) for exponential-backoff retries.
+    pub retry_base_delay_ms: u64,
+    /// Remove the temporary partial file when a download is cancelled.
+    pub delete_temp_on_cancel: bool,
+    /// Interrupted active downloads are restored as Paused at startup.
+    pub resume_on_startup: bool,
 }
 
 impl Default for DownloadsConfig {
@@ -82,6 +100,17 @@ impl Default for DownloadsConfig {
         Self {
             default_directory: PathBuf::new(),
             max_concurrent_downloads: 5,
+            max_segments_per_download: 4,
+            min_segment_size_bytes: 1_048_576,
+            global_speed_limit_bps: 0,
+            per_download_speed_limit_bps: 0,
+            connect_timeout_secs: 10,
+            request_timeout_secs: 300,
+            max_redirects: 5,
+            max_retries: 3,
+            retry_base_delay_ms: 500,
+            delete_temp_on_cancel: true,
+            resume_on_startup: true,
         }
     }
 }
@@ -137,6 +166,14 @@ pub struct UserSettings {
     pub reduce_motion: bool,
     pub ui_update_interval_ms: u64,
     pub log_level: LogLevel,
+    pub max_concurrent_downloads: u8,
+    pub max_segments_per_download: u8,
+    pub min_segment_size_bytes: u64,
+    pub global_speed_limit_bps: u64,
+    pub per_download_speed_limit_bps: u64,
+    pub max_retries: u32,
+    pub delete_temp_on_cancel: bool,
+    pub resume_on_startup: bool,
 }
 
 impl Default for UserSettings {
@@ -156,6 +193,14 @@ impl UserSettings {
             reduce_motion: config.performance.reduce_motion,
             ui_update_interval_ms: config.performance.max_ui_update_interval_ms,
             log_level: config.logging.level,
+            max_concurrent_downloads: config.downloads.max_concurrent_downloads,
+            max_segments_per_download: config.downloads.max_segments_per_download,
+            min_segment_size_bytes: config.downloads.min_segment_size_bytes,
+            global_speed_limit_bps: config.downloads.global_speed_limit_bps,
+            per_download_speed_limit_bps: config.downloads.per_download_speed_limit_bps,
+            max_retries: config.downloads.max_retries,
+            delete_temp_on_cancel: config.downloads.delete_temp_on_cancel,
+            resume_on_startup: config.downloads.resume_on_startup,
         }
     }
 
@@ -164,6 +209,14 @@ impl UserSettings {
         config.application.start_minimized = self.start_minimized;
         config.application.launch_at_login = self.launch_at_login;
         config.downloads.default_directory = self.default_directory.clone();
+        config.downloads.max_concurrent_downloads = self.max_concurrent_downloads;
+        config.downloads.max_segments_per_download = self.max_segments_per_download;
+        config.downloads.min_segment_size_bytes = self.min_segment_size_bytes;
+        config.downloads.global_speed_limit_bps = self.global_speed_limit_bps;
+        config.downloads.per_download_speed_limit_bps = self.per_download_speed_limit_bps;
+        config.downloads.max_retries = self.max_retries;
+        config.downloads.delete_temp_on_cancel = self.delete_temp_on_cancel;
+        config.downloads.resume_on_startup = self.resume_on_startup;
         config.performance.reduce_motion = self.reduce_motion;
         config.performance.max_ui_update_interval_ms = self.ui_update_interval_ms;
         config.logging.level = self.log_level;
@@ -171,7 +224,35 @@ impl UserSettings {
 
     pub fn validate(&self) -> Result<(), ConfigValidationError> {
         validate_interval(self.ui_update_interval_ms)?;
+        DownloadsConfig::validate_values(
+            self.max_concurrent_downloads,
+            self.max_segments_per_download,
+            self.min_segment_size_bytes,
+        )?;
         Ok(())
+    }
+}
+
+impl DownloadsConfig {
+    /// Build transfer settings from persisted user settings. Timeouts,
+    /// redirect limits and retry delay keep workspace defaults; only the
+    /// values the settings screen edits come from `UserSettings`.
+    pub fn from_settings(settings: &UserSettings) -> Self {
+        Self {
+            default_directory: settings.default_directory.clone(),
+            max_concurrent_downloads: settings.max_concurrent_downloads,
+            max_segments_per_download: settings.max_segments_per_download,
+            min_segment_size_bytes: settings.min_segment_size_bytes,
+            global_speed_limit_bps: settings.global_speed_limit_bps,
+            per_download_speed_limit_bps: settings.per_download_speed_limit_bps,
+            connect_timeout_secs: Self::default().connect_timeout_secs,
+            request_timeout_secs: Self::default().request_timeout_secs,
+            max_redirects: Self::default().max_redirects,
+            max_retries: settings.max_retries,
+            retry_base_delay_ms: Self::default().retry_base_delay_ms,
+            delete_temp_on_cancel: settings.delete_temp_on_cancel,
+            resume_on_startup: settings.resume_on_startup,
+        }
     }
 }
 
@@ -184,9 +265,30 @@ impl AppConfig {
         if self.application.name.trim().is_empty() {
             return Err(ConfigValidationError::EmptyApplicationName);
         }
-        if !(1..=64).contains(&self.downloads.max_concurrent_downloads) {
-            return Err(ConfigValidationError::InvalidConcurrency(
-                self.downloads.max_concurrent_downloads,
+        DownloadsConfig::validate_values(
+            self.downloads.max_concurrent_downloads,
+            self.downloads.max_segments_per_download,
+            self.downloads.min_segment_size_bytes,
+        )?;
+        if self.downloads.connect_timeout_secs == 0 || self.downloads.connect_timeout_secs > 300 {
+            return Err(ConfigValidationError::InvalidTimeout(
+                self.downloads.connect_timeout_secs,
+            ));
+        }
+        if self.downloads.request_timeout_secs == 0 || self.downloads.request_timeout_secs > 86_400
+        {
+            return Err(ConfigValidationError::InvalidTimeout(
+                self.downloads.request_timeout_secs,
+            ));
+        }
+        if self.downloads.max_redirects > 20 {
+            return Err(ConfigValidationError::InvalidRedirects(
+                self.downloads.max_redirects,
+            ));
+        }
+        if self.downloads.max_retries > 10 {
+            return Err(ConfigValidationError::InvalidRetries(
+                self.downloads.max_retries,
             ));
         }
         validate_interval(self.performance.max_ui_update_interval_ms)?;
@@ -228,12 +330,41 @@ fn validate_interval(interval: u64) -> Result<(), ConfigValidationError> {
     Ok(())
 }
 
+impl DownloadsConfig {
+    pub fn validate_values(
+        max_concurrent: u8,
+        max_segments: u8,
+        min_segment_size: u64,
+    ) -> Result<(), ConfigValidationError> {
+        if !(1..=64).contains(&max_concurrent) {
+            return Err(ConfigValidationError::InvalidConcurrency(max_concurrent));
+        }
+        if !(1..=16).contains(&max_segments) {
+            return Err(ConfigValidationError::InvalidSegments(max_segments));
+        }
+        if min_segment_size < 65_536 {
+            return Err(ConfigValidationError::InvalidSegmentSize(min_segment_size));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, Eq, Error, PartialEq)]
 pub enum ConfigValidationError {
     #[error("application.name cannot be empty")]
     EmptyApplicationName,
     #[error("downloads.max_concurrent_downloads must be between 1 and 64, got {0}")]
     InvalidConcurrency(u8),
+    #[error("downloads.max_segments_per_download must be between 1 and 16, got {0}")]
+    InvalidSegments(u8),
+    #[error("downloads.min_segment_size_bytes must be at least 65536, got {0}")]
+    InvalidSegmentSize(u64),
+    #[error("timeout must be between 1 and 86400 seconds, got {0}")]
+    InvalidTimeout(u64),
+    #[error("downloads.max_redirects must be between 0 and 20, got {0}")]
+    InvalidRedirects(u8),
+    #[error("downloads.max_retries must be between 0 and 10, got {0}")]
+    InvalidRetries(u32),
     #[error("performance.max_ui_update_interval_ms must be between 16 and 5000, got {0}")]
     InvalidUpdateInterval(u64),
 }

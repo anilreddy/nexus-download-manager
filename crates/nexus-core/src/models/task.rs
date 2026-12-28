@@ -1,4 +1,4 @@
-use super::{DownloadProtocol, DownloadStatus, StatusTransitionError, Timestamp};
+use super::{DownloadProtocol, DownloadStatus, ResumeMetadata, StatusTransitionError, Timestamp};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use thiserror::Error;
@@ -51,6 +51,10 @@ pub struct DownloadTask {
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
     pub error: Option<TaskError>,
+    /// Validators, range support and segment progress needed for safe
+    /// resume. Defaults to empty for Phase 1 records and new tasks.
+    #[serde(default)]
+    pub resume: ResumeMetadata,
 }
 
 impl DownloadTask {
@@ -98,6 +102,7 @@ impl DownloadTask {
             created_at: now,
             updated_at: now,
             error: None,
+            resume: ResumeMetadata::default(),
         })
     }
 

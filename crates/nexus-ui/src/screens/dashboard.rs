@@ -59,6 +59,12 @@ impl NexusView {
                     statistics.completed_tasks.to_string(),
                     "finished metadata",
                     palette.success,
+                ))
+                .child(self.stat_card(
+                    "Current speed",
+                    format_speed(self.total_speed_bps),
+                    "live engine throughput",
+                    palette.accent,
                 )),
         );
         page = page.child(self.render_activity_chart(palette));

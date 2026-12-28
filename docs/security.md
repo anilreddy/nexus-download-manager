@@ -1,42 +1,57 @@
-# Security and data handling
+# Testing plan and status
 
-- NEXUS source crates forbid `unsafe_code`; SQLite's bundled native library is
-  a dependency, not NEXUS application code. The vendored upstream zbus library
-  is a separate dependency and is not covered by that NEXUS lint.
-- SQL values are bound parameters. Migration and schema identifiers are
-  static SQL strings.
-- Logs use structured fields and exclude configuration contents, file names,
-  credentials, tokens, and full local paths where possible. UI errors are
-  generic and do not expose host paths or SQL internals.
-- Configuration files and SQLite data remain in the user's local application
-  directory. `NEXUS_DATA_DIR` is available for explicit test/deployment
-  isolation; it does not elevate privileges or create a secret store.
-- Add Download accepts metadata, not URLs to be fetched. Phase 1 performs no
-  network request, including when a protocol string resembles HTTP or BitTorrent.
-- Removing a saved task deletes only its database row. It does not delete user
-  files.
+## Implemented test sources and CI status
 
-## Dependency advisory status
+The workspace includes unit tests for task validation, progress and statistics,
+configuration parsing/validation, protocol/status serialization, scheduler
+limits, event delivery, and platform filesystem behavior. Phase 2 adds unit
+tests for URL validation/redaction, Content-Disposition and Content-Range
+parsing, segment boundaries, retry policy, speed tracking, filename
+sanitisation and safe paths, plus 18 integration tests against a local mock
+HTTP server (normal, segmented, redirects, chunked, no-length, range
+rejection, invalid Content-Range, ETag change on resume, disconnect/retry,
+pause/resume, cancel, concurrent, restart recovery, unicode filename,
+progress events, disk-write failure) and two benchmark tests. SQLx integration tests
+cover migrations, settings round trips, task insert/update/list/delete,
+transactions and corrupt database detection. UI state code has pure helpers for
+navigation, filtering, visible saved/demo rows, formatting and command handling,
+including stale/matching directory-save acknowledgement cases and byte-format
+boundaries.
 
-CI run `52149107142` ran `cargo audit --file Cargo.lock` with cargo-audit
-0.23.0. It reported no vulnerabilities and five allowed unmaintained warnings:
-`paste 1.0.15`, `ttf-parser 0.25.1`, `zbus_names 4.3.5`, `zvariant 5.15.1`, and
-`zvariant_derive 5.15.1`. No fixed upgrade was reported for those warnings.
+The vendored zbus tests additionally cover received messages with unknown header
+fields, invalid field code zero, and unknown primary-header flags. The dedicated
+Linux zbus backport step passed in GitHub Actions run `52149107142`.
 
-RUSTSEC-2026-0724 affected registry zbus 5.19.0. Since the maintained GPUI and
-AccessKit releases still require that zbus line and their zbus 6 migrations were
-not released, `vendor/zbus/zbus` contains a focused local backport. It ignores
-unknown header field codes and unknown flag bits, while continuing to reject
-invalid field code zero. Regression tests exercise received-message decoding;
-the dedicated Ubuntu zbus backport step passed in that CI run. The patch and its
-provenance are documented in `vendor/zbus/BACKPORT.md`.
+That run executed `cargo test --workspace --all-targets` successfully on Windows,
+Ubuntu and macOS with Rust 1.100.0. It also passed `cargo clippy --workspace
+--all-targets -- -D warnings`, `cargo fmt --all -- --check`, and release builds on
+all three operating systems. These are CI test passes; the sandbox itself still
+cannot resolve crates.io dependencies directly.
 
-`cargo-audit` 0.23.0 queries crates.io registry sources only. The local zbus
-path package is therefore not represented as an audited registry release; CI
-checks its lockfile source explicitly and runs its tests separately. No advisory
-is ignored, and the upstream advisory remains applicable to an unpatched registry
-zbus 5.19.0 installation.
+Ubuntu's native graphical smoke step also passed in that run. It launched the
+real application on a private X11 server, found a visible window titled `NEXUS`,
+captured a nonempty screenshot, sent a native window-close request, and observed
+exit code `0`. This is an automated smoke test, not the manual interaction
+checklist below or validation on every shipped OS version.
 
-Dependency updates still require advisory review when the relevant tools are
-available. A passing registry audit does not replace review of local patches or
-manual validation of platform integrations.
+## Required validation
+
+The commands above are the CI validation commands. On a machine with a graphical
+session, additionally validate:
+
+1. Dark, light and System appearance, including persistence after restart.
+2. All nine sidebar destinations and their empty/loaded states.
+3. Add Download validation for empty fields, bad directory and valid metadata; a valid HTTP URL starts a real download.
+4. Saved task survives restart; demo task does not. Paused downloads resume after restart.
+9. Pause stops network use and Resume completes the file byte-identically; Cancel removes the temp file.
+10. Segmented and single-stream downloads of the same file are byte-identical.
+5. Remove Download removes only persisted metadata and leaves files untouched.
+6. Settings and task errors return to the UI without a panic or blocked frame.
+7. Clean shutdown with a full/closed command channel and no worker leak.
+8. Small window sizes do not panic or hide essential controls.
+
+Screenshots must be captured from a running, validated build. The
+`docs/screenshots` directory is a destination for those artifacts, not evidence
+that screenshots exist. The Linux CI artifact was generated, but its contents
+were not visually reviewed in the development sandbox; Windows and macOS
+screenshots remain pending.

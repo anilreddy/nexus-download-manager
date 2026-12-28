@@ -84,7 +84,13 @@ pub enum UiCommand {
         /// settings changes do not need to block on a snapshot.
         request_id: Option<Uuid>,
     },
-    CreateTask(DownloadTask),
+    /// Boxed: a task is ~300 bytes and every other variant is small;
+    /// an unboxed variant would make the whole enum that large.
+    CreateTask(Box<DownloadTask>),
+    PauseTask(Uuid),
+    ResumeTask(Uuid),
+    CancelTask(Uuid),
+    RetryTask(Uuid),
     DeleteTask(Uuid),
     Shutdown,
 }
@@ -120,6 +126,10 @@ pub struct UiSnapshot {
     pub error: Option<String>,
     pub notice: Option<String>,
     pub settings_save: Option<SettingsSaveResult>,
+    /// Live throughput per task, bytes/second (engine-reported).
+    pub speeds: std::collections::HashMap<Uuid, u64>,
+    /// Sum of live throughput across active tasks.
+    pub total_speed_bps: u64,
 }
 
 impl UiSnapshot {
@@ -132,6 +142,8 @@ impl UiSnapshot {
             error: None,
             notice: None,
             settings_save: None,
+            speeds: std::collections::HashMap::new(),
+            total_speed_bps: 0,
         }
     }
 
@@ -144,6 +156,8 @@ impl UiSnapshot {
             error: None,
             notice: None,
             settings_save: None,
+            speeds: std::collections::HashMap::new(),
+            total_speed_bps: 0,
         }
     }
 
@@ -156,6 +170,8 @@ impl UiSnapshot {
             error: Some(message.into()),
             notice: None,
             settings_save: None,
+            speeds: std::collections::HashMap::new(),
+            total_speed_bps: 0,
         }
     }
 

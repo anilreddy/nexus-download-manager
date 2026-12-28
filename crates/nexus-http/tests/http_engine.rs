@@ -1,0 +1,564 @@
+//! Integration tests for the HTTP engine against a local mock server.
+//! No external network is used; every URL points at 127.0.0.1.
+
+mod mock_server;
+
+use mock_server::{byte_at, start_server};
+use nexus_core::{
+    DownloadEngine, DownloadStatus, DownloadsConfig, EngineEventKind, EventBus,
+    bounded_event_channel,
+};
+use nexus_http::HttpEngine;
+use nexus_storage::{Database, DownloadRepository};
+use std::path::Path;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tokio::time::sleep;
+use uuid::Uuid;
+
+fn test_config() -> DownloadsConfig {
+    DownloadsConfig {
+        max_concurrent_downloads: 3,
+        max_segments_per_download: 4,
+        min_segment_size_bytes: 1_048_576,
+        connect_timeout_secs: 5,
+        request_timeout_secs: 30,
+        max_redirects: 5,
+        max_retries: 3,
+        retry_base_delay_ms: 50,
+        ..DownloadsConfig::default()
+    }
+}
+
+async fn engine_with_repo(
+    config: DownloadsConfig,
+) -> (
+    Arc<HttpEngine>,
+    Arc<DownloadRepository>,
+    tempfile::TempDir,
+    EventBus,
+) {
+    let directory = tempfile::tempdir().unwrap();
+    let database = Database::connect(":memory:").await.unwrap();
+    let repository = Arc::new(DownloadRepository::new(database));
+    let (bus, _receiver) = bounded_event_channel(256);
+    let engine = HttpEngine::with_defaults(config, Some(repository.clone()), bus.clone()).unwrap();
+    (engine, repository, directory, bus)
+}
+
+async fn wait_for(
+    engine: &HttpEngine,
+    id: Uuid,
+    timeout: Duration,
+    predicate: impl Fn(DownloadStatus) -> bool,
+) -> DownloadStatus {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let task = engine.inspect(id).await.unwrap();
+        if predicate(task.status) || Instant::now() > deadline {
+            return task.status;
+        }
+        sleep(Duration::from_millis(50)).await;
+    }
+}
+
+fn expected_bytes(size: usize) -> Vec<u8> {
+    (0..size).map(byte_at).collect()
+}
+
+fn read_final(dir: &Path, filename: &str) -> Vec<u8> {
+    std::fs::read(dir.join(filename)).unwrap()
+}
+
+#[tokio::test]
+async fn normal_single_stream_download() {
+    let server = start_server().await;
+    let (engine, _repo, dir, _bus) = engine_with_repo({
+        let mut config = test_config();
+        config.max_segments_per_download = 1;
+        config
+    })
+    .await;
+    let task = engine
+        .start_url(&format!("{}/file", server.base_url), dir.path(), None)
+        .await
+        .unwrap();
+    assert_eq!(
+        wait_for(&engine, task.id, Duration::from_secs(15), |status| {
+            status.is_terminal()
+        })
+        .await,
+        DownloadStatus::Completed
+    );
+    let task = engine.inspect(task.id).await.unwrap();
+    assert_eq!(task.total_size, 256 * 1024);
+    assert_eq!(task.downloaded_bytes, 256 * 1024);
+    assert_eq!(read_final(dir.path(), "file"), expected_bytes(256 * 1024));
+}
+
+#[tokio::test]
+async fn segmented_large_download() {
+    let server = start_server().await;
+    let (engine, _repo, dir, _bus) = engine_with_repo(test_config()).await;
+    let task = engine
+        .start_url(&format!("{}/large", server.base_url), dir.path(), None)
+        .await
+        .unwrap();
+    assert_eq!(
+        wait_for(&engine, task.id, Duration::from_secs(20), |status| {
+            status.is_terminal()
+        })
+        .await,
+        DownloadStatus::Completed
+    );
+    let task = engine.inspect(task.id).await.unwrap();
+    assert_eq!(task.total_size, 8 * 1024 * 1024);
+    assert!(
+        !task.resume.segments.is_empty(),
+        "expected segments to be used"
+    );
+    assert_eq!(
+        read_final(dir.path(), "large"),
+        expected_bytes(8 * 1024 * 1024)
+    );
+}
+
+#[tokio::test]
+async fn redirect_is_followed() {
+    let server = start_server().await;
+    let (engine, _repo, dir, _bus) = engine_with_repo(test_config()).await;
+    let task = engine
+        .start_url(
+            &format!("{}/redirect", server.base_url),
+            dir.path(),
+            Some("redirected.bin"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        wait_for(&engine, task.id, Duration::from_secs(15), |status| {
+            status.is_terminal()
+        })
+        .await,
+        DownloadStatus::Completed
+    );
+    assert_eq!(
+        read_final(dir.path(), "redirected.bin"),
+        expected_bytes(256 * 1024)
+    );
+}
+
+#[tokio::test]
+async fn redirect_loop_fails() {
+    let server = start_server().await;
+    let (engine, _repo, dir, _bus) = engine_with_repo({
+        let mut config = test_config();
+        config.max_redirects = 2;
+        config
+    })
+    .await;
+    let task = engine
+        .start_url(
+            &format!("{}/redirect-loop", server.base_url),
+            dir.path(),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        wait_for(&engine, task.id, Duration::from_secs(15), |status| {
+            status.is_terminal()
+        })
+        .await,
+        DownloadStatus::Failed
+    );
+}
+
+#[tokio::test]
+async fn chunked_and_no_length_downloads() {
+    let server = start_server().await;
+    let (engine, _repo, dir, _bus) = engine_with_repo(test_config()).await;
+    for (route, name) in [("/chunked", "chunked.bin"), ("/no-length", "nolength.bin")] {
+        let task = engine
+            .start_url(
+                &format!("{server}{route}", server = server.base_url),
+                dir.path(),
+                Some(name),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            wait_for(&engine, task.id, Duration::from_secs(15), |status| {
+                status.is_terminal()
+            })
+            .await,
+            DownloadStatus::Completed,
+            "{route} should complete"
+        );
+        assert_eq!(read_final(dir.path(), name), expected_bytes(128 * 1024));
+    }
+}
+
+#[tokio::test]
+async fn range_rejection_falls_back_to_single_stream() {
+    let server = start_server().await;
+    let (engine, _repo, dir, _bus) = engine_with_repo(test_config()).await;
+    let task = engine
+        .start_url(&format!("{}/no-range", server.base_url), dir.path(), None)
+        .await
+        .unwrap();
+    assert_eq!(
+        wait_for(&engine, task.id, Duration::from_secs(15), |status| {
+            status.is_terminal()
+        })
+        .await,
+        DownloadStatus::Completed
+    );
+    assert_eq!(
+        read_final(dir.path(), "no-range"),
+        expected_bytes(128 * 1024)
+    );
+}
+
+#[tokio::test]
+async fn invalid_content_range_fails() {
+    let server = start_server().await;
+    let (engine, _repo, dir, _bus) = engine_with_repo(test_config()).await;
+    let task = engine
+        .start_url(&format!("{}/bad-range", server.base_url), dir.path(), None)
+        .await
+        .unwrap();
+    assert_eq!(
+        wait_for(&engine, task.id, Duration::from_secs(15), |status| {
+            status.is_terminal()
+        })
+        .await,
+        DownloadStatus::Failed
+    );
+    let task = engine.inspect(task.id).await.unwrap();
+    assert_eq!(task.error.as_ref().unwrap().code, "invalid_content_range");
+}
+
+#[tokio::test]
+async fn http_errors_fail_without_retry_for_404() {
+    let server = start_server().await;
+    let (engine, _repo, dir, _bus) = engine_with_repo(test_config()).await;
+    let task = engine
+        .start_url(&format!("{}/error404", server.base_url), dir.path(), None)
+        .await
+        .unwrap();
+    assert_eq!(
+        wait_for(&engine, task.id, Duration::from_secs(15), |status| {
+            status.is_terminal()
+        })
+        .await,
+        DownloadStatus::Failed
+    );
+}
+
+#[tokio::test]
+async fn flaky_server_is_retried_then_succeeds() {
+    let server = start_server().await;
+    {
+        let mut guard = server.state.lock().unwrap();
+        guard.flaky_failures_left = 2;
+    }
+    let (engine, _repo, dir, _bus) = engine_with_repo(test_config()).await;
+    let task = engine
+        .start_url(&format!("{}/flaky", server.base_url), dir.path(), None)
+        .await
+        .unwrap();
+    assert_eq!(
+        wait_for(&engine, task.id, Duration::from_secs(15), |status| {
+            status.is_terminal()
+        })
+        .await,
+        DownloadStatus::Completed
+    );
+    assert_eq!(read_final(dir.path(), "flaky"), expected_bytes(128 * 1024));
+}
+
+#[tokio::test]
+async fn disconnect_mid_body_is_recovered_by_resume() {
+    let server = start_server().await;
+    {
+        let mut guard = server.state.lock().unwrap();
+        guard.drop_once = true;
+    }
+    let (engine, _repo, dir, _bus) = engine_with_repo(test_config()).await;
+    let task = engine
+        .start_url(&format!("{}/drop-once", server.base_url), dir.path(), None)
+        .await
+        .unwrap();
+    assert_eq!(
+        wait_for(&engine, task.id, Duration::from_secs(20), |status| {
+            status.is_terminal()
+        })
+        .await,
+        DownloadStatus::Completed
+    );
+    assert_eq!(
+        read_final(dir.path(), "drop-once"),
+        expected_bytes(128 * 1024)
+    );
+}
+
+#[tokio::test]
+async fn pause_and_resume_single_stream() {
+    let server = start_server().await;
+    let (engine, _repo, dir, _bus) = engine_with_repo({
+        let mut config = test_config();
+        config.max_segments_per_download = 1;
+        config
+    })
+    .await;
+    let task = engine
+        .start_url(&format!("{}/slow", server.base_url), dir.path(), None)
+        .await
+        .unwrap();
+    sleep(Duration::from_millis(300)).await;
+    engine.pause(task.id).await.unwrap();
+    assert_eq!(
+        wait_for(&engine, task.id, Duration::from_secs(10), |status| {
+            status == DownloadStatus::Paused
+        })
+        .await,
+        DownloadStatus::Paused
+    );
+    let paused = engine.inspect(task.id).await.unwrap();
+    assert!(paused.downloaded_bytes > 0 && paused.downloaded_bytes < 512 * 1024);
+    engine.resume(task.id).await.unwrap();
+    assert_eq!(
+        wait_for(&engine, task.id, Duration::from_secs(15), |status| {
+            status.is_terminal()
+        })
+        .await,
+        DownloadStatus::Completed
+    );
+    assert_eq!(read_final(dir.path(), "slow"), expected_bytes(512 * 1024));
+}
+
+#[tokio::test]
+async fn etag_change_on_resume_restarts_the_download() {
+    let server = start_server().await;
+    let (engine, _repo, dir, _bus) = engine_with_repo(test_config()).await;
+    let task = engine
+        .start_url(&format!("{}/large-slow", server.base_url), dir.path(), None)
+        .await
+        .unwrap();
+    sleep(Duration::from_millis(400)).await;
+    engine.pause(task.id).await.unwrap();
+    assert_eq!(
+        wait_for(&engine, task.id, Duration::from_secs(10), |status| {
+            status == DownloadStatus::Paused
+        })
+        .await,
+        DownloadStatus::Paused
+    );
+    // Change the remote resource identity while paused.
+    let client = reqwest::Client::new();
+    client
+        .get(format!("{}/__control?etag=v2", server.base_url))
+        .send()
+        .await
+        .unwrap();
+    engine.resume(task.id).await.unwrap();
+    assert_eq!(
+        wait_for(&engine, task.id, Duration::from_secs(20), |status| {
+            status.is_terminal()
+        })
+        .await,
+        DownloadStatus::Completed
+    );
+    assert_eq!(
+        read_final(dir.path(), "large-slow"),
+        expected_bytes(8 * 1024 * 1024)
+    );
+}
+
+#[tokio::test]
+async fn cancel_removes_the_temp_file() {
+    let server = start_server().await;
+    let (engine, _repo, dir, _bus) = engine_with_repo(test_config()).await;
+    let task = engine
+        .start_url(&format!("{}/slow", server.base_url), dir.path(), None)
+        .await
+        .unwrap();
+    sleep(Duration::from_millis(200)).await;
+    engine.cancel(task.id).await.unwrap();
+    assert_eq!(
+        wait_for(&engine, task.id, Duration::from_secs(10), |status| {
+            status == DownloadStatus::Cancelled
+        })
+        .await,
+        DownloadStatus::Cancelled
+    );
+    assert!(!dir.path().join("slow").exists());
+    let temp_files: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .filter_map(Result::ok)
+        .collect();
+    assert!(
+        temp_files.is_empty(),
+        "temp file should be removed on cancel"
+    );
+}
+
+#[tokio::test]
+async fn concurrent_downloads_complete() {
+    let server = start_server().await;
+    let (engine, _repo, dir, _bus) = engine_with_repo(test_config()).await;
+    let mut ids = Vec::new();
+    for name in ["one.bin", "two.bin", "three.bin"] {
+        let task = engine
+            .start_url(&format!("{}/file", server.base_url), dir.path(), Some(name))
+            .await
+            .unwrap();
+        ids.push(task.id);
+    }
+    for id in ids {
+        assert_eq!(
+            wait_for(&engine, id, Duration::from_secs(15), |status| {
+                status.is_terminal()
+            })
+            .await,
+            DownloadStatus::Completed
+        );
+    }
+}
+
+#[tokio::test]
+async fn recovery_after_restart_resumes_a_paused_download() {
+    let server = start_server().await;
+    let directory = tempfile::tempdir().unwrap();
+    let db_path = directory.path().join("nexus.db");
+    let config = test_config();
+    let task_id;
+    {
+        let database = Database::connect(&db_path).await.unwrap();
+        let repository = Arc::new(DownloadRepository::new(database));
+        let (bus, _receiver) = bounded_event_channel(256);
+        let engine =
+            HttpEngine::with_defaults(config.clone(), Some(repository.clone()), bus).unwrap();
+        let task = engine
+            .start_url(&format!("{}/slow", server.base_url), directory.path(), None)
+            .await
+            .unwrap();
+        task_id = task.id;
+        sleep(Duration::from_millis(300)).await;
+        engine.pause(task_id).await.unwrap();
+        assert_eq!(
+            wait_for(&engine, task_id, Duration::from_secs(10), |status| {
+                status == DownloadStatus::Paused
+            })
+            .await,
+            DownloadStatus::Paused
+        );
+        // Confirm the paused state reached the database before simulating
+        // the restart, so the test does not race the final persist.
+        let db_task = repository.get_task(task_id).await.unwrap().unwrap();
+        assert!(db_task.downloaded_bytes > 0);
+        engine.shutdown().await.unwrap();
+    }
+    // Simulate a restart: new engine, same database and directory.
+    let database = Database::connect(&db_path).await.unwrap();
+    let repository = Arc::new(DownloadRepository::new(database));
+    let incomplete = repository.incomplete_tasks().await.unwrap();
+    assert_eq!(incomplete.len(), 1);
+    let (bus, _receiver) = bounded_event_channel(256);
+    let engine = HttpEngine::with_defaults(config, Some(repository.clone()), bus).unwrap();
+    let recovered = engine.recover(incomplete).await.unwrap();
+    assert_eq!(recovered[0].status, DownloadStatus::Paused);
+    assert!(recovered[0].downloaded_bytes > 0);
+    engine.resume(task_id).await.unwrap();
+    assert_eq!(
+        wait_for(&engine, task_id, Duration::from_secs(15), |status| {
+            status.is_terminal()
+        })
+        .await,
+        DownloadStatus::Completed
+    );
+    assert_eq!(
+        read_final(directory.path(), "slow"),
+        expected_bytes(512 * 1024)
+    );
+}
+
+#[tokio::test]
+async fn content_disposition_unicode_filename() {
+    let server = start_server().await;
+    let (engine, _repo, dir, _bus) = engine_with_repo(test_config()).await;
+    let task = engine
+        .start_url(
+            &format!("{}/file-disposition", server.base_url),
+            dir.path(),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        wait_for(&engine, task.id, Duration::from_secs(15), |status| {
+            status.is_terminal()
+        })
+        .await,
+        DownloadStatus::Completed
+    );
+    let task = engine.inspect(task.id).await.unwrap();
+    assert_eq!(task.filename, "café.pdf");
+    assert_eq!(
+        read_final(dir.path(), "café.pdf"),
+        expected_bytes(128 * 1024)
+    );
+}
+
+#[tokio::test]
+async fn progress_events_report_speed() {
+    let server = start_server().await;
+    let (_engine, _repo, dir, _bus) = engine_with_repo(test_config()).await;
+    let (bus, mut receiver) = bounded_event_channel(256);
+    // Rebuild the engine with a bus we can observe.
+    let database = Database::connect(":memory:").await.unwrap();
+    let repository = Arc::new(DownloadRepository::new(database));
+    let engine = HttpEngine::with_defaults(test_config(), Some(repository), bus).unwrap();
+    let task = engine
+        .start_url(&format!("{}/large", server.base_url), dir.path(), None)
+        .await
+        .unwrap();
+    let mut saw_progress = false;
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while Instant::now() < deadline {
+        if let Ok(Some(event)) =
+            tokio::time::timeout(Duration::from_millis(200), receiver.recv()).await
+            && event.task_id == task.id
+            && matches!(event.kind, EngineEventKind::Progress { .. })
+        {
+            saw_progress = true;
+            break;
+        }
+        if engine.inspect(task.id).await.unwrap().status.is_terminal() {
+            break;
+        }
+    }
+    assert!(saw_progress, "expected at least one progress event");
+    let _ = engine;
+}
+
+#[tokio::test]
+async fn disk_write_failure_fails_the_download() {
+    let server = start_server().await;
+    let (engine, _repo, dir, _bus) = engine_with_repo(test_config()).await;
+    // Destination is an existing file, not a directory: temp-file creation fails.
+    let file_path = dir.path().join("not-a-directory");
+    std::fs::write(&file_path, b"x").unwrap();
+    let task = engine
+        .start_url(&format!("{}/file", server.base_url), &file_path, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        wait_for(&engine, task.id, Duration::from_secs(15), |status| {
+            status.is_terminal()
+        })
+        .await,
+        DownloadStatus::Failed
+    );
+}

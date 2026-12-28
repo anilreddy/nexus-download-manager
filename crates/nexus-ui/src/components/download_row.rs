@@ -1,8 +1,8 @@
-use super::format_bytes;
+use super::{format_bytes, format_speed};
 use crate::state::{RemoveDownload, TaskOrigin};
 use gpui_kit::component::{
-    ActiveTheme as _, IconName, StyledExt as _, h_flex, menu::ContextMenuExt as _,
-    progress::Progress, v_flex,
+    ActiveTheme as _, IconName, Sizable as _, StyledExt as _, button::Button, h_flex,
+    menu::ContextMenuExt as _, progress::Progress, v_flex,
 };
 use gpui_kit::{
     Context, InteractiveElement as _, IntoElement, ParentElement as _,
@@ -135,9 +135,101 @@ impl crate::state::NexusView {
                                     .text_xs()
                                     .text_color(palette.text_muted)
                                     .child(format!("{progress_percent}%")),
-                            ),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(palette.text_muted)
+                                    .child(self.speed_line(task)),
+                            )
+                            .child(self.task_actions(task, origin, cx)),
                     ),
             )
+    }
+}
+
+impl crate::state::NexusView {
+    fn speed_line(&self, task: &DownloadTask) -> String {
+        let Some(speed) = self
+            .speeds
+            .get(&task.id)
+            .copied()
+            .filter(|speed| *speed > 0)
+        else {
+            return task
+                .error
+                .as_ref()
+                .map(|error| error.message.clone())
+                .unwrap_or_default();
+        };
+        let eta = if task.total_size > task.downloaded_bytes {
+            let remaining = task.total_size - task.downloaded_bytes;
+            let seconds = remaining / speed;
+            if seconds < 60 {
+                format!(" · {seconds}s left")
+            } else {
+                format!(" · {}m {}s left", seconds / 60, seconds % 60)
+            }
+        } else {
+            String::new()
+        };
+        format!("{}{eta}", format_speed(speed))
+    }
+
+    fn task_actions(
+        &self,
+        task: &DownloadTask,
+        origin: TaskOrigin,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let id = task.id;
+        let status = task.status;
+        let mut row = h_flex().gap_1();
+        if origin == TaskOrigin::Persisted {
+            if matches!(
+                status,
+                DownloadStatus::Downloading | DownloadStatus::Initializing
+            ) {
+                row = row.child(
+                    Button::new(format!("pause-{id}"))
+                        .small()
+                        .label("Pause")
+                        .on_click(cx.listener(move |this, _, _, cx| this.pause_task(id, cx))),
+                );
+            }
+            if matches!(status, DownloadStatus::Paused) {
+                row = row.child(
+                    Button::new(format!("resume-{id}"))
+                        .small()
+                        .label("Resume")
+                        .on_click(cx.listener(move |this, _, _, cx| this.resume_task(id, cx))),
+                );
+            }
+            if matches!(status, DownloadStatus::Failed) {
+                row = row.child(
+                    Button::new(format!("retry-{id}"))
+                        .small()
+                        .label("Retry")
+                        .on_click(cx.listener(move |this, _, _, cx| this.retry_task(id, cx))),
+                );
+            }
+            if matches!(
+                status,
+                DownloadStatus::Downloading
+                    | DownloadStatus::Initializing
+                    | DownloadStatus::Paused
+                    | DownloadStatus::Queued
+                    | DownloadStatus::Pending
+            ) {
+                row = row.child(
+                    Button::new(format!("cancel-{id}"))
+                        .small()
+                        .label("Cancel")
+                        .on_click(cx.listener(move |this, _, _, cx| this.cancel_task(id, cx))),
+                );
+            }
+        }
+        row
     }
 }
 

@@ -1,3 +1,52 @@
+# Phase 2 build/test and outstanding-work report
+
+## What Phase 2 implements
+
+- Real HTTP/HTTPS download engine in `nexus-http` (see
+  `docs/http-engine.md`): reqwest/rustls client, HEAD probing with
+  ranged-GET fallback, redirect limits with https→http refusal,
+  Content-Disposition/URL filename derivation, safe filenames and
+  atomic finalization, single-stream and segmented transfers, pause /
+  resume / cancel with ETag/Last-Modified revalidation, retry with
+  exponential backoff and jitter, token-bucket speed limits, and
+  SQLite-backed persistence and startup recovery (migration
+  `0002_phase2_resume.sql`, additive only).
+- 18 integration tests against a local mock HTTP server, 14 HTTP unit
+  tests, a storage test for resume metadata/segments, and 2 benchmark
+  tests (see `docs/performance.md` for measured numbers).
+- UI wiring: Add Download starts a real transfer; download rows show
+  live speed/ETA and Pause/Resume/Retry/Cancel buttons; the dashboard
+  shows total live throughput; Settings exposes segments, retries and
+  recovery preferences. The application worker owns the engine and
+  forwards throttled progress snapshots to the view.
+- Configuration reference in `docs/configuration.md`.
+
+## Phase 2 local validation (2026-12-28, Rust 1.100.0, Linux sandbox)
+
+| Check | Status |
+|---|---|
+| `cargo test -p nexus-core -p nexus-platform -p nexus-storage -p nexus-http` | Passed (core 27, platform 5, storage 5 incl. resume round-trip, http lib 14, http integration 18, benchmarks 2) |
+| `cargo test -p nexus-ui --lib` | Passed (10) — required installing `libxkbcommon-x11` from the Ubuntu archive; `apt-get update` stalled in this sandbox |
+| `cargo fmt --all -- --check` | Passed |
+| `cargo clippy -p nexus-core -p nexus-platform -p nexus-storage -p nexus-http --all-targets -- -D warnings` | Passed |
+| `cargo test --workspace --all-targets` | Passed, exit 0 — core 27, http lib 14, http integration 18, benchmarks 2, storage 5, platform 5, ui lib 10, plus app 1 and torrent 1 (two 0-test binaries also reported ok) |
+| `cargo build --workspace --release` | Passed — `target/release/nexus` built (49.5 MB, 4m 31s on this sandbox) |
+| Cross-platform CI (Windows/Linux/macOS) | Not run locally; the GitHub Actions workflow is unchanged and must run on the PR |
+
+## Not verified locally
+
+- Manual UI interaction in a graphical environment (clicking
+  Pause/Resume in the native window). The wiring is covered by
+  command-level tests only.
+- Windows and macOS builds/tests; Linux only, locally.
+- Performance on real networks: loopback benchmarks only.
+- One sandbox-only fix was needed to link the UI tests locally:
+  `libxkbcommon-x11.so.0` was installed from the Ubuntu archive and
+  the `libxkbcommon-x11.so` linker symlink was created by hand
+  (the `libxkbcommon-x11-dev` package did not install cleanly).
+  This is a local environment quirk, not a code change; CI
+  installs its own system dependencies.
+
 # Phase 1 build/test and outstanding-work report
 
 ## What is implemented in source

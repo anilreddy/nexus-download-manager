@@ -13,16 +13,22 @@ pub mod models;
 pub mod queue;
 pub mod scheduler;
 pub mod services;
+pub mod transfer;
 
 pub use config::{
     AppConfig, ApplicationConfig, ConfigError, ConfigValidationError, DownloadsConfig, LogLevel,
     LoggingConfig, PerformanceConfig, ThemePreference, UserSettings,
 };
 pub use engine::{DownloadEngine, EngineError, EngineRegistry, EngineRegistryError};
-pub use events::{EngineEvent, EngineEventError, EngineEventKind, EventBus, EventBusReceiver};
+pub use events::{
+    EngineEvent, EngineEventError, EngineEventKind, EventBus, EventBusReceiver,
+    bounded_event_channel,
+};
 pub use models::{
-    DownloadProtocol, DownloadStatistics, DownloadStatus, DownloadTask, TaskError,
-    TaskValidationError, Timestamp, calculate_statistics, calculate_statistics_from,
+    DownloadProtocol, DownloadStatistics, DownloadStatus, DownloadTask, ResumeMetadata, Segment,
+    TaskError, TaskValidationError, Timestamp, calculate_statistics, calculate_statistics_from,
+    segment_boundaries,
 };
 pub use queue::DownloadQueue;
 pub use scheduler::{Scheduler, SchedulerError};
+pub use transfer::{RetryPolicy, SpeedTracker};

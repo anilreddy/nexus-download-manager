@@ -35,6 +35,65 @@ impl NexusView {
             appearance.into_any_element(),
         ));
 
+        let downloads = v_flex()
+            .gap_3()
+            .child(div().text_sm().child("Maximum segments per download"))
+            .child(
+                RadioGroup::new("max-segments")
+                    .children(["1 (single-stream)", "2", "4", "8"])
+                    .selected_index(self.segments_index())
+                    .on_change(cx.listener(|this, value, _, cx| {
+                        this.settings.max_segments_per_download = [1, 2, 4, 8][*value];
+                        this.persist_settings();
+                        cx.notify();
+                    })),
+            )
+            .child(div().text_sm().child("Maximum retries"))
+            .child(
+                RadioGroup::new("max-retries")
+                    .children(["0", "1", "3", "5"])
+                    .selected_index(self.retries_index())
+                    .on_change(cx.listener(|this, value, _, cx| {
+                        this.settings.max_retries = [0, 1, 3, 5][*value];
+                        this.persist_settings();
+                        cx.notify();
+                    })),
+            )
+            .child(
+                Checkbox::new("resume-on-startup")
+                    .label("Restore interrupted downloads as paused at startup")
+                    .checked(self.settings.resume_on_startup)
+                    .on_change(cx.listener(|this, value, _, cx| {
+                        this.settings.resume_on_startup = *value;
+                        this.persist_settings();
+                        cx.notify();
+                    })),
+            )
+            .child(
+                Checkbox::new("delete-temp-on-cancel")
+                    .label("Remove the temporary file when a download is cancelled")
+                    .checked(self.settings.delete_temp_on_cancel)
+                    .on_change(cx.listener(|this, value, _, cx| {
+                        this.settings.delete_temp_on_cancel = *value;
+                        this.persist_settings();
+                        cx.notify();
+                    })),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(palette.text_muted)
+                    .child(format!(
+                        "Concurrent downloads: {} (applies after restart). Speed limits are set in config.toml.",
+                        self.settings.max_concurrent_downloads
+                    )),
+            );
+        page = page.child(Self::settings_section(
+            "Downloads",
+            "Segment count, retries and recovery apply to downloads started afterwards.",
+            downloads.into_any_element(),
+        ));
+
         let directory = v_flex()
             .gap_2()
             .child(div().text_sm().child("Default download directory"))
@@ -56,7 +115,7 @@ impl NexusView {
                     ),
             );
         page = page.child(Self::settings_section(
-            "Downloads",
+            "Destination",
             "Destination metadata is validated before it is saved.",
             directory.into_any_element(),
         ));
@@ -157,7 +216,7 @@ impl NexusView {
                     div()
                         .text_xs()
                         .text_color(palette.text_muted)
-                        .child("Phase 1 · foundation and native UI"),
+                        .child("Phase 2 · HTTP/HTTPS download engine"),
                 )
                 .child(div().text_xs().text_color(palette.text_muted).child(
                     if self.storage_ready {
@@ -170,7 +229,7 @@ impl NexusView {
                     div()
                         .text_xs()
                         .text_color(palette.text_muted)
-                        .child("HTTP and BitTorrent engines are not registered in this phase."),
+                        .child("HTTP engine registered. BitTorrent is Phase 3."),
                 );
         page = page.child(Self::settings_section(
             "Application information",
@@ -195,6 +254,18 @@ impl NexusView {
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.set_theme(preference, window, cx);
             }))
+    }
+
+    fn segments_index(&self) -> Option<usize> {
+        [1, 2, 4, 8]
+            .into_iter()
+            .position(|segments| segments == self.settings.max_segments_per_download)
+    }
+
+    fn retries_index(&self) -> Option<usize> {
+        [0, 1, 3, 5]
+            .into_iter()
+            .position(|retries| retries == self.settings.max_retries)
     }
 
     fn interval_index(&self) -> Option<usize> {
