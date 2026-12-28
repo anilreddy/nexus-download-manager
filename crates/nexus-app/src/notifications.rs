@@ -30,7 +30,7 @@ impl NotificationService {
         if !preferences.allows(category) {
             return;
         }
-        let now = Timestamp::now().as_unix_millis();
+        let now = u64::try_from(Timestamp::now().as_unix_millis()).unwrap_or(0);
         let mut last_shown = self.last_shown.lock().await;
         if last_shown
             .get(&category)
