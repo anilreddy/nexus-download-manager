@@ -1,30 +1,13 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-labelledby="title description">
-  <title id="title">NEXUS Download Manager</title>
-  <desc id="description">A rounded indigo application tile with a blue-green download arrow and connected torrent nodes.</desc>
-  <defs>
-    <linearGradient id="background" x1="180" y1="100" x2="850" y2="940" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#243B70"/>
-      <stop offset="0.52" stop-color="#111E3B"/>
-      <stop offset="1" stop-color="#080E1D"/>
-    </linearGradient>
-    <radialGradient id="sheen" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(280 180) rotate(48) scale(760)">
-      <stop stop-color="#7C9CFF" stop-opacity="0.34"/>
-      <stop offset="1" stop-color="#7C9CFF" stop-opacity="0"/>
-    </radialGradient>
-    <linearGradient id="accent" x1="360" y1="280" x2="680" y2="760" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#9AB4FF"/>
-      <stop offset="0.52" stop-color="#7C9CFF"/>
-      <stop offset="1" stop-color="#65D6A6"/>
-    </linearGradient>
-  </defs>
-  <rect x="48" y="48" width="928" height="928" rx="224" fill="url(#background)"/>
-  <rect x="48" y="48" width="928" height="928" rx="224" fill="url(#sheen)"/>
-  <rect x="52" y="52" width="920" height="920" rx="220" fill="none" stroke="#FFFFFF" stroke-opacity="0.12" stroke-width="4"/>
-  <path d="M256 336L512 224L768 336" fill="none" stroke="#9AB4FF" stroke-opacity="0.32" stroke-width="12" stroke-linecap="round" stroke-linejoin="round"/>
-  <circle cx="256" cy="336" r="28" fill="#65D6A6" fill-opacity="0.9"/>
-  <circle cx="512" cy="224" r="28" fill="#9AB4FF" fill-opacity="0.9"/>
-  <circle cx="768" cy="336" r="28" fill="#65D6A6" fill-opacity="0.9"/>
-  <rect x="452" y="272" width="120" height="272" rx="60" fill="url(#accent)"/>
-  <path d="M344 500L512 668L680 500" fill="none" stroke="url(#accent)" stroke-width="76" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M304 736H720" fill="none" stroke="#F4F7FB" stroke-width="56" stroke-linecap="round"/>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-labelledby="title desc">
+<title id="title">NEXUS Download Manager</title><desc id="desc">A luminous white N on three stacked blue and violet layers, inside a rounded dark app tile.</desc>
+<defs>
+<linearGradient id="tile" x1="112" y1="72" x2="920" y2="968" gradientUnits="userSpaceOnUse"><stop stop-color="#071B3B"/><stop offset=".58" stop-color="#0B1530"/><stop offset="1" stop-color="#160D32"/></linearGradient>
+<linearGradient id="edge" x1="70" y1="250" x2="940" y2="830" gradientUnits="userSpaceOnUse"><stop stop-color="#20D8FF"/><stop offset=".52" stop-color="#397BFF"/><stop offset="1" stop-color="#A33CFF"/></linearGradient>
+<linearGradient id="top" x1="280" y1="210" x2="790" y2="560" gradientUnits="userSpaceOnUse"><stop stop-color="#12D9F5"/><stop offset=".48" stop-color="#287BFF"/><stop offset="1" stop-color="#743BFF"/></linearGradient>
+<linearGradient id="mid" x1="260" y1="400" x2="800" y2="690" gradientUnits="userSpaceOnUse"><stop stop-color="#0CB9F0"/><stop offset=".5" stop-color="#315DFF"/><stop offset="1" stop-color="#8B35E9"/></linearGradient>
+<linearGradient id="low" x1="250" y1="560" x2="800" y2="830" gradientUnits="userSpaceOnUse"><stop stop-color="#087ACB"/><stop offset=".52" stop-color="#3B4DE2"/><stop offset="1" stop-color="#7924C9"/></linearGradient></defs>
+<rect x="40" y="40" width="944" height="944" rx="232" fill="url(#tile)"/><rect x="44" y="44" width="936" height="936" rx="228" fill="none" stroke="url(#edge)" stroke-opacity=".8" stroke-width="8"/>
+<path d="M178 640L512 474L846 640L512 808Z" fill="url(#low)" stroke="#A34BFF" stroke-opacity=".8" stroke-width="8" stroke-linejoin="round"/><path d="M178 640L512 808V862L178 694Z" fill="#123A9B"/><path d="M846 640L512 808V862L846 694Z" fill="#4B22A9"/>
+<path d="M178 490L512 324L846 490L512 658Z" fill="url(#mid)" stroke="#398EFF" stroke-opacity=".9" stroke-width="8" stroke-linejoin="round"/><path d="M178 490L512 658V712L178 544Z" fill="#0D55B7"/><path d="M846 490L512 658V712L846 544Z" fill="#5227B9"/>
+<path d="M178 340L512 174L846 340L512 508Z" fill="url(#top)" stroke="#6BE9FF" stroke-opacity=".95" stroke-width="9" stroke-linejoin="round"/><path d="M178 340L512 508V562L178 394Z" fill="#087FC7"/><path d="M846 340L512 508V562L846 394Z" fill="#5425C6"/>
+<path d="M370 370V286H480L654 392V298H750V430L650 478L466 364V458H370Z" fill="#FFFFFF" stroke="#DDF8FF" stroke-opacity=".5" stroke-width="5" stroke-linejoin="round"/></svg>

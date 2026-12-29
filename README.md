@@ -1,7 +1,7 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/icons/nexus-mark-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="assets/icons/nexus-mark-light.svg">
-  <img alt="NEXUS Download Manager" src="assets/icons/nexus-mark-light.svg" width="96" height="96">
+  <img alt="NEXUS Download Manager — layered N identity" src="assets/icons/nexus-mark-light.svg" width="112" height="112">
 </picture>
 
 **A native HTTP/HTTPS and BitTorrent downloader for Windows, macOS and Linux.**
@@ -18,7 +18,9 @@ persistent metadata, and restrained platform-native materials.
 [UI audit](docs/ui-audit.md) · [Features](#features) ·
 [Validation](#validation-status) · [Quick start](#quick-start)
 
-![NEXUS application icon](assets/icons/nexus-app-icon-256.png)
+![NEXUS Option E application icon](assets/icons/nexus-app-icon-256.png)
+
+**Brand identity:** Option E — the layered N mark, used consistently in the desktop executable, installers, macOS app bundle, Linux desktop integration and repository artwork. See [brand assets](assets/icons/README.md).
 
 ## Features
 

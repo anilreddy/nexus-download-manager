@@ -44,7 +44,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Install native build tools
         shell: pwsh
-        run: choco install cmake --no-progress -y
+        run: choco install cmake imagemagick --no-progress -y
       - uses: ilammy/msvc-dev-cmd@v1
       - name: Run workspace tests
         run: cargo test --locked --workspace --all-targets
@@ -58,6 +58,7 @@ jobs:
           $stage = "dist/nexus-windows-x64"
           New-Item -ItemType Directory -Force $stage | Out-Null
           Copy-Item "target/x86_64-pc-windows-msvc/release/nexus.exe" "$stage/NEXUS.exe"
+          Copy-Item "assets/icons/nexus-app-icon.ico" "$stage/NEXUS.ico"
           @"
           # NEXUS Download Manager beta
           Version: $version
@@ -78,6 +79,7 @@ jobs:
           Compression=lzma2
           SolidCompression=yes
           WizardStyle=modern
+          SetupIconFile=nexus-windows-x64\\NEXUS.ico
 
           [Files]
           Source: "nexus-windows-x64\NEXUS.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -128,6 +130,7 @@ jobs:
           version="${{ github.event.inputs.version || (github.event_name == 'pull_request' && format('0.0.0-ci.{0}', github.run_number)) || github.ref_name }}"
           app="dist/NEXUS.app"
           mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+          sips -s format icns assets/icons/nexus-app-icon-1024.png --out "$app/Contents/Resources/NEXUS.icns" >/dev/null
           cp target/aarch64-apple-darwin/release/nexus "$app/Contents/MacOS/NEXUS"
           chmod 755 "$app/Contents/MacOS/NEXUS"
           cat > "$app/Contents/Info.plist" <<PLIST
@@ -140,6 +143,7 @@ jobs:
             <key>CFBundleVersion</key><string>${version}</string>
             <key>CFBundleShortVersionString</key><string>${version}</string>
             <key>CFBundleExecutable</key><string>NEXUS</string>
+            <key>CFBundleIconFile</key><string>NEXUS</string>
             <key>LSMinimumSystemVersion</key><string>12.0</string>
             <key>NSHighResolutionCapable</key><true/>
           </dict></plist>
@@ -170,7 +174,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential clang pkg-config cmake \
+            build-essential clang pkg-config cmake imagemagick \
             libfontconfig-dev libwayland-dev libwebkit2gtk-4.1-dev \
             libxkbcommon-x11-dev libx11-xcb-dev libssl-dev libzstd-dev \
             libasound2-dev libvulkan1 mesa-vulkan-drivers dpkg-dev imagemagick
@@ -183,7 +187,7 @@ jobs:
         run: |
           set -euo pipefail
           version="${{ github.event.inputs.version || (github.event_name == 'pull_request' && format('0.0.0-ci.{0}', github.run_number)) || github.ref_name }}"
-          mkdir -p dist/stage/usr/bin dist/stage/usr/share/applications dist/stage/usr/share/icons/hicolor/scalable/apps
+          mkdir -p dist/stage/usr/bin dist/stage/usr/share/applications dist/stage/usr/share/icons/hicolor/scalable/apps dist/stage/usr/share/icons/hicolor/256x256/apps
           install -m 0755 target/x86_64-unknown-linux-gnu/release/nexus dist/stage/usr/bin/nexus
           cat > dist/stage/usr/share/applications/nexus.desktop <<'DESKTOP'
           [Desktop Entry]
@@ -195,14 +199,15 @@ jobs:
           Terminal=false
           Categories=Network;FileTransfer;
           DESKTOP
-          cat > dist/stage/usr/share/icons/hicolor/scalable/apps/nexus.svg <<'SVG'
-          <svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128"><rect x="6" y="6" width="116" height="116" rx="24" fill="#172554"/><path d="M32 30v68h16V58l32 40h16V30H80v40L48 30z" fill="#fff"/></svg>
-          SVG
+          cp assets/icons/nexus-app-icon.svg dist/stage/usr/share/icons/hicolor/scalable/apps/nexus.svg
+          cp assets/icons/nexus-app-icon-256.png dist/stage/usr/share/icons/hicolor/256x256/apps/nexus.png
           tar -C dist/stage -czf "dist/NEXUS-${version}-linux-x64.tar.gz" .
           mkdir -p dist/deb/DEBIAN dist/deb/usr/bin dist/deb/usr/share/applications dist/deb/usr/share/icons/hicolor/scalable/apps
           install -m 0755 dist/stage/usr/bin/nexus dist/deb/usr/bin/nexus
           cp dist/stage/usr/share/applications/nexus.desktop dist/deb/usr/share/applications/
           cp dist/stage/usr/share/icons/hicolor/scalable/apps/nexus.svg dist/deb/usr/share/icons/hicolor/scalable/apps/
+          mkdir -p dist/deb/usr/share/icons/hicolor/256x256/apps
+          cp dist/stage/usr/share/icons/hicolor/256x256/apps/nexus.png dist/deb/usr/share/icons/hicolor/256x256/apps/
           cat > dist/deb/DEBIAN/control <<CONTROL
           Package: nexus-download-manager
           Version: ${version#v}
@@ -218,6 +223,8 @@ jobs:
           cp dist/stage/usr/share/applications/nexus.desktop dist/AppDir/
           cp dist/stage/usr/share/icons/hicolor/scalable/apps/nexus.svg dist/AppDir/
           cp dist/stage/usr/share/icons/hicolor/scalable/apps/nexus.svg dist/AppDir/usr/share/icons/hicolor/scalable/apps/
+          mkdir -p dist/AppDir/usr/share/icons/hicolor/256x256/apps
+          cp dist/stage/usr/share/icons/hicolor/256x256/apps/nexus.png dist/AppDir/usr/share/icons/hicolor/256x256/apps/
           cat > dist/AppDir/AppRun <<'APPRUN'
           #!/bin/sh
           HERE="$(dirname "$(readlink -f "$0")")"
