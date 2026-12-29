@@ -21,7 +21,7 @@ use axum::{
     },
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{get, post},
 };
 use nexus_core::{DownloadStatus, RemoteManagementSettings};
 use serde::{Deserialize, Serialize};
