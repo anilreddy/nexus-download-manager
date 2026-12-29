@@ -309,9 +309,12 @@ impl Default for RemoteManagementSettings {
 
 impl RemoteManagementSettings {
     pub fn validate(&self) -> Result<(), ConfigValidationError> {
-        let address = self.listen_address.parse::<std::net::IpAddr>().map_err(|_| {
-            ConfigValidationError::InvalidRemoteListenAddress(self.listen_address.clone())
-        })?;
+        let address = self
+            .listen_address
+            .parse::<std::net::IpAddr>()
+            .map_err(|_| {
+                ConfigValidationError::InvalidRemoteListenAddress(self.listen_address.clone())
+            })?;
         if !self.allow_non_loopback && !address.is_loopback() {
             return Err(ConfigValidationError::RemoteExposureNotApproved);
         }

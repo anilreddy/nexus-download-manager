@@ -29,11 +29,7 @@ async fn javascript() -> Response {
 }
 
 async fn styles() -> Response {
-    (
-        [("content-type", "text/css; charset=utf-8")],
-        DASHBOARD_CSS,
-    )
-        .into_response()
+    ([("content-type", "text/css; charset=utf-8")], DASHBOARD_CSS).into_response()
 }
 
 #[cfg(test)]

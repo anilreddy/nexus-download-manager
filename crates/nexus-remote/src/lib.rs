@@ -23,8 +23,8 @@ pub use events::{DEFAULT_EVENT_CAPACITY, EventHub, ManagementEvent};
 pub use rate_limit::RateLimiter;
 pub use service::{RemoteError, RemoteService, RunningRemoteService};
 pub use types::{
-    CreateDownloadRequest, CreatedDownload, DownloadList, DownloadView, ManagementError,
-    ManagementHandler, MAX_BODY_BYTES, MAX_DOWNLOADS_PER_PAGE, OperationResponse, ServiceStatus,
+    CreateDownloadRequest, CreatedDownload, DownloadList, DownloadView, MAX_BODY_BYTES,
+    MAX_DOWNLOADS_PER_PAGE, ManagementError, ManagementHandler, OperationResponse, ServiceStatus,
     SettingsView, StatisticsView, ValidatedDownloadRequest,
 };
 
@@ -32,7 +32,12 @@ use axum::Router;
 
 /// Combine the authenticated API with the static, same-origin dashboard.
 /// Management endpoints never inherit permissive CORS headers.
-pub fn router(handler: std::sync::Arc<dyn ManagementHandler>, token: String, settings: nexus_core::RemoteManagementSettings, events: EventHub) -> Router {
+pub fn router(
+    handler: std::sync::Arc<dyn ManagementHandler>,
+    token: String,
+    settings: nexus_core::RemoteManagementSettings,
+    events: EventHub,
+) -> Router {
     let service = RemoteService::new(handler, settings, std::path::PathBuf::new(), events);
     dashboard_router().merge(service.router(token))
 }

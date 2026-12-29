@@ -127,14 +127,10 @@ impl ManagementHandler for DesktopRemoteHandler {
         let filename = request.filename.unwrap_or_else(|| "download".to_owned());
         let task = DownloadTask::new(filename, request.source, request.protocol, destination)
             .map_err(|_| ManagementError::Invalid("invalid download task".to_owned()))?;
-        let created = self
-            .engine
-            .create_task(task)
-            .await
-            .map_err(|error| {
-                tracing::warn!(error = %error, "remote download creation failed");
-                ManagementError::Failed
-            })?;
+        let created = self.engine.create_task(task).await.map_err(|error| {
+            tracing::warn!(error = %error, "remote download creation failed");
+            ManagementError::Failed
+        })?;
         self.refresh().await;
         Ok((created, false))
     }
@@ -159,12 +155,12 @@ impl ManagementHandler for DesktopRemoteHandler {
         let tasks = self.list_downloads().await?;
         let mut statistics = StatisticsView::from_tasks(&tasks);
         let speeds = self.engine.speed_details().await;
-        statistics.downloads.download_speed_bps = speeds.values().fold(0_u64, |total, rates| {
-            total.saturating_add(rates.0)
-        });
-        statistics.downloads.upload_speed_bps = speeds.values().fold(0_u64, |total, rates| {
-            total.saturating_add(rates.1)
-        });
+        statistics.downloads.download_speed_bps = speeds
+            .values()
+            .fold(0_u64, |total, rates| total.saturating_add(rates.0));
+        statistics.downloads.upload_speed_bps = speeds
+            .values()
+            .fold(0_u64, |total, rates| total.saturating_add(rates.1));
         Ok(statistics)
     }
 }
@@ -173,21 +169,24 @@ impl ManagementHandler for DesktopRemoteHandler {
 /// outside the canonical download root. Each component is checked before any
 /// further directory creation, which also protects against symlink races to a
 /// reasonable extent without granting arbitrary filesystem access.
-async fn resolve_destination(root: &Path, relative: Option<PathBuf>) -> Result<PathBuf, ManagementError> {
+async fn resolve_destination(
+    root: &Path,
+    relative: Option<PathBuf>,
+) -> Result<PathBuf, ManagementError> {
     let root = validate_destination(root).map_err(|_| {
         ManagementError::Invalid("the configured download root is unavailable".to_owned())
     })?;
-    let root = tokio::fs::canonicalize(root)
-        .await
-        .map_err(|_| ManagementError::Invalid("the download root cannot be canonicalized".to_owned()))?;
+    let root = tokio::fs::canonicalize(root).await.map_err(|_| {
+        ManagementError::Invalid("the download root cannot be canonicalized".to_owned())
+    })?;
     let Some(relative) = relative else {
         return Ok(root);
     };
     if relative.as_os_str().is_empty()
         || relative.is_absolute()
-        || relative.components().any(|component| {
-            !matches!(component, Component::Normal(_) | Component::CurDir)
-        })
+        || relative
+            .components()
+            .any(|component| !matches!(component, Component::Normal(_) | Component::CurDir))
     {
         return Err(ManagementError::invalid(
             "destination must be a safe relative path",
@@ -209,12 +208,12 @@ async fn resolve_destination(root: &Path, relative: Option<PathBuf>) -> Result<P
                 current = canonical;
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                tokio::fs::create_dir(&current)
-                    .await
-                    .map_err(|_| ManagementError::Invalid("destination cannot be created".to_owned()))?;
-                let canonical = tokio::fs::canonicalize(&current)
-                    .await
-                    .map_err(|_| ManagementError::Invalid("destination cannot be inspected".to_owned()))?;
+                tokio::fs::create_dir(&current).await.map_err(|_| {
+                    ManagementError::Invalid("destination cannot be created".to_owned())
+                })?;
+                let canonical = tokio::fs::canonicalize(&current).await.map_err(|_| {
+                    ManagementError::Invalid("destination cannot be inspected".to_owned())
+                })?;
                 if !canonical.starts_with(&root) {
                     return Err(ManagementError::invalid(
                         "destination escapes the download root",
@@ -360,9 +359,10 @@ mod tests {
     #[tokio::test]
     async fn destination_resolution_creates_only_relative_subdirectories() {
         let directory = tempfile::tempdir().unwrap();
-        let resolved = resolve_destination(directory.path(), Some(PathBuf::from("nested/downloads")))
-            .await
-            .unwrap();
+        let resolved =
+            resolve_destination(directory.path(), Some(PathBuf::from("nested/downloads")))
+                .await
+                .unwrap();
         assert!(resolved.starts_with(directory.path()));
         assert!(resolved.is_dir());
     }
@@ -370,12 +370,16 @@ mod tests {
     #[tokio::test]
     async fn destination_resolution_rejects_parent_and_absolute_paths() {
         let directory = tempfile::tempdir().unwrap();
-        assert!(resolve_destination(directory.path(), Some(PathBuf::from("../outside")))
-            .await
-            .is_err());
-        assert!(resolve_destination(directory.path(), Some(PathBuf::from("/tmp/outside")))
-            .await
-            .is_err());
+        assert!(
+            resolve_destination(directory.path(), Some(PathBuf::from("../outside")))
+                .await
+                .is_err()
+        );
+        assert!(
+            resolve_destination(directory.path(), Some(PathBuf::from("/tmp/outside")))
+                .await
+                .is_err()
+        );
     }
 
     #[cfg(unix)]
@@ -384,8 +388,10 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let outside = tempfile::tempdir().unwrap();
         std::os::unix::fs::symlink(outside.path(), directory.path().join("escape")).unwrap();
-        assert!(resolve_destination(directory.path(), Some(PathBuf::from("escape/file")))
-            .await
-            .is_err());
+        assert!(
+            resolve_destination(directory.path(), Some(PathBuf::from("escape/file")))
+                .await
+                .is_err()
+        );
     }
 }

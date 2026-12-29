@@ -639,7 +639,11 @@ impl NexusView {
             )
             .child(div().text_sm().child("Listening IP address"))
             .child(Input::new(&self.remote_address_input).w_full())
-            .child(div().text_sm().child("Listening port (0 selects an available port)"))
+            .child(
+                div()
+                    .text_sm()
+                    .child("Listening port (0 selects an available port)"),
+            )
             .child(Input::new(&self.remote_port_input).w_full())
             .child(
                 Checkbox::new("remote-management-allow-non-loopback")
@@ -663,7 +667,10 @@ impl NexusView {
                     .child(format!(
                         "Service: {} · {}",
                         self.remote.state.as_str(),
-                        self.remote.listen_address.as_deref().unwrap_or("not listening")
+                        self.remote
+                            .listen_address
+                            .as_deref()
+                            .unwrap_or("not listening")
                     )),
             );
         if let Some(dashboard_url) = &self.remote.dashboard_url {

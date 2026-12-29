@@ -45,7 +45,9 @@ impl CreateDownloadRequest {
             || self.source.len() > MAX_SOURCE_BYTES
             || self.source.chars().any(char::is_control)
         {
-            return Err(ManagementError::invalid("source is empty, too long, or contains controls"));
+            return Err(ManagementError::invalid(
+                "source is empty, too long, or contains controls",
+            ));
         }
         if self.source.starts_with("file:") {
             return Err(ManagementError::invalid(
@@ -74,8 +76,14 @@ impl CreateDownloadRequest {
                 ));
             }
         }
-        let filename = self.filename.map(|filename| validate_filename(&filename)).transpose()?;
-        let destination = self.destination.map(validate_relative_destination).transpose()?;
+        let filename = self
+            .filename
+            .map(|filename| validate_filename(&filename))
+            .transpose()?;
+        let destination = self
+            .destination
+            .map(validate_relative_destination)
+            .transpose()?;
         Ok(ValidatedDownloadRequest {
             source: self.source,
             filename,
@@ -331,7 +339,10 @@ mod tests {
             destination: None,
             protocol: None,
         };
-        assert!(matches!(request.validate(), Err(ManagementError::Invalid(_))));
+        assert!(matches!(
+            request.validate(),
+            Err(ManagementError::Invalid(_))
+        ));
 
         let request = CreateDownloadRequest {
             source: "https://example.com/file.zip".to_owned(),
@@ -339,7 +350,10 @@ mod tests {
             destination: Some(PathBuf::from("../outside")),
             protocol: None,
         };
-        assert!(matches!(request.validate(), Err(ManagementError::Invalid(_))));
+        assert!(matches!(
+            request.validate(),
+            Err(ManagementError::Invalid(_))
+        ));
     }
 
     #[test]

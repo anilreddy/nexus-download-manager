@@ -12,10 +12,7 @@ use std::{
     sync::Arc,
 };
 use thiserror::Error;
-use tokio::{
-    net::TcpListener,
-    sync::watch,
-};
+use tokio::{net::TcpListener, sync::watch};
 
 #[derive(Debug, Error)]
 pub enum RemoteError {
@@ -89,7 +86,9 @@ impl RemoteService {
             .settings
             .listen_address
             .parse::<IpAddr>()
-            .map_err(|_| RemoteError::InvalidConfiguration("listen address is not an IP literal".to_owned()))?;
+            .map_err(|_| {
+                RemoteError::InvalidConfiguration("listen address is not an IP literal".to_owned())
+            })?;
         let token = load_or_create_token(&self.token_path)?;
         let listener = TcpListener::bind((ip, self.settings.port)).await?;
         let address = listener.local_addr()?;

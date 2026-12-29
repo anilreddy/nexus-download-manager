@@ -116,7 +116,11 @@ impl NexusView {
             state.set_value(String::new(), window, cx);
         });
         remote_address_input.update(cx, |state, cx| {
-            state.set_value(settings.remote_management.listen_address.clone(), window, cx);
+            state.set_value(
+                settings.remote_management.listen_address.clone(),
+                window,
+                cx,
+            );
         });
         remote_port_input.update(cx, |state, cx| {
             state.set_value(settings.remote_management.port.to_string(), window, cx);
@@ -624,7 +628,8 @@ impl NexusView {
         let port = match port_text.trim().parse::<u16>() {
             Ok(port) => port,
             Err(_) => {
-                self.error = Some("Remote management port must be a number from 0 to 65535.".to_owned());
+                self.error =
+                    Some("Remote management port must be a number from 0 to 65535.".to_owned());
                 cx.notify();
                 return;
             }

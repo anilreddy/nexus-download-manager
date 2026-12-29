@@ -93,7 +93,10 @@ impl EventHub {
     /// monotonic so clients never mistake a new service for an old stream.
     pub fn reopen(&self) {
         self.shutdown.send_replace(false);
-        let mut history = self.history.lock().unwrap_or_else(|error| error.into_inner());
+        let mut history = self
+            .history
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         history.events.clear();
     }
 
@@ -116,7 +119,10 @@ impl EventHub {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         event.id = id;
         {
-            let mut history = self.history.lock().unwrap_or_else(|error| error.into_inner());
+            let mut history = self
+                .history
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
             if history.events.len() == history.capacity {
                 history.events.pop_front();
             }
@@ -129,9 +135,15 @@ impl EventHub {
 
     /// Return replayable events and a live receiver. `last_id = 0` requests only
     /// live events; a reconnecting client can supply its last received ID.
-    pub fn subscribe_after(&self, last_id: u64) -> (Vec<ManagementEvent>, broadcast::Receiver<ManagementEvent>) {
+    pub fn subscribe_after(
+        &self,
+        last_id: u64,
+    ) -> (Vec<ManagementEvent>, broadcast::Receiver<ManagementEvent>) {
         let replay = {
-            let history = self.history.lock().unwrap_or_else(|error| error.into_inner());
+            let history = self
+                .history
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
             history
                 .events
                 .iter()

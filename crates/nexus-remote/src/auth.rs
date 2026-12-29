@@ -1,8 +1,7 @@
 use ring::rand::{SecureRandom as _, SystemRandom};
 use serde::{Deserialize, Serialize};
 use std::{
-    fmt,
-    fs,
+    fmt, fs,
     io::Write as _,
     net::SocketAddr,
     path::{Path, PathBuf},
@@ -60,9 +59,8 @@ impl RemoteConnection {
             fs::create_dir_all(parent)?;
         }
         let temporary = temporary_path(path);
-        let bytes = serde_json::to_vec(self).map_err(|error| {
-            std::io::Error::new(std::io::ErrorKind::InvalidData, error)
-        })?;
+        let bytes = serde_json::to_vec(self)
+            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
         let write_result = (|| {
             let mut options = fs::OpenOptions::new();
             options.write(true).create_new(true);

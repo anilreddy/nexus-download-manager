@@ -183,10 +183,7 @@ impl WorkerEngines {
             for (id, statistics) in torrent.statistics().await {
                 details.insert(
                     id,
-                    (
-                        statistics.download_speed_bps,
-                        statistics.upload_speed_bps,
-                    ),
+                    (statistics.download_speed_bps, statistics.upload_speed_bps),
                 );
             }
         }

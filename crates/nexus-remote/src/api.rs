@@ -3,8 +3,8 @@ use crate::{
     events::{EventHub, ManagementEvent},
     rate_limit::RateLimiter,
     types::{
-        CreatedDownload, DownloadList, DownloadView, ManagementError, ManagementHandler,
-        MAX_BODY_BYTES, MAX_DOWNLOADS_PER_PAGE, OperationResponse, ServiceStatus, SettingsView,
+        CreatedDownload, DownloadList, DownloadView, MAX_BODY_BYTES, MAX_DOWNLOADS_PER_PAGE,
+        ManagementError, ManagementHandler, OperationResponse, ServiceStatus, SettingsView,
         StatisticsView,
     },
 };
@@ -25,12 +25,7 @@ use axum::{
 };
 use nexus_core::{DownloadStatus, RemoteManagementSettings};
 use serde::{Deserialize, Serialize};
-use std::{
-    convert::Infallible,
-    net::SocketAddr,
-    sync::Arc,
-    time::Instant,
-};
+use std::{convert::Infallible, net::SocketAddr, sync::Arc, time::Instant};
 use uuid::Uuid;
 
 #[derive(Clone)]
@@ -89,7 +84,10 @@ impl ApiError {
     fn detail(&self) -> ErrorDetail {
         let (code, message) = match self {
             Self::Unauthorized => ("unauthorized", "authentication is required".to_owned()),
-            Self::Forbidden => ("forbidden", "cross-origin browser access is not allowed".to_owned()),
+            Self::Forbidden => (
+                "forbidden",
+                "cross-origin browser access is not allowed".to_owned(),
+            ),
             Self::PayloadTooLarge => ("payload_too_large", "request body is too large".to_owned()),
             Self::Invalid(message) => ("invalid_request", message.clone()),
             Self::RateLimited => ("rate_limited", "too many requests; retry later".to_owned()),
@@ -144,7 +142,10 @@ fn query_rejection(_rejection: QueryRejection) -> ApiError {
 pub(crate) fn api_router(state: Arc<ApiState>) -> Router {
     Router::new()
         .route("/api/v1/health", get(health))
-        .route("/api/v1/downloads", get(list_downloads).post(create_download))
+        .route(
+            "/api/v1/downloads",
+            get(list_downloads).post(create_download),
+        )
         .route("/api/v1/downloads/{id}", get(get_download))
         .route("/api/v1/downloads/{id}/pause", post(pause_download))
         .route("/api/v1/downloads/{id}/resume", post(resume_download))
@@ -154,10 +155,7 @@ pub(crate) fn api_router(state: Arc<ApiState>) -> Router {
         .route("/api/v1/events", get(events))
         .route("/api/v1/openapi.json", get(openapi))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
-        .layer(middleware::from_fn_with_state(
-            state.clone(),
-            rate_limit,
-        ))
+        .layer(middleware::from_fn_with_state(state.clone(), rate_limit))
         .layer(middleware::from_fn_with_state(state.clone(), authenticate))
         .layer(middleware::from_fn(origin_guard))
         .with_state(state)
@@ -306,7 +304,9 @@ async fn get_download(
     let task = state.handler.get_download(id).await?;
     let speeds = state.handler.download_speeds().await?;
     let (download, upload) = speeds.get(&id).copied().unwrap_or((0, 0));
-    Ok(Json(DownloadView::from_task(&task).with_speeds(download, upload)))
+    Ok(Json(
+        DownloadView::from_task(&task).with_speeds(download, upload),
+    ))
 }
 
 async fn create_download(
@@ -360,9 +360,7 @@ fn parse_id(value: &str) -> Result<Uuid, ApiError> {
     Uuid::parse_str(value).map_err(|_| ApiError::Invalid("download id is invalid".to_owned()))
 }
 
-async fn statistics(
-    State(state): State<Arc<ApiState>>,
-) -> Result<Json<StatisticsView>, ApiError> {
+async fn statistics(State(state): State<Arc<ApiState>>) -> Result<Json<StatisticsView>, ApiError> {
     let mut statistics = state.handler.statistics().await?;
     statistics.service_uptime_seconds = state.started_at.elapsed().as_secs();
     Ok(Json(statistics))
@@ -382,7 +380,9 @@ async fn events(
     query: Result<Query<EventsQuery>, QueryRejection>,
 ) -> Result<Response, ApiError> {
     let Query(query) = query.map_err(query_rejection)?;
-    let (replay, mut receiver) = state.events.subscribe_after(query.last_event_id.unwrap_or(0));
+    let (replay, mut receiver) = state
+        .events
+        .subscribe_after(query.last_event_id.unwrap_or(0));
     let mut shutdown = state.events.subscribe_shutdown();
     let stream = async_stream::stream! {
         for event in replay {
@@ -414,17 +414,18 @@ async fn events(
     response
         .headers_mut()
         .insert(CACHE_CONTROL, HeaderValue::from_static("no-cache"));
-    response.headers_mut().insert(
-        "x-accel-buffering",
-        HeaderValue::from_static("no"),
-    );
+    response
+        .headers_mut()
+        .insert("x-accel-buffering", HeaderValue::from_static("no"));
     Ok(response)
 }
 
 fn encode_event(event: &ManagementEvent) -> Bytes {
-    let data = serde_json::to_string(event)
-        .unwrap_or_else(|_| "{\"kind\":\"error\"}".to_owned());
-    Bytes::from(format!("id: {}\nevent: {}\ndata: {}\n\n", event.id, event.kind, data))
+    let data = serde_json::to_string(event).unwrap_or_else(|_| "{\"kind\":\"error\"}".to_owned());
+    Bytes::from(format!(
+        "id: {}\nevent: {}\ndata: {}\n\n",
+        event.id, event.kind, data
+    ))
 }
 
 async fn openapi() -> Response {
@@ -532,7 +533,12 @@ mod tests {
         api_router(state)
     }
 
-    fn request(method: &str, uri: &str, body: &str, authenticated: bool) -> axum::http::Request<Body> {
+    fn request(
+        method: &str,
+        uri: &str,
+        body: &str,
+        authenticated: bool,
+    ) -> axum::http::Request<Body> {
         let mut builder = axum::http::Request::builder()
             .method(method)
             .uri(uri)

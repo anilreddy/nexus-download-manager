@@ -493,9 +493,8 @@ async fn worker_session(
                 state: RemoteConnectionState::Error,
                 ..RemoteConnectionStatus::default()
             };
-            state.error = Some(
-                "Remote management could not start; no listener is exposed.".to_owned(),
-            );
+            state.error =
+                Some("Remote management could not start; no listener is exposed.".to_owned());
         }
     }
     if !publish_state(snapshots, &state) {
@@ -727,8 +726,9 @@ async fn handle_command(
                             state: RemoteConnectionState::Error,
                             ..RemoteConnectionStatus::default()
                         };
-                        state.error =
-                            Some("Remote management configuration could not be applied.".to_owned());
+                        state.error = Some(
+                            "Remote management configuration could not be applied.".to_owned(),
+                        );
                     }
                 }
                 let downloads = DownloadsConfig::from_settings(&state.settings);
@@ -1046,25 +1046,11 @@ async fn apply_event(
 ) {
     let (kind, status, speed) = match &event.kind {
         EngineEventKind::Progress { speed_bps, .. } => ("progress", None, *speed_bps),
-        EngineEventKind::StatusChanged { status } => {
-            ("status_changed", Some(*status), 0)
-        }
-        EngineEventKind::Error { .. } => {
-            ("error", Some(nexus_core::DownloadStatus::Failed), 0)
-        }
-        EngineEventKind::Completed => (
-            "completed",
-            Some(nexus_core::DownloadStatus::Completed),
-            0,
-        ),
+        EngineEventKind::StatusChanged { status } => ("status_changed", Some(*status), 0),
+        EngineEventKind::Error { .. } => ("error", Some(nexus_core::DownloadStatus::Failed), 0),
+        EngineEventKind::Completed => ("completed", Some(nexus_core::DownloadStatus::Completed), 0),
     };
-    let mut remote_event = ManagementEvent::new(
-        Some(event.task_id),
-        kind,
-        status,
-        speed,
-        0,
-    );
+    let mut remote_event = ManagementEvent::new(Some(event.task_id), kind, status, speed, 0);
     remote_event.occurred_at = event.occurred_at;
     remote_events.publish(remote_event);
 
