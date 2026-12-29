@@ -1,0 +1,22 @@
+name: Temporary Phase 6 formatter
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  format:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: 1.100.0
+          components: rustfmt
+      - name: Format workspace sources
+        run: cargo fmt --all
+      - name: Upload formatted sources for review
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: nexus-phase6-format
+          path: crates/
+          if-no-files-found: error
