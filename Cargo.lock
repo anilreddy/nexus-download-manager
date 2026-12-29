@@ -781,6 +781,7 @@ checksum = "31b698c5f9a010f6573133b09e0de5408834d0c82f8d7475a89fc1867a71cd90"
 dependencies = [
  "axum-core",
  "bytes",
+ "form_urlencoded",
  "futures-util",
  "http",
  "http-body",
@@ -794,6 +795,9 @@ dependencies = [
  "percent-encoding",
  "pin-project-lite",
  "serde_core",
+ "serde_json",
+ "serde_path_to_error",
+ "serde_urlencoded",
  "sync_wrapper",
  "tokio",
  "tower",
@@ -932,9 +936,9 @@ dependencies = [
 
 [[package]]
 name = "bitstream-io"
-version = "4.10.0"
+version = "4.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7eff00be299a18769011411c9def0d827e8f2d7bf0c3dbf53633147a8867fd1f"
+checksum = "faa60c943e9dd544ef921049ea5050d57b00d3ae3699bc200eb92ef3328c15ed"
 dependencies = [
  "no_std_io2",
 ]
@@ -5391,8 +5395,10 @@ name = "nexus"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "gpui-kit",
  "image",
+ "nexus-browser",
  "nexus-core",
  "nexus-http",
  "nexus-platform",
@@ -5406,10 +5412,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexus-browser"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "nexus-core",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.27",
+ "tokio",
+ "tower",
+ "tracing",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "nexus-core"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "jiff 0.2.46",
  "serde",
  "serde_json",
  "tempfile",
@@ -5443,6 +5467,7 @@ name = "nexus-platform"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "notify-rust",
  "tempfile",
  "thiserror 2.0.27",
  "tokio",
@@ -8967,6 +8992,7 @@ dependencies = [
  "tokio",
  "tower-layer",
  "tower-service",
+ "tracing",
 ]
 
 [[package]]

@@ -70,10 +70,12 @@ validated by these builds.
 - Atomic rename behavior differs by operating system and filesystem. The HTTP
   engine relies on Rust's platform rename implementation rather than maintaining
   a separate Windows backup/restore protocol.
-- The notification port currently has a tracing-only sink; it is not proof of
-  native operating-system notification delivery.
+- The notification port has a native `notify-rust` sink and a tracing
+  diagnostic fallback. Native delivery still needs hands-on acceptance on
+  each supported desktop; compilation does not prove delivery.
 - Native windowing and rendering dependencies come through GPUI Kit; use the
-  platform prerequisites listed above.
+  platform prerequisites listed above. Native auto-start and login-window
+  visibility remain follow-up work.
 
 ## Classic Dense presentation
 

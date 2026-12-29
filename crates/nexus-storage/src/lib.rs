@@ -6,7 +6,9 @@
 #![forbid(unsafe_code)]
 
 mod database;
+mod phase4;
 mod repository;
 
 pub use database::{Database, StorageError};
+pub use phase4::Phase4Repository;
 pub use repository::{DownloadRepository, SettingsRepository, StoredTorrentMetadata};

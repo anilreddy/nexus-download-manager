@@ -1,16 +1,23 @@
-use crate::engines::WorkerEngines;
+use crate::{
+    browser::{BrowserRuntime, DesktopBrowserHandler},
+    engines::WorkerEngines,
+    notifications::NotificationService,
+    scheduling::run_due_schedules,
+};
 use anyhow::Context as _;
 use gpui_kit::{
     AppContext as _, KeyBinding, TaskExt as _, WindowBackgroundAppearance, WindowBounds,
     WindowOptions, px, size,
 };
 use nexus_core::{
-    AppConfig, DownloadTask, DownloadsConfig, EngineEvent, EngineEventKind, LogLevel, UserSettings,
-    bounded_event_channel,
+    AppConfig, DownloadTask, DownloadsConfig, EngineEvent, EngineEventKind, LogLevel,
+    NotificationCategory, Phase4Settings, Schedule, Timestamp, UserSettings, bounded_event_channel,
 };
 use nexus_http::HttpEngine;
-use nexus_platform::{FileSystem as _, LocalApplicationPaths, LocalFileSystem};
-use nexus_storage::{Database, DownloadRepository, SettingsRepository};
+use nexus_platform::{
+    FileSystem as _, LocalApplicationPaths, LocalFileSystem, NativeNotificationSink,
+};
+use nexus_storage::{Database, DownloadRepository, Phase4Repository, SettingsRepository};
 use nexus_torrent::TorrentEngine;
 use nexus_ui::{NexusView, SettingsSaveResult, UiCommand, UiCommandSink, UiSnapshot};
 use std::collections::HashMap;
@@ -58,6 +65,7 @@ pub fn run() -> anyhow::Result<()> {
     let (command_sender, command_receiver) = mpsc::channel(32);
     let (snapshot_sender, snapshot_receiver) = watch::channel(UiSnapshot::demo());
     let (shutdown_sender, shutdown_receiver) = watch::channel(false);
+    let browser_command_sender = command_sender.clone();
     let bridge = Arc::new(CommandBridge {
         sender: command_sender,
         shutdown: shutdown_sender,
@@ -75,6 +83,7 @@ pub fn run() -> anyhow::Result<()> {
                 command_receiver,
                 snapshot_sender,
                 shutdown_receiver,
+                browser_command_sender,
             ));
         })
         .context("could not start the NEXUS worker")?;
@@ -142,6 +151,8 @@ pub fn run() -> anyhow::Result<()> {
 struct WorkerState {
     settings: UserSettings,
     tasks: Vec<DownloadTask>,
+    schedules: Vec<Schedule>,
+    phase4_settings: Phase4Settings,
     speeds: HashMap<Uuid, u64>,
     total_speed_bps: u64,
     notice: Option<String>,
@@ -151,7 +162,8 @@ struct WorkerState {
 
 impl WorkerState {
     fn snapshot(&self) -> UiSnapshot {
-        let mut snapshot = UiSnapshot::loaded(self.settings.clone(), self.tasks.clone());
+        let mut snapshot = UiSnapshot::loaded(self.settings.clone(), self.tasks.clone())
+            .with_phase4(self.schedules.clone(), self.phase4_settings.clone());
         snapshot.speeds = self.speeds.clone();
         snapshot.total_speed_bps = self.total_speed_bps;
         snapshot.notice = self.notice.clone();
@@ -166,6 +178,7 @@ async fn worker_main(
     mut commands: mpsc::Receiver<UiCommand>,
     snapshots: watch::Sender<UiSnapshot>,
     mut shutdown: watch::Receiver<bool>,
+    browser_commands: mpsc::Sender<UiCommand>,
 ) {
     let (mut settings, mut warning) = load_configuration(&paths);
     let database = match Database::connect(paths.database_file()).await {
@@ -192,6 +205,7 @@ async fn worker_main(
     };
     let settings_repository = SettingsRepository::new(database.clone());
     let download_repository = Arc::new(DownloadRepository::new(database.clone()));
+    let phase4_repository = Phase4Repository::new(database.clone());
 
     match settings_repository.get_settings().await {
         Ok(Some(saved)) => settings = saved,
@@ -202,6 +216,21 @@ async fn worker_main(
                 Some("Saved settings could not be read; file defaults are in use.".to_owned());
         }
     }
+    let phase4_settings = match phase4_repository.get_settings().await {
+        Ok(Some(saved)) => saved,
+        Ok(None) => Phase4Settings::default(),
+        Err(error) => {
+            tracing::warn!(error = %error, "Phase 4 settings could not be loaded");
+            warning.get_or_insert_with(|| {
+                "Phase 4 preferences could not be loaded; defaults are in use.".to_owned()
+            });
+            Phase4Settings::default()
+        }
+    };
+    let notifications = Arc::new(NotificationService::new(
+        Arc::new(NativeNotificationSink),
+        phase4_settings.notifications.clone(),
+    ));
     init_logging(settings.log_level);
     ensure_default_directory(&mut settings);
     let downloads_config = DownloadsConfig::from_settings(&settings);
@@ -242,7 +271,7 @@ async fn worker_main(
         }
     };
     let engine = match WorkerEngines::new(http_engine, torrent_engine) {
-        Ok(engine) => engine,
+        Ok(engine) => Arc::new(engine),
         Err(error) => {
             tracing::error!(error = %error, "download engine registry could not be initialized");
             publish_failure(
@@ -296,15 +325,50 @@ async fn worker_main(
         }
     }
 
+    let schedules = match phase4_repository.list_schedules().await {
+        Ok(schedules) => schedules,
+        Err(error) => {
+            tracing::warn!(error = %error, "Saved schedules could not be loaded");
+            warning.get_or_insert_with(|| "Some saved schedules could not be loaded.".to_owned());
+            Vec::new()
+        }
+    };
+
+    let browser_handler = Arc::new(DesktopBrowserHandler::new(
+        engine.clone(),
+        download_repository.clone(),
+        phase4_repository.clone(),
+        settings.default_directory.clone(),
+        browser_commands,
+    ));
+    let mut browser_runtime = BrowserRuntime::new(
+        paths.root().join("browser-token"),
+        paths.root().join("browser-connection.json"),
+    );
+
     let mut state = WorkerState {
         settings,
         tasks,
+        schedules,
+        phase4_settings,
         speeds: HashMap::new(),
         total_speed_bps: 0,
         notice: warning,
         error: None,
         settings_save: None,
     };
+    if let Err(error) = browser_runtime
+        .configure(&state.phase4_settings, browser_handler.clone())
+        .await
+    {
+        tracing::warn!(error = %error, "Browser bridge could not start");
+        state.phase4_settings.browser_integration_enabled = false;
+        state.error =
+            Some("Browser integration could not start; the preference was disabled.".to_owned());
+        let _ = phase4_repository
+            .save_settings(&state.phase4_settings)
+            .await;
+    }
     if !publish_state(&snapshots, &state) {
         let _ = engine.shutdown().await;
         database.close().await;
@@ -312,19 +376,44 @@ async fn worker_main(
     }
 
     let mut last_publish = Instant::now();
+    let mut schedule_ticks = tokio::time::interval(Duration::from_secs(1));
+    schedule_ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tokio::select! {
             command = next_command(&mut commands, &mut shutdown) => {
                 let Some(command) = command else { break };
-                if handle_command(
-                    command,
-                    &mut state,
-                    &settings_repository,
-                    &download_repository,
-                    &engine,
-                )
-                .await {
+                let mut context = CommandContext {
+                    settings_repository: &settings_repository,
+                    download_repository: download_repository.as_ref(),
+                    engine: engine.as_ref(),
+                    phase4_repository: &phase4_repository,
+                    notifications: notifications.as_ref(),
+                    browser_runtime: &mut browser_runtime,
+                    browser_handler: &browser_handler,
+                };
+                if handle_command(command, &mut state, &mut context).await {
                     break;
+                }
+                if !publish_state(&snapshots, &state) {
+                    break;
+                }
+                last_publish = Instant::now();
+            }
+            _ = schedule_ticks.tick() => {
+                let now = Timestamp::now();
+                if let Err(error) = run_due_schedules(
+                    &mut state.schedules,
+                    now,
+                    &engine,
+                    &state.tasks,
+                    download_repository.as_ref(),
+                    &phase4_repository,
+                    u32::from(state.settings.max_concurrent_downloads),
+                )
+                .await
+                {
+                    tracing::warn!(error = %error, "Scheduled action failed");
+                    state.notice = Some("A scheduled action could not be completed.".to_owned());
                 }
                 if !publish_state(&snapshots, &state) {
                     break;
@@ -333,7 +422,13 @@ async fn worker_main(
             }
             event = event_receiver.recv() => {
                 let Some(event) = event else { break };
-                apply_event(&mut state, event);
+                apply_event(
+                    &mut state,
+                    event,
+                    &notifications,
+                    download_repository.as_ref(),
+                )
+                .await;
                 // Throttle snapshot publication to the UI update interval;
                 // the view always receives the latest state, never a queue.
                 let interval = Duration::from_millis(
@@ -350,19 +445,35 @@ async fn worker_main(
             }
         }
     }
+    browser_runtime.stop();
     let _ = engine.shutdown().await;
     database.close().await;
     tracing::info!("NEXUS worker shut down");
+}
+
+struct CommandContext<'a> {
+    settings_repository: &'a SettingsRepository,
+    download_repository: &'a DownloadRepository,
+    engine: &'a WorkerEngines,
+    phase4_repository: &'a Phase4Repository,
+    notifications: &'a NotificationService,
+    browser_runtime: &'a mut BrowserRuntime,
+    browser_handler: &'a Arc<DesktopBrowserHandler>,
 }
 
 /// Handle one UI command. Returns true when the worker should stop.
 async fn handle_command(
     command: UiCommand,
     state: &mut WorkerState,
-    settings_repository: &SettingsRepository,
-    download_repository: &DownloadRepository,
-    engine: &WorkerEngines,
+    context: &mut CommandContext<'_>,
 ) -> bool {
+    let settings_repository = context.settings_repository;
+    let download_repository = context.download_repository;
+    let engine = context.engine;
+    let phase4_repository = context.phase4_repository;
+    let notifications = context.notifications;
+    let browser_runtime = &mut *context.browser_runtime;
+    let browser_handler = context.browser_handler;
     state.settings_save = None;
     state.error = None;
     match command {
@@ -373,6 +484,9 @@ async fn handle_command(
             Ok(()) => {
                 state.settings = next;
                 ensure_default_directory(&mut state.settings);
+                browser_handler
+                    .set_default_directory(state.settings.default_directory.clone())
+                    .await;
                 let downloads = DownloadsConfig::from_settings(&state.settings);
                 let torrent = state.settings.torrent.clone();
                 let result = engine.apply_settings(&downloads, &torrent).await;
@@ -397,6 +511,70 @@ async fn handle_command(
                 state.error = Some("Settings could not be saved.".to_owned());
             }
         },
+        UiCommand::SavePhase4Settings { settings } => {
+            match phase4_repository.save_settings(&settings).await {
+                Ok(()) => {
+                    match browser_runtime
+                        .configure(&settings, browser_handler.clone())
+                        .await
+                    {
+                        Ok(_) => {
+                            notifications
+                                .set_preferences(settings.notifications.clone())
+                                .await;
+                            state.phase4_settings = settings;
+                            state.notice = Some("Phase 4 preferences saved.".to_owned());
+                        }
+                        Err(error) => {
+                            tracing::warn!(error = %error, "Could not configure browser bridge");
+                            browser_runtime.stop();
+                            let mut fallback = settings;
+                            fallback.browser_integration_enabled = false;
+                            if let Err(save_error) =
+                                phase4_repository.save_settings(&fallback).await
+                            {
+                                tracing::warn!(error = %save_error, "Could not disable browser preference");
+                            }
+                            notifications
+                                .set_preferences(fallback.notifications.clone())
+                                .await;
+                            state.phase4_settings = fallback;
+                            state.error = Some(
+                                "Browser bridge could not start; browser integration was disabled."
+                                    .to_owned(),
+                            );
+                        }
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(error = %error, "Could not save Phase 4 settings");
+                    state.error = Some("Phase 4 preferences could not be saved.".to_owned());
+                }
+            }
+        }
+        UiCommand::UpdateSchedule(schedule) => {
+            let mut schedule = *schedule;
+            schedule.updated_at = Timestamp::now();
+            match phase4_repository.update_schedule(&schedule).await {
+                Ok(true) => {
+                    if let Some(saved) = state
+                        .schedules
+                        .iter_mut()
+                        .find(|saved| saved.id == schedule.id)
+                    {
+                        *saved = schedule;
+                    }
+                    state.notice = Some("Schedule updated.".to_owned());
+                }
+                Ok(false) => {
+                    state.error = Some("The requested schedule was not found.".to_owned());
+                }
+                Err(error) => {
+                    tracing::warn!(error = %error, "Could not update schedule");
+                    state.error = Some("The schedule could not be updated.".to_owned());
+                }
+            }
+        }
         UiCommand::CreateTask(task) => {
             let task = *task;
             match engine.create_task(task).await {
@@ -408,6 +586,13 @@ async fn handle_command(
                     tracing::warn!(error = %error, "Could not start download");
                     state.error = Some(format!("Download could not start: {error}"));
                 }
+            }
+        }
+        UiCommand::TaskCreated(task) => {
+            let task = *task;
+            if !state.tasks.iter().any(|saved| saved.id == task.id) {
+                state.tasks.push(task);
+                state.notice = Some("Browser download added.".to_owned());
             }
         }
         UiCommand::PauseTask(id) => {
@@ -451,34 +636,82 @@ async fn handle_command(
     false
 }
 
-fn apply_event(state: &mut WorkerState, event: EngineEvent) {
-    let Some(task) = state.tasks.iter_mut().find(|task| task.id == event.task_id) else {
-        return;
-    };
-    match event.kind {
-        EngineEventKind::Progress {
-            downloaded_bytes,
-            total_size,
-            ..
-        } => {
-            task.downloaded_bytes = downloaded_bytes;
-            task.total_size = total_size;
-            task.updated_at = nexus_core::Timestamp::now();
-        }
-        EngineEventKind::StatusChanged { status } => {
-            task.status = status;
-            task.updated_at = nexus_core::Timestamp::now();
-        }
-        EngineEventKind::Error { error } => {
-            task.error = Some(error);
-            task.updated_at = nexus_core::Timestamp::now();
-        }
-        EngineEventKind::Completed => {
-            task.status = nexus_core::DownloadStatus::Completed;
-            task.downloaded_bytes = task.total_size;
-            task.updated_at = nexus_core::Timestamp::now();
+async fn apply_event(
+    state: &mut WorkerState,
+    event: EngineEvent,
+    notifications: &NotificationService,
+    download_repository: &DownloadRepository,
+) {
+    // Browser submissions are created on a transport task, so their first
+    // engine event can arrive before the TaskCreated UI command. Reconcile
+    // missing rows from SQLite rather than dropping those events.
+    if !state.tasks.iter().any(|task| task.id == event.task_id) {
+        match download_repository.get_task(event.task_id).await {
+            Ok(Some(task)) => state.tasks.push(task),
+            Ok(None) => return,
+            Err(error) => {
+                tracing::warn!(error = %error, "Could not recover task for engine event");
+                return;
+            }
         }
     }
+    let category = match &event.kind {
+        EngineEventKind::Completed => Some(NotificationCategory::DownloadCompleted),
+        EngineEventKind::Error { .. } => Some(NotificationCategory::DownloadFailed),
+        EngineEventKind::StatusChanged {
+            status: nexus_core::DownloadStatus::Completed,
+        } => Some(NotificationCategory::DownloadCompleted),
+        EngineEventKind::StatusChanged {
+            status: nexus_core::DownloadStatus::Failed,
+        } => Some(NotificationCategory::DownloadFailed),
+        _ => None,
+    };
+    let (category, filename) = {
+        let Some(task) = state.tasks.iter_mut().find(|task| task.id == event.task_id) else {
+            return;
+        };
+        match event.kind {
+            EngineEventKind::Progress {
+                downloaded_bytes,
+                total_size,
+                ..
+            } => {
+                task.downloaded_bytes = downloaded_bytes;
+                task.total_size = total_size;
+                task.updated_at = Timestamp::now();
+            }
+            EngineEventKind::StatusChanged { status } => {
+                task.status = status;
+                task.updated_at = Timestamp::now();
+            }
+            EngineEventKind::Error { error } => {
+                task.status = nexus_core::DownloadStatus::Failed;
+                task.error = Some(error);
+                task.updated_at = Timestamp::now();
+            }
+            EngineEventKind::Completed => {
+                task.status = nexus_core::DownloadStatus::Completed;
+                task.downloaded_bytes = task.total_size;
+                task.updated_at = Timestamp::now();
+            }
+        }
+        (category, task.filename.clone())
+    };
+    let Some(category) = category else {
+        return;
+    };
+    let (title, message) = match category {
+        NotificationCategory::DownloadCompleted => (
+            "Download completed".to_owned(),
+            format!("{filename} completed"),
+        ),
+        NotificationCategory::DownloadFailed => (
+            "Download failed".to_owned(),
+            format!("{filename} could not be downloaded"),
+        ),
+        _ => return,
+    };
+    notifications.show(category, &title, &message).await;
 }
 
 fn init_logging(level: LogLevel) {

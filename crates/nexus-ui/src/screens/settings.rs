@@ -9,7 +9,7 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{AnyElement, Context, IntoElement, ParentElement as _, Styled as _, div, px};
-use nexus_core::{LogLevel, ThemePreference};
+use nexus_core::{LogLevel, NotificationCategory, ThemePreference};
 
 impl NexusView {
     pub(crate) fn render_settings(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -210,6 +210,121 @@ impl NexusView {
             logging.into_any_element(),
         ));
 
+        let browser = v_flex()
+            .gap_2()
+            .child(
+                Checkbox::new("browser-integration")
+                    .label("Enable browser integration")
+                    .checked(self.phase4_settings.browser_integration_enabled)
+                    .on_change(cx.listener(|this, value, _, cx| {
+                        this.phase4_settings.browser_integration_enabled = *value;
+                        this.save_phase4_settings();
+                        cx.notify();
+                    })),
+            )
+            .child(div().text_sm().child("Loopback bridge port"))
+            .child(
+                RadioGroup::new("browser-bridge-port")
+                    .children(["Automatic", "8765", "8766", "8767"])
+                    .selected_index(self.browser_port_index())
+                    .on_change(cx.listener(|this, value, _, cx| {
+                        this.phase4_settings.browser_bridge_port = [0, 8765, 8766, 8767][*value];
+                        this.save_phase4_settings();
+                        cx.notify();
+                    })),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(palette.text_muted)
+                    .child("The bridge token is entered once in the extension and is not stored in these settings."),
+            );
+        page = page.child(Self::settings_section(
+            "Browser",
+            "Authenticated loopback transport preferences.",
+            palette,
+            browser.into_any_element(),
+        ));
+
+        let notification_preferences = v_flex()
+            .gap_2()
+            .child(self.notification_checkbox(
+                "notify-download-completed",
+                "Download completed",
+                NotificationCategory::DownloadCompleted,
+                cx,
+            ))
+            .child(self.notification_checkbox(
+                "notify-download-failed",
+                "Download failed",
+                NotificationCategory::DownloadFailed,
+                cx,
+            ))
+            .child(self.notification_checkbox(
+                "notify-queue-completed",
+                "Queue completed",
+                NotificationCategory::QueueCompleted,
+                cx,
+            ))
+            .child(self.notification_checkbox(
+                "notify-scheduled-started",
+                "Scheduled download started",
+                NotificationCategory::ScheduledDownloadStarted,
+                cx,
+            ))
+            .child(self.notification_checkbox(
+                "notify-integrity-failed",
+                "Integrity verification failed",
+                NotificationCategory::IntegrityVerificationFailed,
+                cx,
+            ));
+        page = page.child(Self::settings_section(
+            "Notifications",
+            "Categories use the platform notification port and cooldown preferences.",
+            palette,
+            notification_preferences.into_any_element(),
+        ));
+
+        let mut schedule_list = v_flex().gap_2();
+        if self.schedules.is_empty() {
+            schedule_list = schedule_list.child(
+                div()
+                    .text_sm()
+                    .text_color(palette.text_muted)
+                    .child("No saved schedules."),
+            );
+        } else {
+            for (index, schedule) in self.schedules.iter().enumerate() {
+                let id = schedule.id;
+                let target = match schedule.target {
+                    nexus_core::ScheduleTarget::Task(id) => format!("Task {id}"),
+                    nexus_core::ScheduleTarget::Queue(id) => format!("Queue {id}"),
+                };
+                let label = format!(
+                    "{} · {} · {} · {} unix-ms",
+                    target,
+                    schedule.action.as_str(),
+                    schedule.timezone,
+                    schedule.run_at.as_unix_millis()
+                );
+                schedule_list = schedule_list.child(
+                    Checkbox::new(format!("schedule-enabled-{index}"))
+                        .label(label)
+                        .checked(schedule.enabled)
+                        .on_change(cx.listener(move |this, value, _, cx| {
+                            this.set_schedule_enabled(id, *value);
+                            cx.notify();
+                        })),
+                );
+            }
+        }
+        page = page.child(Self::settings_section(
+            "Schedules",
+            "Enable or disable persisted Phase 4 schedules.",
+            palette,
+            schedule_list.into_any_element(),
+        ));
+
         let information =
             v_flex()
                 .gap_1()
@@ -222,7 +337,7 @@ impl NexusView {
                     div()
                         .text_xs()
                         .text_color(palette.text_muted)
-                        .child("Phase 3 · HTTP/HTTPS and BitTorrent engines"),
+                        .child("Phase 4 · schedules, organisation and browser preferences"),
                 )
                 .child(div().text_xs().text_color(palette.text_muted).child(
                     if self.storage_ready {
@@ -243,6 +358,74 @@ impl NexusView {
             information.into_any_element(),
         ));
         page
+    }
+
+    fn browser_port_index(&self) -> Option<usize> {
+        [0, 8765, 8766, 8767]
+            .into_iter()
+            .position(|port| port == self.phase4_settings.browser_bridge_port)
+    }
+
+    fn notification_checkbox(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        category: NotificationCategory,
+        cx: &mut Context<Self>,
+    ) -> Checkbox {
+        let checked = match category {
+            NotificationCategory::DownloadCompleted => {
+                self.phase4_settings.notifications.download_completed
+            }
+            NotificationCategory::DownloadFailed => {
+                self.phase4_settings.notifications.download_failed
+            }
+            NotificationCategory::QueueCompleted => {
+                self.phase4_settings.notifications.queue_completed
+            }
+            NotificationCategory::ScheduledDownloadStarted => {
+                self.phase4_settings
+                    .notifications
+                    .scheduled_download_started
+            }
+            NotificationCategory::IntegrityVerificationFailed => {
+                self.phase4_settings
+                    .notifications
+                    .integrity_verification_failed
+            }
+        };
+        Checkbox::new(id)
+            .label(label)
+            .checked(checked)
+            .on_change(cx.listener(move |this, value, _, cx| {
+                this.set_notification_preference(category, *value);
+                this.save_phase4_settings();
+                cx.notify();
+            }))
+    }
+
+    fn set_notification_preference(&mut self, category: NotificationCategory, allowed: bool) {
+        match category {
+            NotificationCategory::DownloadCompleted => {
+                self.phase4_settings.notifications.download_completed = allowed;
+            }
+            NotificationCategory::DownloadFailed => {
+                self.phase4_settings.notifications.download_failed = allowed;
+            }
+            NotificationCategory::QueueCompleted => {
+                self.phase4_settings.notifications.queue_completed = allowed;
+            }
+            NotificationCategory::ScheduledDownloadStarted => {
+                self.phase4_settings
+                    .notifications
+                    .scheduled_download_started = allowed;
+            }
+            NotificationCategory::IntegrityVerificationFailed => {
+                self.phase4_settings
+                    .notifications
+                    .integrity_verification_failed = allowed;
+            }
+        }
     }
 
     fn theme_button(

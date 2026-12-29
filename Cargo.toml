@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/nexus-app",
+    "crates/nexus-browser",
     "crates/nexus-core",
     "crates/nexus-http",
     "crates/nexus-torrent",
@@ -41,6 +42,8 @@ sqlx = { version = "=0.9.1", default-features = false, features = ["macros", "mi
 # matching official GPUI 0.3.x crates; do not add a second GPUI dependency.
 gpui-kit = { version = "=1.1.0", default-features = false, features = ["gpui-pre", "component", "assets", "x11"] }
 image = { version = "=0.25.10", features = ["png"] }
+jiff = "=0.2.46"
+notify-rust = "=4.19.1"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

@@ -1,5 +1,5 @@
 use gpui_kit::component::IconName;
-use nexus_core::{DownloadTask, ThemePreference, UserSettings};
+use nexus_core::{DownloadTask, Phase4Settings, Schedule, ThemePreference, UserSettings};
 use uuid::Uuid;
 
 gpui_kit::actions!(nexus_ui, [RemoveDownload]);
@@ -84,9 +84,14 @@ pub enum UiCommand {
         /// settings changes do not need to block on a snapshot.
         request_id: Option<Uuid>,
     },
+    SavePhase4Settings {
+        settings: Phase4Settings,
+    },
+    UpdateSchedule(Box<Schedule>),
     /// Boxed: a task is ~300 bytes and every other variant is small;
     /// an unboxed variant would make the whole enum that large.
     CreateTask(Box<DownloadTask>),
+    TaskCreated(Box<DownloadTask>),
     PauseTask(Uuid),
     ResumeTask(Uuid),
     CancelTask(Uuid),
@@ -121,6 +126,8 @@ pub struct SettingsSaveResult {
 pub struct UiSnapshot {
     pub settings: UserSettings,
     pub tasks: Vec<DownloadTask>,
+    pub schedules: Vec<Schedule>,
+    pub phase4_settings: Phase4Settings,
     pub demo_tasks: Vec<DownloadTask>,
     pub storage_ready: bool,
     pub error: Option<String>,
@@ -137,6 +144,8 @@ impl UiSnapshot {
         Self {
             settings: UserSettings::default(),
             tasks: Vec::new(),
+            schedules: Vec::new(),
+            phase4_settings: Phase4Settings::default(),
             demo_tasks: super::demo::demo_tasks(),
             storage_ready: false,
             error: None,
@@ -151,6 +160,8 @@ impl UiSnapshot {
         Self {
             settings,
             tasks,
+            schedules: Vec::new(),
+            phase4_settings: Phase4Settings::default(),
             demo_tasks: super::demo::demo_tasks(),
             storage_ready: true,
             error: None,
@@ -161,10 +172,22 @@ impl UiSnapshot {
         }
     }
 
+    pub fn with_phase4(
+        mut self,
+        schedules: Vec<Schedule>,
+        phase4_settings: Phase4Settings,
+    ) -> Self {
+        self.schedules = schedules;
+        self.phase4_settings = phase4_settings;
+        self
+    }
+
     pub fn failure(settings: UserSettings, message: impl Into<String>) -> Self {
         Self {
             settings,
             tasks: Vec::new(),
+            schedules: Vec::new(),
+            phase4_settings: Phase4Settings::default(),
             demo_tasks: super::demo::demo_tasks(),
             storage_ready: false,
             error: Some(message.into()),

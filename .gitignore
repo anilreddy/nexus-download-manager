@@ -17,3 +17,4 @@ Thumbs.db
 # Generated screenshots and local verification output
 /docs/screenshots/*.png
 /artifacts/
+/browser-extensions/dist/
