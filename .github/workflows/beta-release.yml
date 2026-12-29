@@ -348,6 +348,8 @@ jobs:
           pattern: beta-*
           path: dist
           merge-multiple: true
+      - name: Restore AppImage executable bit after artifact download
+        run: chmod +x dist/NEXUS-*-linux-x64.AppImage
       - name: Install Rust for locked metadata validation
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
@@ -385,6 +387,8 @@ jobs:
           pattern: beta-*
           path: dist
           merge-multiple: true
+      - name: Restore AppImage executable bit after artifact download
+        run: chmod +x dist/NEXUS-*-linux-x64.AppImage
       - name: Require manual install acceptance
         env:
           MANUAL_ACCEPTANCE: ${{ vars.NEXUS_MANUAL_INSTALL_ACCEPTED }}
