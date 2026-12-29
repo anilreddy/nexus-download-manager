@@ -82,7 +82,7 @@ jobs:
           Compression=lzma2
           SolidCompression=yes
           WizardStyle=modern
-          SetupIconFile=nexus-windows-x64\\NEXUS.ico
+                    SetupIconFile=nexus-windows-x64\NEXUS.ico
 
           [Files]
           Source: "nexus-windows-x64\NEXUS.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -181,7 +181,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential clang pkg-config cmake imagemagick \
+            build-essential clang pkg-config cmake \
             libfontconfig-dev libwayland-dev libwebkit2gtk-4.1-dev \
             libxkbcommon-x11-dev libx11-xcb-dev libssl-dev libzstd-dev \
             libasound2-dev libvulkan1 mesa-vulkan-drivers dpkg-dev imagemagick
