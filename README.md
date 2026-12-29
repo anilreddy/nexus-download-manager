@@ -11,7 +11,6 @@ and SQLite. It combines a dense Classic workspace with live transfer details,
 persistent metadata, and restrained platform-native materials.
 
 [![CI](https://github.com/anilreddy/nexus-download-manager/actions/workflows/ci.yml/badge.svg?branch=arena%2F00eb42ea-nexus-download-manger)](https://github.com/anilreddy/nexus-download-manager/actions/workflows/ci.yml)
-[![Phase 3 toolchain](https://github.com/anilreddy/nexus-download-manager/actions/workflows/phase-3-toolchain.yml/badge.svg?branch=arena%2F00eb42ea-nexus-download-manger)](https://github.com/anilreddy/nexus-download-manager/actions/workflows/phase-3-toolchain.yml)
 [![License](https://img.shields.io/github/license/anilreddy/nexus-download-manager?label=license&color=0A0A0A&labelColor=E6F321)](LICENSE)
 
 [Current UI work](https://github.com/anilreddy/nexus-download-manager/pull/9) ·
