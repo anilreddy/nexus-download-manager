@@ -1148,9 +1148,13 @@ async fn apply_event(
             None
         }
     };
-    notifications
-        .show_with_override(category, &title, &message, override_enabled)
-        .await;
+    if let Some(enabled) = override_enabled {
+        notifications
+            .show_with_override(category, &title, &message, Some(enabled))
+            .await;
+    } else {
+        notifications.show(category, &title, &message).await;
+    }
 }
 
 fn init_logging(level: LogLevel, diagnostics: DiagnosticLog) {

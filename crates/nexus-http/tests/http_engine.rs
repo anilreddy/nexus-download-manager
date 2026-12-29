@@ -305,6 +305,42 @@ async fn disconnect_mid_body_is_recovered_by_resume() {
 }
 
 #[tokio::test]
+async fn queued_create_waits_for_scheduler_resume() {
+    let server = start_server().await;
+    let (engine, _repo, dir, _bus) = engine_with_repo(test_config()).await;
+    let source = format!("{}/file", server.base_url);
+    let mut task = DownloadTask::new(
+        "file",
+        source,
+        DownloadProtocol::Http,
+        dir.path(),
+    )
+    .unwrap();
+    task.status = DownloadStatus::Queued;
+    engine.create_task(task.clone()).await.unwrap();
+
+    assert_eq!(
+        engine.inspect(task.id).await.unwrap().status,
+        DownloadStatus::Queued
+    );
+    sleep(Duration::from_millis(100)).await;
+    assert_eq!(
+        engine.inspect(task.id).await.unwrap().status,
+        DownloadStatus::Queued
+    );
+
+    engine.resume(task.id).await.unwrap();
+    assert_eq!(
+        wait_for(&engine, task.id, Duration::from_secs(15), |status| {
+            status.is_terminal()
+        })
+        .await,
+        DownloadStatus::Completed
+    );
+    assert_eq!(read_final(dir.path(), "file"), expected_bytes(256 * 1024));
+}
+
+#[tokio::test]
 async fn pause_and_resume_single_stream() {
     let server = start_server().await;
     let (engine, _repo, dir, _bus) = engine_with_repo({

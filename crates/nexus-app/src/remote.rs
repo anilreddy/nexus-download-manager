@@ -61,11 +61,6 @@ impl DesktopRemoteHandler {
         }
     }
 
-    pub async fn set_default_directory(&self, directory: PathBuf) {
-        *self.default_directory.write().await = directory.clone();
-        self.settings_state.write().await.default_directory = directory;
-    }
-
     pub async fn set_settings(&self, settings: UserSettings) {
         *self.default_directory.write().await = settings.default_directory.clone();
         *self.settings_state.write().await = settings;
