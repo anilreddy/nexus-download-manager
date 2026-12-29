@@ -698,9 +698,9 @@ async fn handle_command(
         UiCommand::SaveSettings {
             settings: next,
             request_id,
-        } => match settings_repository.save_settings(&next).await {
+        } => match settings_repository.save_settings(next.as_ref()).await {
             Ok(()) => {
-                state.settings = next;
+                state.settings = *next;
                 context
                     .diagnostics
                     .set_max_bytes(state.settings.diagnostics_retention_bytes);

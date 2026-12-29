@@ -453,7 +453,7 @@ impl NexusView {
         request_id: Option<Uuid>,
     ) -> bool {
         if self.commands.send(UiCommand::SaveSettings {
-            settings,
+            settings: Box::new(settings),
             request_id,
         }) {
             true

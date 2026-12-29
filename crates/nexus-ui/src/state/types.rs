@@ -96,7 +96,7 @@ pub enum UiCommand {
         path: PathBuf,
     },
     SaveSettings {
-        settings: UserSettings,
+        settings: Box<UserSettings>,
         /// Correlates a directory save with its worker acknowledgement. Other
         /// settings changes do not need to block on a snapshot.
         request_id: Option<Uuid>,
