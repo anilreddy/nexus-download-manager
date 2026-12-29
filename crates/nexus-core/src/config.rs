@@ -1,3 +1,4 @@
+use crate::phase6::{ExtensionManifest, Phase6Error, RemoteRule, MAX_REMOTE_RULES};
 use serde::{Deserialize, Serialize};
 use std::{
     fs, io,
@@ -341,6 +342,10 @@ pub struct AppConfig {
     pub storage: StorageConfig,
     pub torrent: TorrentConfig,
     pub remote_management: RemoteManagementSettings,
+    #[serde(default)]
+    pub remote_rules: Vec<RemoteRule>,
+    #[serde(default)]
+    pub extensions: Vec<ExtensionManifest>,
 }
 
 /// The subset a user can change at runtime and persist in SQLite.
@@ -373,6 +378,10 @@ pub struct UserSettings {
     pub diagnostics_retention_bytes: u64,
     pub backup_directory: PathBuf,
     pub remote_management: RemoteManagementSettings,
+    #[serde(default)]
+    pub remote_rules: Vec<RemoteRule>,
+    #[serde(default)]
+    pub extensions: Vec<ExtensionManifest>,
 }
 
 impl Default for UserSettings {
@@ -411,6 +420,8 @@ impl UserSettings {
             diagnostics_retention_bytes: config.diagnostics.retention_bytes,
             backup_directory: config.storage.backup_directory.clone(),
             remote_management: config.remote_management.clone(),
+            remote_rules: config.remote_rules.clone(),
+            extensions: config.extensions.clone(),
         }
     }
 
@@ -440,6 +451,8 @@ impl UserSettings {
         config.diagnostics.retention_bytes = self.diagnostics_retention_bytes;
         config.storage.backup_directory = self.backup_directory.clone();
         config.remote_management = self.remote_management.clone();
+        config.remote_rules = self.remote_rules.clone();
+        config.extensions = self.extensions.clone();
         // Onboarding is application state, not a file-configuration default.
     }
 
@@ -449,6 +462,7 @@ impl UserSettings {
         validate_diagnostics_retention(self.diagnostics_retention_bytes)?;
         self.torrent.validate()?;
         self.remote_management.validate()?;
+        validate_phase6_policy(&self.remote_rules, &self.extensions)?;
         Ok(())
     }
 }
@@ -520,6 +534,7 @@ impl AppConfig {
         validate_diagnostics_retention(self.diagnostics.retention_bytes)?;
         self.torrent.validate()?;
         self.remote_management.validate()?;
+        validate_phase6_policy(&self.remote_rules, &self.extensions)?;
         Ok(())
     }
 
@@ -549,6 +564,35 @@ impl AppConfig {
             })?;
         Ok(config)
     }
+}
+
+fn validate_phase6_policy(
+    rules: &[RemoteRule],
+    extensions: &[ExtensionManifest],
+) -> Result<(), ConfigValidationError> {
+    let result = (|| -> Result<(), Phase6Error> {
+        if rules.len() > MAX_REMOTE_RULES {
+            return Err(Phase6Error::Invalid(format!(
+                "at most {MAX_REMOTE_RULES} rules are supported"
+            )));
+        }
+        let mut rule_ids = std::collections::HashSet::new();
+        for rule in rules {
+            rule.validate()?;
+            if !rule_ids.insert(rule.id) {
+                return Err(Phase6Error::DuplicateId(rule.id.to_string()));
+            }
+        }
+        let mut extension_ids = std::collections::HashSet::new();
+        for extension in extensions {
+            extension.validate()?;
+            if !extension_ids.insert(extension.id.clone()) {
+                return Err(Phase6Error::DuplicateId(extension.id.clone()));
+            }
+        }
+        Ok(())
+    })();
+    result.map_err(|error| ConfigValidationError::InvalidPhase6Policy(error.to_string()))
 }
 
 fn validate_interval(interval: u64) -> Result<(), ConfigValidationError> {
@@ -622,6 +666,8 @@ pub enum ConfigValidationError {
     InvalidRemoteListenAddress(String),
     #[error("remote management on a non-loopback interface requires explicit approval")]
     RemoteExposureNotApproved,
+    #[error("invalid Phase 6 policy: {0}")]
+    InvalidPhase6Policy(String),
 }
 
 #[derive(Debug, Error)]

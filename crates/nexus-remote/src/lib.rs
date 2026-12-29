@@ -12,6 +12,7 @@ mod dashboard;
 mod events;
 mod rate_limit;
 mod service;
+mod transfer;
 mod types;
 
 pub use auth::{
@@ -22,6 +23,10 @@ pub use dashboard::dashboard_router;
 pub use events::{DEFAULT_EVENT_CAPACITY, EventHub, ManagementEvent};
 pub use rate_limit::RateLimiter;
 pub use service::{RemoteError, RemoteService, RunningRemoteService};
+pub use transfer::{
+    RemoteBackupImportPlan, TransferError, create_backup, decode_backup, encode_backup,
+    plan_import, read_backup, redact_source, write_backup,
+};
 pub use types::{
     CreateDownloadRequest, CreatedDownload, DownloadList, DownloadView, MAX_BODY_BYTES,
     MAX_DOWNLOADS_PER_PAGE, ManagementError, ManagementHandler, OperationResponse, ServiceStatus,

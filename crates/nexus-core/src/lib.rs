@@ -13,6 +13,7 @@ pub mod models;
 pub mod phase4;
 pub mod phase4_schedule;
 pub mod phase5;
+pub mod phase6;
 pub mod queue;
 pub mod scheduler;
 pub mod services;
@@ -48,6 +49,14 @@ pub use phase4_schedule::{
 };
 pub use phase5::{
     UpdateAssetInfo, UpdateOfferInfo, UpdateStatus, UpdateStatusKind, current_platform,
+};
+pub use phase6::{
+    EXTENSION_MANIFEST_VERSION, MAX_REMOTE_BACKUP_BYTES, MAX_REMOTE_BACKUP_DOWNLOADS,
+    MAX_REMOTE_RULES, MAX_RULE_ACTIONS, REMOTE_BACKUP_VERSION, ExtensionCapability,
+    ExtensionManifest, ExtensionNetworkAccess, ExtensionTrustBoundary, Phase6Error,
+    RemoteBackup, RemoteBackupDownload, RemoteBackupPreview, RemoteRule, RemoteRuleAction,
+    RemoteRuleAuditEntry, RemoteRuleEvaluation, RemoteRuleMatcher, RemoteRuleNotification,
+    builtin_extension_manifests, evaluate_remote_rules,
 };
 pub use queue::DownloadQueue;
 pub use scheduler::{Scheduler, SchedulerError};
