@@ -1175,10 +1175,7 @@ impl DownloadEngine for HttpEngine {
                 .await
                 .map_err(|error| EngineError::Internal(error.to_string()))?;
         }
-        let should_start = !matches!(
-            task.status,
-            DownloadStatus::Paused | DownloadStatus::Queued
-        );
+        let should_start = !matches!(task.status, DownloadStatus::Paused | DownloadStatus::Queued);
         let handle = self.handle_for(task).await;
         if should_start {
             self.spawn_run(handle).await;

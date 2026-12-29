@@ -7,9 +7,9 @@ use nexus_browser::{
     ValidatedCapture, ValidatedDownload,
 };
 use nexus_core::{
-    DownloadProtocol, DownloadStatus, DownloadTask, Phase4Settings, QueueItem, RemoteRuleEvaluation,
-    TaskOrganisation,
-    UserSettings, duplicate_key as normalized_duplicate_key,
+    DownloadProtocol, DownloadStatus, DownloadTask, Phase4Settings, QueueItem,
+    RemoteRuleEvaluation, TaskOrganisation, UserSettings,
+    duplicate_key as normalized_duplicate_key,
 };
 use nexus_platform::validate_destination;
 use nexus_storage::{Database, DownloadRepository, Phase4Repository, RuleAuditRepository};
@@ -219,9 +219,7 @@ impl BrowserHandler for DesktopBrowserHandler {
                 .map_err(|_| BridgeError::InvalidPayload("invalid download root".to_owned()))?;
             task.destination = resolve_destination(&root, Some(relative))
                 .await
-                .map_err(|_| {
-                    BridgeError::InvalidPayload("invalid rule destination".to_owned())
-                })?;
+                .map_err(|_| BridgeError::InvalidPayload("invalid rule destination".to_owned()))?;
         } else if let Some(category_id) = evaluation.category_id {
             let rule_category = self
                 .phase4
@@ -231,8 +229,9 @@ impl BrowserHandler for DesktopBrowserHandler {
                 .into_iter()
                 .find(|category| category.id == category_id)
                 .ok_or_else(|| BridgeError::InvalidPayload("unknown category".to_owned()))?;
-            task.destination = validate_destination(&rule_category.destination)
-                .map_err(|_| BridgeError::InvalidPayload("invalid category destination".to_owned()))?;
+            task.destination = validate_destination(&rule_category.destination).map_err(|_| {
+                BridgeError::InvalidPayload("invalid category destination".to_owned())
+            })?;
             category = Some(rule_category);
         }
         let queue_id = evaluation
@@ -242,9 +241,7 @@ impl BrowserHandler for DesktopBrowserHandler {
         self.rule_application()
             .validate_references(&evaluation)
             .await
-            .map_err(|_| {
-                BridgeError::InvalidPayload("invalid rule reference".to_owned())
-            })?;
+            .map_err(|_| BridgeError::InvalidPayload("invalid rule reference".to_owned()))?;
         if evaluation.priority_queue_id.is_some() || evaluation.bandwidth_queue_id.is_some() {
             task.status = DownloadStatus::Queued;
         }

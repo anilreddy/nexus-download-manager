@@ -26,12 +26,7 @@ pub async fn run_queue_scheduler(
         .map_err(|error| error.to_string())?;
     let unqueued_active = tasks
         .iter()
-        .filter(|task| {
-            task.status.is_active()
-                && !items
-                    .iter()
-                    .any(|item| item.task_id == task.id)
-        })
+        .filter(|task| task.status.is_active() && !items.iter().any(|item| item.task_id == task.id))
         .count();
     let unqueued_active = u32::try_from(unqueued_active).unwrap_or(u32::MAX);
     let queued_global_limit = global_limit.saturating_sub(unqueued_active);

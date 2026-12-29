@@ -834,10 +834,7 @@ impl DownloadEngine for TorrentEngine {
     }
 
     async fn create_task(&self, task: DownloadTask) -> Result<(), EngineError> {
-        let start_paused = matches!(
-            task.status,
-            DownloadStatus::Paused | DownloadStatus::Queued
-        );
+        let start_paused = matches!(task.status, DownloadStatus::Paused | DownloadStatus::Queued);
         self.add_task(task, false, start_paused, true).await
     }
 
@@ -921,10 +918,7 @@ impl DownloadEngine for TorrentEngine {
         }
         self.session.unpause(&handle).await.map_err(engine_error)?;
         let mut task = original;
-        if matches!(
-            task.status,
-            DownloadStatus::Paused | DownloadStatus::Queued
-        ) {
+        if matches!(task.status, DownloadStatus::Paused | DownloadStatus::Queued) {
             task.status = if task.status == DownloadStatus::Queued {
                 DownloadStatus::Initializing
             } else {
