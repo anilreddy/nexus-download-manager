@@ -367,8 +367,7 @@ fn redact_assignments(input: &str) -> String {
             let tail = &result[start..];
             let end = tail
                 .find(|character: char| {
-                    character.is_whitespace()
-                        || matches!(character, '&' | '}' | ',')
+                    character.is_whitespace() || matches!(character, '&' | '}' | ',')
                 })
                 .unwrap_or(tail.len());
             if end > 0 {
