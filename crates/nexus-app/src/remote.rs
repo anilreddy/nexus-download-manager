@@ -363,7 +363,8 @@ mod tests {
             resolve_destination(directory.path(), Some(PathBuf::from("nested/downloads")))
                 .await
                 .unwrap();
-        assert!(resolved.starts_with(directory.path()));
+        let canonical_root = tokio::fs::canonicalize(directory.path()).await.unwrap();
+        assert!(resolved.starts_with(canonical_root));
         assert!(resolved.is_dir());
     }
 
