@@ -42,7 +42,7 @@ impl NexusView {
                     Button::new("onboarding-get-started")
                         .primary()
                         .label("Get started")
-                        .on_click(cx.listener(|this, _, _, cx| this.complete_onboarding())),
+                        .on_click(cx.listener(|this, _, _, _cx| this.complete_onboarding())),
                 ),
             )
             .into_any_element();
