@@ -82,7 +82,7 @@ jobs:
           Compression=lzma2
           SolidCompression=yes
           WizardStyle=modern
-                    SetupIconFile=nexus-windows-x64\NEXUS.ico
+          SetupIconFile=nexus-windows-x64/NEXUS.ico
 
           [Files]
           Source: "nexus-windows-x64\NEXUS.exe"; DestDir: "{app}"; Flags: ignoreversion
