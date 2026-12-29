@@ -254,8 +254,7 @@ impl HttpEngine {
                     } else {
                         task.downloaded_bytes = task.resume.total_segment_bytes().min(len);
                     }
-                    task.resume.temp_path = keep_temp
-                        .then(|| temp.to_string_lossy().into_owned());
+                    task.resume.temp_path = keep_temp.then(|| temp.to_string_lossy().into_owned());
                 }
                 None => {
                     if task.downloaded_bytes > 0 {

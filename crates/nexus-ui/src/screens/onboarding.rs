@@ -1,14 +1,13 @@
 use crate::state::NexusView;
 use gpui_kit::component::{
-    ActiveTheme as _, StyledExt as _, button::{Button, ButtonVariants as _}, h_flex, v_flex,
+    ActiveTheme as _, StyledExt as _,
+    button::{Button, ButtonVariants as _},
+    h_flex, v_flex,
 };
 use gpui_kit::{AnyElement, Context, IntoElement, ParentElement as _, Styled as _, div, px};
 
 impl NexusView {
-    pub(crate) fn render_onboarding(
-        &self,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
+    pub(crate) fn render_onboarding(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let palette = crate::theme::NexusTokens::for_mode(cx.theme().is_dark()).palette;
         let content: AnyElement = v_flex()
             .gap_3()

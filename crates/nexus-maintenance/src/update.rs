@@ -1,9 +1,9 @@
-use crate::diagnostics::redact_diagnostics;
 use crate::MaintenanceError;
+use crate::diagnostics::redact_diagnostics;
 use nexus_core::{Timestamp, UpdateAssetInfo, UpdateChannel, UpdateOfferInfo};
 use ring::{
     digest::{Context as DigestContext, SHA256},
-    signature::{UnparsedPublicKey, ED25519},
+    signature::{ED25519, UnparsedPublicKey},
 };
 use semver::Version;
 use serde::{Deserialize, Serialize};
@@ -23,7 +23,10 @@ pub struct UpdateTrustAnchor {
 }
 
 impl UpdateTrustAnchor {
-    pub fn new(key_id: impl Into<String>, public_key_hex: impl Into<String>) -> Result<Self, MaintenanceError> {
+    pub fn new(
+        key_id: impl Into<String>,
+        public_key_hex: impl Into<String>,
+    ) -> Result<Self, MaintenanceError> {
         let anchor = Self {
             key_id: key_id.into(),
             public_key_hex: public_key_hex.into().to_ascii_lowercase(),
@@ -72,7 +75,9 @@ impl UpdatePayload {
                 .map_err(|_| MaintenanceError::invalid("invalid minimum update version"))?;
         }
         if self.assets.is_empty() || self.assets.len() > MAX_ASSETS {
-            return Err(MaintenanceError::invalid("update must contain a bounded asset list"));
+            return Err(MaintenanceError::invalid(
+                "update must contain a bounded asset list",
+            ));
         }
         if self.notes.len() > 20
             || self
@@ -216,8 +221,12 @@ impl UpdateService {
                     return attempt.error("too many update redirects");
                 }
                 match attempt.url().scheme() {
-                    "https" if attempt.url().username().is_empty()
-                        && attempt.url().password().is_none() => attempt.follow(),
+                    "https"
+                        if attempt.url().username().is_empty()
+                            && attempt.url().password().is_none() =>
+                    {
+                        attempt.follow()
+                    }
                     _ => attempt.error("unsafe update redirect"),
                 }
             }))
@@ -287,17 +296,15 @@ impl UpdateService {
         set_owner_only_directory(&self.staging_dir)?;
         let nonce = Uuid::new_v4().to_string();
         let temporary = self.staging_dir.join(format!(".{nonce}.part"));
-        let final_path = self
-            .staging_dir
-            .join(format!("{}-{}", &update.fingerprint[..16], asset.name));
+        let final_path =
+            self.staging_dir
+                .join(format!("{}-{}", &update.fingerprint[..16], asset.name));
         if tokio::fs::metadata(&final_path).await.is_ok() {
             return Err(MaintenanceError::invalid(
                 "a staged update with this name already exists",
             ));
         }
-        let result = self
-            .download_asset(&asset, &temporary)
-            .await;
+        let result = self.download_asset(&asset, &temporary).await;
         let (sha256, size_bytes) = match result {
             Ok(result) => result,
             Err(error) => {
@@ -427,9 +434,7 @@ impl UpdateService {
                 "the rollback backup must be beside the target for atomic rename",
             ));
         }
-        if tokio::fs::metadata(target).await.is_err()
-            || tokio::fs::metadata(backup).await.is_ok()
-        {
+        if tokio::fs::metadata(target).await.is_err() || tokio::fs::metadata(backup).await.is_ok() {
             return Err(MaintenanceError::invalid(
                 "update target must exist and backup must not exist",
             ));
@@ -450,10 +455,7 @@ impl UpdateService {
             updated_at_unix_ms: Timestamp::now().as_unix_millis(),
         };
         write_journal(&self.journal_path, &journal).await?;
-        let temporary = target.with_extension(format!(
-            "nexus-update-{}",
-            Uuid::new_v4()
-        ));
+        let temporary = target.with_extension(format!("nexus-update-{}", Uuid::new_v4()));
         let mut backup_created = false;
         let result = async {
             tokio::fs::rename(target, backup)
@@ -563,21 +565,21 @@ pub fn verify_update_envelope(
         return Err(MaintenanceError::invalid("update metadata size is invalid"));
     }
     anchor.validate()?;
-    let envelope: UpdateEnvelope =
-        serde_json::from_slice(bytes).map_err(|error| MaintenanceError::invalid(error.to_string()))?;
+    let envelope: UpdateEnvelope = serde_json::from_slice(bytes)
+        .map_err(|error| MaintenanceError::invalid(error.to_string()))?;
     if envelope.key_id != anchor.key_id {
         return Err(MaintenanceError::SignatureVerification);
     }
     envelope.payload.validate()?;
     let value = serde_json::to_value(&envelope.payload)?;
     let canonical = canonical_json(&value)?;
-    let signature = hex::decode(&envelope.signature)
-        .map_err(|_| MaintenanceError::SignatureVerification)?;
+    let signature =
+        hex::decode(&envelope.signature).map_err(|_| MaintenanceError::SignatureVerification)?;
     if signature.len() != 64 {
         return Err(MaintenanceError::SignatureVerification);
     }
-    let public_key = hex::decode(&anchor.public_key_hex)
-        .map_err(|_| MaintenanceError::SignatureVerification)?;
+    let public_key =
+        hex::decode(&anchor.public_key_hex).map_err(|_| MaintenanceError::SignatureVerification)?;
     UnparsedPublicKey::new(&ED25519, public_key)
         .verify(&canonical, &signature)
         .map_err(|_| MaintenanceError::SignatureVerification)?;
@@ -673,7 +675,9 @@ async fn hash_file(path: &Path) -> Result<(String, u64), MaintenanceError> {
         }
         size = size.saturating_add(read as u64);
         if size > MAX_ASSET_BYTES {
-            return Err(MaintenanceError::Integrity("file exceeds update size limit".to_owned()));
+            return Err(MaintenanceError::Integrity(
+                "file exceeds update size limit".to_owned(),
+            ));
         }
         digest.update(&buffer[..read]);
     }
@@ -684,7 +688,10 @@ async fn read_bounded(
     mut response: reqwest::Response,
     maximum: usize,
 ) -> Result<Vec<u8>, MaintenanceError> {
-    if response.content_length().is_some_and(|length| length > maximum as u64) {
+    if response
+        .content_length()
+        .is_some_and(|length| length > maximum as u64)
+    {
         return Err(MaintenanceError::invalid("update metadata is too large"));
     }
     let mut bytes = Vec::new();
@@ -814,7 +821,10 @@ async fn read_journal(path: &Path) -> Result<Option<UpdateJournal>, MaintenanceE
 }
 
 async fn write_journal(path: &Path, journal: &UpdateJournal) -> Result<(), MaintenanceError> {
-    if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+    if let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
         tokio::fs::create_dir_all(parent)
             .await
             .map_err(|error| MaintenanceError::io(parent, error))?;
@@ -915,14 +925,26 @@ mod tests {
             fingerprint: "f".repeat(64),
         };
         let current = Version::parse("0.5.0-beta.1").unwrap();
-        assert!(update.validate_policy(&current, UpdateChannel::Beta, None).is_err());
+        assert!(
+            update
+                .validate_policy(&current, UpdateChannel::Beta, None)
+                .is_err()
+        );
         let update = VerifiedUpdate {
             payload: payload("0.6.0-beta.1"),
             fingerprint: "f".repeat(64),
         };
-        assert!(update.validate_policy(&current, UpdateChannel::Stable, None).is_err());
+        assert!(
+            update
+                .validate_policy(&current, UpdateChannel::Stable, None)
+                .is_err()
+        );
         let previous = Version::parse("0.7.0-beta.1").unwrap();
-        assert!(update.validate_policy(&current, UpdateChannel::Beta, Some(&previous)).is_err());
+        assert!(
+            update
+                .validate_policy(&current, UpdateChannel::Beta, Some(&previous))
+                .is_err()
+        );
     }
 
     #[tokio::test]

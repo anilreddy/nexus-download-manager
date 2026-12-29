@@ -815,7 +815,8 @@ fn configured_update_service(
         "https://github.com/anilreddy/nexus-download-manger/releases/latest/download/update.json",
     );
     let result = (|| {
-        let anchor = UpdateTrustAnchor::new(key_id, public_key).map_err(|error| error.to_string())?;
+        let anchor =
+            UpdateTrustAnchor::new(key_id, public_key).map_err(|error| error.to_string())?;
         let url = Url::parse(metadata_url).map_err(|error| error.to_string())?;
         UpdateService::new(
             url,
@@ -871,7 +872,10 @@ async fn run_update_check(
             state.notice = Some(
                 "Signed update metadata verified. Review the assets before downloading.".to_owned(),
             );
-            diagnostics.record(DiagnosticCategory::Network, "signed update metadata verified");
+            diagnostics.record(
+                DiagnosticCategory::Network,
+                "signed update metadata verified",
+            );
         }
         Err(error) => {
             tracing::warn!(error = %error, "Update metadata check failed");
@@ -898,10 +902,7 @@ async fn run_update_download(state: &mut WorkerState, diagnostics: &DiagnosticLo
     state.update.kind = UpdateStatusKind::Downloading;
     state.update.message = "Downloading and verifying the selected package…".to_owned();
     let consent = UpdateConsent::confirmed(update.fingerprint.clone());
-    match service
-        .download(&update, current_platform(), consent)
-        .await
-    {
+    match service.download(&update, current_platform(), consent).await {
         Ok(staged) => {
             let message = format!(
                 "Package verified at {}. Install it manually; NEXUS has not replaced the running app.",
@@ -914,7 +915,10 @@ async fn run_update_download(state: &mut WorkerState, diagnostics: &DiagnosticLo
                 offer: None,
             };
             state.notice = Some(message);
-            diagnostics.record(DiagnosticCategory::Network, "update asset verified and staged");
+            diagnostics.record(
+                DiagnosticCategory::Network,
+                "update asset verified and staged",
+            );
         }
         Err(error) => {
             tracing::warn!(error = %error, "Update asset download failed");

@@ -1,9 +1,6 @@
 use crate::MaintenanceError;
 use nexus_storage::Database;
-use sqlx::{
-    Row as _, SqlitePool, SqlitePoolOptions,
-    sqlite::SqliteConnectOptions,
-};
+use sqlx::{Row as _, SqlitePool, SqlitePoolOptions, sqlite::SqliteConnectOptions};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
@@ -40,9 +37,7 @@ async fn integrity_from_pool(pool: &SqlitePool) -> Result<IntegrityReport, Maint
 }
 
 async fn read_only_integrity(path: &Path) -> Result<IntegrityReport, MaintenanceError> {
-    let options = SqliteConnectOptions::new()
-        .filename(path)
-        .read_only(true);
+    let options = SqliteConnectOptions::new().filename(path).read_only(true);
     let pool = SqlitePoolOptions::new()
         .max_connections(1)
         .connect_with(options)
@@ -124,7 +119,9 @@ pub async fn restore_database(
         ));
     }
     require_integrity(backup_path).await?;
-    let parent = database_path.parent().filter(|path| !path.as_os_str().is_empty());
+    let parent = database_path
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty());
     if let Some(parent) = parent {
         tokio::fs::create_dir_all(parent)
             .await

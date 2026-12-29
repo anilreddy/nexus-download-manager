@@ -141,7 +141,9 @@ impl DiagnosticLog {
     /// Export to a new file. Existing exports are never overwritten.
     pub async fn export(&self, destination: &Path) -> Result<DiagnosticsExport, MaintenanceError> {
         if destination.as_os_str().is_empty() {
-            return Err(MaintenanceError::invalid("choose a diagnostics export path"));
+            return Err(MaintenanceError::invalid(
+                "choose a diagnostics export path",
+            ));
         }
         if tokio::fs::metadata(destination).await.is_ok() {
             return Err(MaintenanceError::invalid(format!(
@@ -240,7 +242,9 @@ impl Drop for DiagnosticWriter {
 }
 
 fn lock(state: &Mutex<LogState>) -> MutexGuard<'_, LogState> {
-    state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    state
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 fn open_log(path: &Path) -> io::Result<File> {
@@ -271,11 +275,7 @@ fn set_owner_only_directory(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn write_state(
-    state: &mut LogState,
-    directory: Option<&Path>,
-    bytes: &[u8],
-) -> io::Result<()> {
+fn write_state(state: &mut LogState, directory: Option<&Path>, bytes: &[u8]) -> io::Result<()> {
     let Some(directory) = directory else {
         return Ok(());
     };
@@ -299,9 +299,10 @@ fn write_state(
         state.file = Some(open_log(&current)?);
         state.len = 0;
     }
-    let file = state.file.as_mut().ok_or_else(|| {
-        io::Error::new(io::ErrorKind::Other, "diagnostic log is not open")
-    })?;
+    let file = state
+        .file
+        .as_mut()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::Other, "diagnostic log is not open"))?;
     file.write_all(bytes.as_bytes())?;
     file.flush()?;
     state.len = state.len.saturating_add(bytes.len() as u64);
@@ -366,8 +367,7 @@ fn redact_assignments(input: &str) -> String {
             let tail = &result[start..];
             let end = tail
                 .find(|character: char| {
-                    character.is_whitespace()
-                        || matches!(character, '&' | '"' | '\'' | '}' | ',')
+                    character.is_whitespace() || matches!(character, '&' | '"' | '\'' | '}' | ',')
                 })
                 .unwrap_or(tail.len());
             if end > 0 {
@@ -389,9 +389,7 @@ fn redact_authorization_schemes(input: &str) -> String {
         while let Some(relative) = result[offset..].to_ascii_lowercase().find(scheme) {
             let start = offset + relative + scheme.len();
             let tail = &result[start..];
-            let end = tail
-                .find(char::is_whitespace)
-                .unwrap_or(tail.len());
+            let end = tail.find(char::is_whitespace).unwrap_or(tail.len());
             if end > 0 {
                 result.replace_range(start..start + end, "[redacted]");
             }
@@ -422,11 +420,11 @@ mod tests {
     async fn export_contains_categories_and_never_contains_secrets() {
         let directory = tempfile::tempdir().unwrap();
         let log = DiagnosticLog::new(directory.path(), 4 * 1024).unwrap();
+        log.record(DiagnosticCategory::Crash, "panic token=do-not-export");
         log.record(
-            DiagnosticCategory::Crash,
-            "panic token=do-not-export",
+            DiagnosticCategory::Network,
+            "GET https://u:p@example.com/?access_token=also-secret",
         );
-        log.record(DiagnosticCategory::Network, "GET https://u:p@example.com/?access_token=also-secret");
         log.record(DiagnosticCategory::Storage, "database integrity warning");
         let destination = directory.path().join("diagnostics.json");
         log.export(&destination).await.unwrap();
@@ -444,7 +442,10 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let log = DiagnosticLog::new(directory.path(), 180).unwrap();
         for index in 0..8 {
-            log.record(DiagnosticCategory::Log, format!("message-{index}-{}", "x".repeat(80)));
+            log.record(
+                DiagnosticCategory::Log,
+                format!("message-{index}-{}", "x".repeat(80)),
+            );
         }
         assert!(directory.path().join(ROTATED_LOG_FILE).exists());
         let rotated = tokio::fs::read_to_string(directory.path().join(ROTATED_LOG_FILE))

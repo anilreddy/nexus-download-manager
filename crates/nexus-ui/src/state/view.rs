@@ -89,9 +89,8 @@ impl NexusView {
             cx.new(|cx| InputState::new(window, cx).placeholder("Default download directory"));
         let backup_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Backup or restore file"));
-        let diagnostics_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("New diagnostics JSON export")
-        });
+        let diagnostics_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("New diagnostics JSON export"));
         // InputState::set_value deliberately does not emit InputEvent::Change.
         // Initialize the draft explicitly; only subsequent user edits mark it dirty.
         directory_input.update(cx, |state, cx| {
@@ -334,12 +333,10 @@ impl NexusView {
     }
 
     pub(crate) fn complete_onboarding(&mut self) {
-        if self
-            .commands
-            .send(UiCommand::CompleteOnboarding)
-        {
+        if self.commands.send(UiCommand::CompleteOnboarding) {
             self.show_onboarding = false;
-            self.notice = Some("Setup complete. You can change these choices in Settings.".to_owned());
+            self.notice =
+                Some("Setup complete. You can change these choices in Settings.".to_owned());
         } else {
             self.error = Some("The settings service is unavailable.".to_owned());
         }
@@ -363,10 +360,7 @@ impl NexusView {
         }
         self.update.kind = UpdateStatusKind::Downloading;
         self.update.message = "Downloading and verifying the selected package…".to_owned();
-        if !self
-            .commands
-            .send(UiCommand::DownloadVerifiedUpdate)
-        {
+        if !self.commands.send(UiCommand::DownloadVerifiedUpdate) {
             self.update.kind = UpdateStatusKind::Failed;
             self.update.message = "The update service is unavailable.".to_owned();
             self.error = Some(self.update.message.clone());
@@ -391,17 +385,15 @@ impl NexusView {
         }
         self.restore_confirmation = None;
         if self.commands.send(UiCommand::RestoreBackup { path }) {
-            self.notice = Some("Restore requested. Active transfers will be paused first.".to_owned());
+            self.notice =
+                Some("Restore requested. Active transfers will be paused first.".to_owned());
         } else {
             self.error = Some("The storage service is unavailable.".to_owned());
         }
     }
 
     pub(crate) fn export_diagnostics(&mut self, path: PathBuf) {
-        if self
-            .commands
-            .send(UiCommand::ExportDiagnostics { path })
-        {
+        if self.commands.send(UiCommand::ExportDiagnostics { path }) {
             self.notice = Some("Exporting redacted diagnostics…".to_owned());
         } else {
             self.error = Some("The diagnostics service is unavailable.".to_owned());

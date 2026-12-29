@@ -114,7 +114,11 @@ impl NexusView {
                         cx.notify();
                     })),
             )
-            .child(div().text_sm().child("Global speed limit (bytes/second; 0 is unlimited)"))
+            .child(
+                div()
+                    .text_sm()
+                    .child("Global speed limit (bytes/second; 0 is unlimited)"),
+            )
             .child(
                 RadioGroup::new("global-speed-limit")
                     .children(["0", "1 MiB/s", "5 MiB/s", "10 MiB/s"])
@@ -213,123 +217,125 @@ impl NexusView {
             transfer_limits.into_any_element(),
         ));
 
-        let torrent = v_flex()
-            .gap_3()
-            .child(
-                Checkbox::new("torrent-dht")
-                    .label("Enable BitTorrent DHT")
-                    .checked(self.settings.torrent.enable_dht)
-                    .on_change(cx.listener(|this, value, _, cx| {
-                        this.settings.torrent.enable_dht = *value;
-                        this.persist_settings();
-                        cx.notify();
-                    })),
-            )
-            .child(
-                Checkbox::new("torrent-trackers")
-                    .label("Enable BitTorrent trackers")
-                    .checked(self.settings.torrent.enable_trackers)
-                    .on_change(cx.listener(|this, value, _, cx| {
-                        this.settings.torrent.enable_trackers = *value;
-                        this.persist_settings();
-                        cx.notify();
-                    })),
-            )
-            .child(div().text_sm().child("Maximum peer connections"))
-            .child(
-                RadioGroup::new("torrent-peers")
-                    .children(["128", "512", "1024", "4096"])
-                    .selected_index(
-                        [128, 512, 1024, 4096]
-                            .into_iter()
-                            .position(|value| value == self.settings.torrent.max_peer_connections),
-                    )
-                    .on_change(cx.listener(|this, value, _, cx| {
-                        this.settings.torrent.max_peer_connections =
-                            [128, 512, 1024, 4096][*value];
-                        this.persist_settings();
-                        cx.notify();
-                    })),
-            )
-            .child(div().text_sm().child("Connections per torrent"))
-            .child(
-                RadioGroup::new("torrent-connections")
-                    .children(["16", "64", "128", "256"])
-                    .selected_index(
-                        [16, 64, 128, 256]
-                            .into_iter()
-                            .position(|value| value == self.settings.torrent.max_connections_per_torrent),
-                    )
-                    .on_change(cx.listener(|this, value, _, cx| {
-                        this.settings.torrent.max_connections_per_torrent =
-                            [16, 64, 128, 256][*value];
-                        this.persist_settings();
-                        cx.notify();
-                    })),
-            )
-            .child(div().text_sm().child("Concurrent torrents"))
-            .child(
-                RadioGroup::new("torrent-concurrent")
-                    .children(["1", "4", "16", "64"])
-                    .selected_index(
-                        [1, 4, 16, 64]
-                            .into_iter()
-                            .position(|value| value == self.settings.torrent.max_concurrent_torrents),
-                    )
-                    .on_change(cx.listener(|this, value, _, cx| {
-                        this.settings.torrent.max_concurrent_torrents =
-                            [1, 4, 16, 64][*value];
-                        this.persist_settings();
-                        cx.notify();
-                    })),
-            )
-            .child(div().text_sm().child("Disk I/O concurrency"))
-            .child(
-                RadioGroup::new("torrent-disk-io")
-                    .children(["1", "4", "16", "32"])
-                    .selected_index(
-                        [1, 4, 16, 32]
-                            .into_iter()
-                            .position(|value| value == self.settings.torrent.disk_io_concurrency),
-                    )
-                    .on_change(cx.listener(|this, value, _, cx| {
-                        this.settings.torrent.disk_io_concurrency = [1, 4, 16, 32][*value];
-                        this.persist_settings();
-                        cx.notify();
-                    })),
-            )
-            .child(div().text_sm().child("Seeding ratio (thousandths; 0 is unlimited)"))
-            .child(
-                RadioGroup::new("torrent-seeding-ratio")
-                    .children(["0", "1000", "2000", "5000"])
-                    .selected_index(
-                        [0, 1000, 2000, 5000]
-                            .into_iter()
-                            .position(|value| value == self.settings.torrent.seeding_ratio_per_mille),
-                    )
-                    .on_change(cx.listener(|this, value, _, cx| {
-                        this.settings.torrent.seeding_ratio_per_mille =
-                            [0, 1000, 2000, 5000][*value];
-                        this.persist_settings();
-                        cx.notify();
-                    })),
-            )
-            .child(div().text_sm().child("Seeding duration (seconds; 0 is unlimited)"))
-            .child(
-                RadioGroup::new("torrent-seeding-duration")
-                    .children(["0", "3600", "86400", "604800"])
-                    .selected_index(
-                        [0, 3600, 86400, 604800]
-                            .into_iter()
-                            .position(|value| value == self.settings.torrent.seeding_duration_secs),
-                    )
-                    .on_change(cx.listener(|this, value, _, cx| {
-                        this.settings.torrent.seeding_duration_secs =
-                            [0, 3600, 86400, 604800][*value];
-                        this.persist_settings();
-                        cx.notify();
-                    })),
-            );
+        let torrent =
+            v_flex()
+                .gap_3()
+                .child(
+                    Checkbox::new("torrent-dht")
+                        .label("Enable BitTorrent DHT")
+                        .checked(self.settings.torrent.enable_dht)
+                        .on_change(cx.listener(|this, value, _, cx| {
+                            this.settings.torrent.enable_dht = *value;
+                            this.persist_settings();
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    Checkbox::new("torrent-trackers")
+                        .label("Enable BitTorrent trackers")
+                        .checked(self.settings.torrent.enable_trackers)
+                        .on_change(cx.listener(|this, value, _, cx| {
+                            this.settings.torrent.enable_trackers = *value;
+                            this.persist_settings();
+                            cx.notify();
+                        })),
+                )
+                .child(div().text_sm().child("Maximum peer connections"))
+                .child(
+                    RadioGroup::new("torrent-peers")
+                        .children(["128", "512", "1024", "4096"])
+                        .selected_index(
+                            [128, 512, 1024, 4096].into_iter().position(|value| {
+                                value == self.settings.torrent.max_peer_connections
+                            }),
+                        )
+                        .on_change(cx.listener(|this, value, _, cx| {
+                            this.settings.torrent.max_peer_connections =
+                                [128, 512, 1024, 4096][*value];
+                            this.persist_settings();
+                            cx.notify();
+                        })),
+                )
+                .child(div().text_sm().child("Connections per torrent"))
+                .child(
+                    RadioGroup::new("torrent-connections")
+                        .children(["16", "64", "128", "256"])
+                        .selected_index([16, 64, 128, 256].into_iter().position(|value| {
+                            value == self.settings.torrent.max_connections_per_torrent
+                        }))
+                        .on_change(cx.listener(|this, value, _, cx| {
+                            this.settings.torrent.max_connections_per_torrent =
+                                [16, 64, 128, 256][*value];
+                            this.persist_settings();
+                            cx.notify();
+                        })),
+                )
+                .child(div().text_sm().child("Concurrent torrents"))
+                .child(
+                    RadioGroup::new("torrent-concurrent")
+                        .children(["1", "4", "16", "64"])
+                        .selected_index([1, 4, 16, 64].into_iter().position(|value| {
+                            value == self.settings.torrent.max_concurrent_torrents
+                        }))
+                        .on_change(cx.listener(|this, value, _, cx| {
+                            this.settings.torrent.max_concurrent_torrents = [1, 4, 16, 64][*value];
+                            this.persist_settings();
+                            cx.notify();
+                        })),
+                )
+                .child(div().text_sm().child("Disk I/O concurrency"))
+                .child(
+                    RadioGroup::new("torrent-disk-io")
+                        .children(["1", "4", "16", "32"])
+                        .selected_index(
+                            [1, 4, 16, 32].into_iter().position(|value| {
+                                value == self.settings.torrent.disk_io_concurrency
+                            }),
+                        )
+                        .on_change(cx.listener(|this, value, _, cx| {
+                            this.settings.torrent.disk_io_concurrency = [1, 4, 16, 32][*value];
+                            this.persist_settings();
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    div()
+                        .text_sm()
+                        .child("Seeding ratio (thousandths; 0 is unlimited)"),
+                )
+                .child(
+                    RadioGroup::new("torrent-seeding-ratio")
+                        .children(["0", "1000", "2000", "5000"])
+                        .selected_index([0, 1000, 2000, 5000].into_iter().position(|value| {
+                            value == self.settings.torrent.seeding_ratio_per_mille
+                        }))
+                        .on_change(cx.listener(|this, value, _, cx| {
+                            this.settings.torrent.seeding_ratio_per_mille =
+                                [0, 1000, 2000, 5000][*value];
+                            this.persist_settings();
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    div()
+                        .text_sm()
+                        .child("Seeding duration (seconds; 0 is unlimited)"),
+                )
+                .child(
+                    RadioGroup::new("torrent-seeding-duration")
+                        .children(["0", "3600", "86400", "604800"])
+                        .selected_index(
+                            [0, 3600, 86400, 604800].into_iter().position(|value| {
+                                value == self.settings.torrent.seeding_duration_secs
+                            }),
+                        )
+                        .on_change(cx.listener(|this, value, _, cx| {
+                            this.settings.torrent.seeding_duration_secs =
+                                [0, 3600, 86400, 604800][*value];
+                            this.persist_settings();
+                            cx.notify();
+                        })),
+                );
         page = page.child(Self::settings_section(
             "BitTorrent",
             "Peer, tracker, DHT, disk and seeding preferences are saved locally.",
@@ -585,17 +591,13 @@ impl NexusView {
         if let Some(offer) = &self.update.offer {
             let mut assets = v_flex().gap_1();
             for asset in offer.assets.iter().take(4) {
-                assets = assets.child(
-                    div()
-                        .text_xs()
-                        .child(format!(
-                            "{} · {} · {} bytes · sha256 {}",
-                            asset.name,
-                            asset.platform,
-                            asset.size_bytes,
-                            &asset.sha256[..12]
-                        )),
-                );
+                assets = assets.child(div().text_xs().child(format!(
+                    "{} · {} · {} bytes · sha256 {}",
+                    asset.name,
+                    asset.platform,
+                    asset.size_bytes,
+                    &asset.sha256[..12]
+                )));
             }
             updates = updates.child(assets);
         }
