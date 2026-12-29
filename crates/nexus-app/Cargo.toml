@@ -21,6 +21,7 @@ nexus-core.workspace = true
 nexus-http = { path = "../nexus-http" }
 nexus-maintenance.workspace = true
 nexus-platform.workspace = true
+nexus-remote = { path = "../nexus-remote" }
 nexus-storage.workspace = true
 nexus-torrent = { path = "../nexus-torrent" }
 nexus-ui.workspace = true

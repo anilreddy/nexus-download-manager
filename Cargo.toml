@@ -7,6 +7,7 @@ members = [
     "crates/nexus-maintenance",
     "crates/nexus-torrent",
     "crates/nexus-platform",
+    "crates/nexus-remote",
     "crates/nexus-storage",
     "crates/nexus-ui",
 ]

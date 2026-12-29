@@ -20,7 +20,8 @@ pub mod transfer;
 
 pub use config::{
     AppConfig, ApplicationConfig, ConfigError, ConfigValidationError, DownloadsConfig, LogLevel,
-    LoggingConfig, PerformanceConfig, ThemePreference, TorrentConfig, UpdateChannel, UserSettings,
+    LoggingConfig, PerformanceConfig, RemoteManagementSettings, ThemePreference, TorrentConfig,
+    UpdateChannel, UserSettings,
 };
 pub use engine::{DownloadEngine, EngineError, EngineRegistry, EngineRegistryError};
 pub use events::{

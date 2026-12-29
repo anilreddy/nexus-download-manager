@@ -5403,6 +5403,7 @@ dependencies = [
  "nexus-http",
  "nexus-maintenance",
  "nexus-platform",
+ "nexus-remote",
  "nexus-storage",
  "nexus-torrent",
  "nexus-ui",
@@ -5496,6 +5497,27 @@ dependencies = [
  "thiserror 2.0.27",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "nexus-remote"
+version = "0.5.0-beta.2"
+dependencies = [
+ "async-stream",
+ "async-trait",
+ "axum",
+ "hex",
+ "nexus-core",
+ "ring",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.27",
+ "tokio",
+ "tower",
+ "tracing",
+ "url",
+ "uuid",
 ]
 
 [[package]]
