@@ -1,5 +1,6 @@
 use super::{
-    NavigationDestination, RemoveDownload, TaskOrigin, UiCommand, UiCommandSink, UiSnapshot,
+    NavigationDestination, RemoteConnectionStatus, RemoveDownload, TaskOrigin, UiCommand,
+    UiCommandSink, UiSnapshot,
 };
 use crate::theme::{apply_theme, system_appearance_is_dark};
 use gpui_kit::component::{
@@ -26,6 +27,7 @@ pub struct NexusView {
     pub(crate) schedules: Vec<Schedule>,
     pub(crate) phase4_settings: Phase4Settings,
     pub(crate) update: UpdateStatus,
+    pub(crate) remote: RemoteConnectionStatus,
     pub(crate) show_onboarding: bool,
     pub(crate) speeds: std::collections::HashMap<Uuid, u64>,
     pub(crate) total_speed_bps: u64,
@@ -49,6 +51,8 @@ pub struct NexusView {
     pub(crate) directory_input: Entity<InputState>,
     pub(crate) backup_input: Entity<InputState>,
     pub(crate) diagnostics_input: Entity<InputState>,
+    pub(crate) remote_address_input: Entity<InputState>,
+    pub(crate) remote_port_input: Entity<InputState>,
     pub(crate) restore_confirmation: Option<PathBuf>,
     pub(crate) commands: Arc<dyn UiCommandSink>,
     _subscriptions: Vec<Subscription>,
@@ -69,6 +73,7 @@ impl NexusView {
             schedules,
             phase4_settings,
             update,
+            remote,
             demo_tasks,
             storage_ready,
             error,
@@ -91,6 +96,10 @@ impl NexusView {
             cx.new(|cx| InputState::new(window, cx).placeholder("Backup or restore file"));
         let diagnostics_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("New diagnostics JSON export"));
+        let remote_address_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("127.0.0.1 or ::1"));
+        let remote_port_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("0 (automatic)"));
         // InputState::set_value deliberately does not emit InputEvent::Change.
         // Initialize the draft explicitly; only subsequent user edits mark it dirty.
         directory_input.update(cx, |state, cx| {
@@ -105,6 +114,12 @@ impl NexusView {
         });
         diagnostics_input.update(cx, |state, cx| {
             state.set_value(String::new(), window, cx);
+        });
+        remote_address_input.update(cx, |state, cx| {
+            state.set_value(settings.remote_management.listen_address.clone(), window, cx);
+        });
+        remote_port_input.update(cx, |state, cx| {
+            state.set_value(settings.remote_management.port.to_string(), window, cx);
         });
 
         let search_subscription = {
@@ -144,6 +159,7 @@ impl NexusView {
             schedules,
             phase4_settings,
             update,
+            remote,
             show_onboarding,
             speeds,
             total_speed_bps,
@@ -167,6 +183,8 @@ impl NexusView {
             directory_input,
             backup_input,
             diagnostics_input,
+            remote_address_input,
+            remote_port_input,
             restore_confirmation: None,
             commands,
             _subscriptions: vec![search_subscription, directory_subscription],
@@ -225,6 +243,7 @@ impl NexusView {
         self.schedules = snapshot.schedules;
         self.phase4_settings = snapshot.phase4_settings;
         self.update = snapshot.update;
+        self.remote = snapshot.remote;
         if self.settings.onboarding_completed {
             self.show_onboarding = false;
         }
@@ -597,6 +616,31 @@ impl NexusView {
             nexus_core::ThemePreference::Dark
         };
         self.set_theme(preference, window, cx);
+    }
+
+    pub(crate) fn save_remote_settings(&mut self, cx: &mut Context<Self>) {
+        let address = self.remote_address_input.read(cx).value().trim().to_owned();
+        let port_text = self.remote_port_input.read(cx).value();
+        let port = match port_text.trim().parse::<u16>() {
+            Ok(port) => port,
+            Err(_) => {
+                self.error = Some("Remote management port must be a number from 0 to 65535.".to_owned());
+                cx.notify();
+                return;
+            }
+        };
+        let mut next = self.settings.clone();
+        next.remote_management.listen_address = address;
+        next.remote_management.port = port;
+        if let Err(error) = next.validate() {
+            self.error = Some(error.to_string());
+            cx.notify();
+            return;
+        }
+        if self.try_persist_settings_value(next, None) {
+            self.notice = Some("Remote management settings saved.".to_owned());
+        }
+        cx.notify();
     }
 
     pub(crate) fn save_directory(&mut self, cx: &mut Context<Self>) {

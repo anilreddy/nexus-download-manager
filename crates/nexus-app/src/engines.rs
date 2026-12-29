@@ -169,6 +169,30 @@ impl WorkerEngines {
         speeds
     }
 
+    /// Download and upload rates are kept separate. HTTP has no upload rate;
+    /// BitTorrent supplies both from its existing statistics snapshot.
+    pub async fn speed_details(&self) -> HashMap<Uuid, (u64, u64)> {
+        let mut details = self
+            .http
+            .speeds()
+            .await
+            .into_iter()
+            .map(|(id, download)| (id, (download, 0)))
+            .collect::<HashMap<_, _>>();
+        if let Some(torrent) = &self.torrent {
+            for (id, statistics) in torrent.statistics().await {
+                details.insert(
+                    id,
+                    (
+                        statistics.download_speed_bps,
+                        statistics.upload_speed_bps,
+                    ),
+                );
+            }
+        }
+        details
+    }
+
     pub async fn apply_settings(
         &self,
         downloads: &DownloadsConfig,

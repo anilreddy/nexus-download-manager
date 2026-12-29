@@ -2,6 +2,7 @@ use crate::{
     browser::{BrowserRuntime, DesktopBrowserHandler},
     engines::WorkerEngines,
     notifications::NotificationService,
+    remote::{DesktopRemoteHandler, RemoteRuntime},
     scheduling::run_due_schedules,
 };
 use anyhow::Context as _;
@@ -22,9 +23,13 @@ use nexus_maintenance::{
 use nexus_platform::{
     FileSystem as _, LocalApplicationPaths, LocalFileSystem, NativeNotificationSink,
 };
+use nexus_remote::{EventHub, ManagementEvent};
 use nexus_storage::{Database, DownloadRepository, Phase4Repository, SettingsRepository};
 use nexus_torrent::TorrentEngine;
-use nexus_ui::{NexusView, SettingsSaveResult, UiCommand, UiCommandSink, UiSnapshot};
+use nexus_ui::{
+    NexusView, RemoteConnectionState, RemoteConnectionStatus, SettingsSaveResult, UiCommand,
+    UiCommandSink, UiSnapshot,
+};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Once};
@@ -169,6 +174,7 @@ struct WorkerState {
     notice: Option<String>,
     error: Option<String>,
     settings_save: Option<SettingsSaveResult>,
+    remote: RemoteConnectionStatus,
 }
 
 impl WorkerState {
@@ -181,7 +187,21 @@ impl WorkerState {
         snapshot.notice = self.notice.clone();
         snapshot.error = self.error.clone();
         snapshot.settings_save = self.settings_save.clone();
+        snapshot.remote = self.remote.clone();
         snapshot
+    }
+}
+
+fn remote_status(runtime: &RemoteRuntime) -> RemoteConnectionStatus {
+    let connection = runtime.connection();
+    RemoteConnectionStatus {
+        state: runtime.status(),
+        listen_address: connection
+            .as_ref()
+            .map(|connection| connection.address.to_string()),
+        dashboard_url: connection
+            .as_ref()
+            .map(|connection| connection.dashboard_url.clone()),
     }
 }
 
@@ -416,12 +436,23 @@ async fn worker_session(
         download_repository.clone(),
         phase4_repository.clone(),
         settings.default_directory.clone(),
+        browser_commands.clone(),
+    ));
+    let remote_handler = Arc::new(DesktopRemoteHandler::new(
+        engine.clone(),
+        download_repository.clone(),
+        settings.default_directory.clone(),
         browser_commands,
     ));
     let mut browser_runtime = BrowserRuntime::new(
         paths.root().join("browser-token"),
         paths.root().join("browser-connection.json"),
     );
+    let mut remote_runtime = RemoteRuntime::new(
+        paths.root().join("remote-management-token"),
+        paths.root().join("remote-management-connection.json"),
+    );
+    let remote_events = remote_runtime.events();
 
     let mut state = WorkerState {
         settings,
@@ -437,6 +468,7 @@ async fn worker_session(
         notice: warning,
         error: None,
         settings_save: None,
+        remote: RemoteConnectionStatus::default(),
     };
     if let Err(error) = browser_runtime
         .configure(&state.phase4_settings, browser_handler.clone())
@@ -450,7 +482,24 @@ async fn worker_session(
             .save_settings(&state.phase4_settings)
             .await;
     }
+    match remote_runtime
+        .configure(&state.settings.remote_management, remote_handler.clone())
+        .await
+    {
+        Ok(_) => state.remote = remote_status(&remote_runtime),
+        Err(error) => {
+            tracing::warn!(error = %error, "Remote management could not start");
+            state.remote = RemoteConnectionStatus {
+                state: RemoteConnectionState::Error,
+                ..RemoteConnectionStatus::default()
+            };
+            state.error = Some(
+                "Remote management could not start; no listener is exposed.".to_owned(),
+            );
+        }
+    }
     if !publish_state(snapshots, &state) {
+        remote_runtime.stop().await;
         let _ = engine.shutdown().await;
         database.close().await;
         return WorkerSessionExit::Shutdown;
@@ -472,6 +521,7 @@ async fn worker_session(
                 if let UiCommand::RestoreBackup { path } = &command {
                     let path = path.clone();
                     browser_runtime.stop();
+                    remote_runtime.stop().await;
                     let _ = engine.shutdown().await;
                     database.close().await;
                     return WorkerSessionExit::Restore(path);
@@ -484,6 +534,8 @@ async fn worker_session(
                     notifications: notifications.as_ref(),
                     browser_runtime: &mut browser_runtime,
                     browser_handler: &browser_handler,
+                    remote_runtime: &mut remote_runtime,
+                    remote_handler: &remote_handler,
                     diagnostics,
                     database: &database,
                     paths,
@@ -512,6 +564,7 @@ async fn worker_session(
                     tracing::warn!(error = %error, "Scheduled action failed");
                     state.notice = Some("A scheduled action could not be completed.".to_owned());
                 }
+                state.remote = remote_status(&remote_runtime);
                 if !publish_state(snapshots, &state) {
                     break;
                 }
@@ -524,6 +577,7 @@ async fn worker_session(
                     event,
                     &notifications,
                     download_repository.as_ref(),
+                    &remote_events,
                 )
                 .await;
                 // Throttle snapshot publication to the UI update interval;
@@ -543,6 +597,7 @@ async fn worker_session(
         }
     }
     browser_runtime.stop();
+    remote_runtime.stop().await;
     let _ = engine.shutdown().await;
     database.close().await;
     tracing::info!("NEXUS worker shut down");
@@ -557,6 +612,8 @@ struct CommandContext<'a> {
     notifications: &'a NotificationService,
     browser_runtime: &'a mut BrowserRuntime,
     browser_handler: &'a Arc<DesktopBrowserHandler>,
+    remote_runtime: &'a mut RemoteRuntime,
+    remote_handler: &'a Arc<DesktopRemoteHandler>,
     diagnostics: &'a DiagnosticLog,
     database: &'a Database,
     paths: &'a LocalApplicationPaths,
@@ -575,6 +632,8 @@ async fn handle_command(
     let notifications = context.notifications;
     let browser_runtime = &mut *context.browser_runtime;
     let browser_handler = context.browser_handler;
+    let remote_runtime = &mut *context.remote_runtime;
+    let remote_handler = context.remote_handler;
     state.settings_save = None;
     state.error = None;
     match command {
@@ -654,6 +713,24 @@ async fn handle_command(
                 browser_handler
                     .set_default_directory(state.settings.default_directory.clone())
                     .await;
+                remote_handler
+                    .set_default_directory(state.settings.default_directory.clone())
+                    .await;
+                match remote_runtime
+                    .configure(&state.settings.remote_management, remote_handler.clone())
+                    .await
+                {
+                    Ok(_) => state.remote = remote_status(remote_runtime),
+                    Err(error) => {
+                        tracing::warn!(error = %error, "Could not reconfigure remote management");
+                        state.remote = RemoteConnectionStatus {
+                            state: RemoteConnectionState::Error,
+                            ..RemoteConnectionStatus::default()
+                        };
+                        state.error =
+                            Some("Remote management configuration could not be applied.".to_owned());
+                    }
+                }
                 let downloads = DownloadsConfig::from_settings(&state.settings);
                 let torrent = state.settings.torrent.clone();
                 let result = engine.apply_settings(&downloads, &torrent).await;
@@ -767,6 +844,16 @@ async fn handle_command(
                 state.error = Some(format!("Download could not pause: {error}"));
             }
         }
+        UiCommand::RefreshTasks => match download_repository.list_tasks().await {
+            Ok(tasks) => {
+                state.tasks = tasks;
+                state.notice = Some("Remote download state updated.".to_owned());
+            }
+            Err(error) => {
+                tracing::warn!(error = %error, "Could not refresh remote task state");
+                state.error = Some("Remote download state could not be refreshed.".to_owned());
+            }
+        },
         UiCommand::ResumeTask(id) | UiCommand::RetryTask(id) => {
             if let Err(error) = engine.resume(id, &state.tasks, download_repository).await {
                 state.error = Some(format!("Download could not resume: {error}"));
@@ -955,7 +1042,32 @@ async fn apply_event(
     event: EngineEvent,
     notifications: &NotificationService,
     download_repository: &DownloadRepository,
+    remote_events: &EventHub,
 ) {
+    let (kind, status, speed) = match &event.kind {
+        EngineEventKind::Progress { speed_bps, .. } => ("progress", None, *speed_bps),
+        EngineEventKind::StatusChanged { status } => {
+            ("status_changed", Some(*status), 0)
+        }
+        EngineEventKind::Error { .. } => {
+            ("error", Some(nexus_core::DownloadStatus::Failed), 0)
+        }
+        EngineEventKind::Completed => (
+            "completed",
+            Some(nexus_core::DownloadStatus::Completed),
+            0,
+        ),
+    };
+    let mut remote_event = ManagementEvent::new(
+        Some(event.task_id),
+        kind,
+        status,
+        speed,
+        0,
+    );
+    remote_event.occurred_at = event.occurred_at;
+    remote_events.publish(remote_event);
+
     // Browser submissions are created on a transport task, so their first
     // engine event can arrive before the TaskCreated UI command. Reconcile
     // missing rows from SQLite rather than dropping those events.

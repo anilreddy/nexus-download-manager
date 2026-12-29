@@ -4,6 +4,7 @@ mod app;
 mod browser;
 mod engines;
 mod notifications;
+mod remote;
 mod scheduling;
 
 fn main() -> anyhow::Result<()> {

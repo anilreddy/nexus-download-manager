@@ -26,7 +26,6 @@ use axum::{
 use nexus_core::{DownloadStatus, RemoteManagementSettings};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashMap,
     convert::Infallible,
     net::SocketAddr,
     sync::Arc,
@@ -446,7 +445,7 @@ mod tests {
     use async_trait::async_trait;
     use axum::body::to_bytes;
     use nexus_core::{DownloadProtocol, DownloadTask};
-    use std::sync::Mutex;
+    use std::{collections::HashMap, sync::Mutex};
     use tower::ServiceExt;
 
     const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
