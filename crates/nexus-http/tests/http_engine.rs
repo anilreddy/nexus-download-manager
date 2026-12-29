@@ -309,13 +309,7 @@ async fn queued_create_waits_for_scheduler_resume() {
     let server = start_server().await;
     let (engine, _repo, dir, _bus) = engine_with_repo(test_config()).await;
     let source = format!("{}/file", server.base_url);
-    let mut task = DownloadTask::new(
-        "file",
-        source,
-        DownloadProtocol::Http,
-        dir.path(),
-    )
-    .unwrap();
+    let mut task = DownloadTask::new("file", source, DownloadProtocol::Http, dir.path()).unwrap();
     task.status = DownloadStatus::Queued;
     engine.create_task(task.clone()).await.unwrap();
 
