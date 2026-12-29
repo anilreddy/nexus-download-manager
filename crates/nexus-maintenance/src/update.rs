@@ -274,7 +274,7 @@ impl UpdateService {
             .timeout(std::time::Duration::from_secs(30))
             .send()
             .await
-            .map_err(|error| network_error(error))?;
+            .map_err(network_error)?;
         if !response.status().is_success() {
             return Err(MaintenanceError::Network(format!(
                 "metadata returned HTTP {}",
@@ -384,7 +384,7 @@ impl UpdateService {
             .timeout(std::time::Duration::from_secs(15 * 60))
             .send()
             .await
-            .map_err(|error| network_error(error))?;
+            .map_err(network_error)?;
         if !response.status().is_success() {
             return Err(MaintenanceError::Network(format!(
                 "asset returned HTTP {}",
@@ -411,7 +411,7 @@ impl UpdateService {
         while let Some(chunk) = response
             .chunk()
             .await
-            .map_err(|error| network_error(error))?
+            .map_err(network_error)?
         {
             written = written.saturating_add(chunk.len() as u64);
             if written > asset.size_bytes || written > MAX_ASSET_BYTES {
@@ -505,12 +505,13 @@ impl UpdateService {
             if backup_created && tokio::fs::metadata(target).await.is_ok() {
                 let _ = tokio::fs::remove_file(target).await;
             }
-            if backup_created && tokio::fs::metadata(backup).await.is_ok() {
-                if let Err(rollback_error) = tokio::fs::rename(backup, target).await {
-                    return Err(MaintenanceError::Integrity(format!(
-                        "update failed and rollback failed: {error}; {rollback_error}"
-                    )));
-                }
+            if backup_created
+                && tokio::fs::metadata(backup).await.is_ok()
+                && let Err(rollback_error) = tokio::fs::rename(backup, target).await
+            {
+                return Err(MaintenanceError::Integrity(format!(
+                    "update failed and rollback failed: {error}; {rollback_error}"
+                )));
             }
             let rolled_back = UpdateJournal {
                 state: UpdateJournalState::RolledBack,
@@ -702,7 +703,7 @@ async fn read_bounded(
     while let Some(chunk) = response
         .chunk()
         .await
-        .map_err(|error| network_error(error))?
+        .map_err(network_error)?
     {
         if bytes.len().saturating_add(chunk.len()) > maximum {
             return Err(MaintenanceError::invalid("update metadata is too large"));
@@ -947,6 +948,25 @@ mod tests {
         let mut tampered: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         tampered["payload"]["version"] = serde_json::Value::String("9.0.0-beta.1".to_owned());
         assert!(verify_update_envelope(&serde_json::to_vec(&tampered).unwrap(), &anchor).is_err());
+    }
+
+    #[test]
+    fn python_signed_release_metadata_is_verified() {
+        let bytes = include_bytes!("../tests/fixtures/python-ed25519-update.json");
+        let anchor = UpdateTrustAnchor::new(
+            "test-key",
+            "931129e313a7d38cb91b988dc590096547c3830d6fcafdf4a69b36822f6b2f51",
+        )
+        .unwrap();
+        let update = verify_update_envelope(bytes, &anchor).unwrap();
+        assert_eq!(update.payload.assets.len(), 2);
+
+        let mut tampered: serde_json::Value = serde_json::from_slice(bytes).unwrap();
+        tampered["payload"]["notes"][0] =
+            serde_json::Value::String("tampered release notes".to_owned());
+        assert!(
+            verify_update_envelope(&serde_json::to_vec(&tampered).unwrap(), &anchor).is_err()
+        );
     }
 
     #[test]

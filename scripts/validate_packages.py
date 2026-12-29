@@ -95,13 +95,22 @@ def main() -> int:
     parser.add_argument("--checksums", action="store_true")
     args = parser.parse_args()
     try:
-        if args.workspace_manifest and args.expected_version:
-            with args.workspace_manifest.open("rb") as source:
-                workspace = tomllib.load(source)
-            actual = workspace["workspace"]["package"]["version"]
+        if args.expected_version:
+            if not args.expected_version.startswith("v"):
+                raise ValueError("expected release version must be a v-prefixed tag")
             expected = args.expected_version.removeprefix("v")
-            if actual != expected:
-                raise ValueError(f"workspace version {actual} does not match {expected}")
+            if args.workspace_manifest:
+                with args.workspace_manifest.open("rb") as source:
+                    workspace = tomllib.load(source)
+                actual = workspace["workspace"]["package"]["version"]
+                if actual != expected:
+                    raise ValueError(f"workspace version {actual} does not match {expected}")
+            for pattern in REQUIRED.values():
+                path = one(args.dist, pattern)
+                if not path.name.startswith(f"NEXUS-{args.expected_version}-"):
+                    raise ValueError(
+                        f"package {path.name} does not belong to {args.expected_version}"
+                    )
         for pattern in REQUIRED.values():
             one(args.dist, pattern)
         check_archives(args.dist)

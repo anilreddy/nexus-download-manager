@@ -1110,6 +1110,47 @@ impl HttpEngine {
         self.emit(&task, EngineEventKind::StatusChanged { status })
             .await;
     }
+    async fn checkpoint_for_shutdown(&self, task: &mut DownloadTask) -> Result<(), EngineError> {
+        let temp = temp_path_for(&task.destination, &task.filename, &task.id.to_string());
+        match tokio::fs::metadata(&temp).await {
+            Ok(metadata) => {
+                // A write handle is required by FlushFileBuffers on Windows.
+                let file = OpenOptions::new()
+                    .write(true)
+                    .open(&temp)
+                    .await
+                    .map_err(|error| EngineError::Internal(error.to_string()))?;
+                file.sync_all()
+                    .await
+                    .map_err(|error| EngineError::Internal(error.to_string()))?;
+                drop(file);
+                let len = metadata.len();
+                if task.total_size != 0 && len > task.total_size {
+                    let _ = tokio::fs::remove_file(&temp).await;
+                    task.downloaded_bytes = 0;
+                    task.resume.segments.clear();
+                    task.resume.temp_path = None;
+                } else {
+                    task.downloaded_bytes = if task.resume.segments.is_empty() {
+                        len
+                    } else {
+                        task.resume.total_segment_bytes().min(len)
+                    };
+                    task.resume.temp_path = Some(temp.to_string_lossy().into_owned());
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                if task.downloaded_bytes > 0 || !task.resume.segments.is_empty() {
+                    task.downloaded_bytes = 0;
+                    task.resume.segments.clear();
+                }
+                task.resume.temp_path = None;
+            }
+            Err(error) => return Err(EngineError::Internal(error.to_string())),
+        }
+        task.updated_at = nexus_core::Timestamp::now();
+        Ok(())
+    }
 }
 
 #[async_trait]
@@ -1199,48 +1240,6 @@ impl DownloadEngine for HttpEngine {
                 let _ = repository.save_resume_metadata(&task).await;
             }
         }
-        Ok(())
-    }
-
-    async fn checkpoint_for_shutdown(&self, task: &mut DownloadTask) -> Result<(), EngineError> {
-        let temp = temp_path_for(&task.destination, &task.filename, &task.id.to_string());
-        match tokio::fs::metadata(&temp).await {
-            Ok(metadata) => {
-                // A write handle is required by FlushFileBuffers on Windows.
-                let file = OpenOptions::new()
-                    .write(true)
-                    .open(&temp)
-                    .await
-                    .map_err(|error| EngineError::Internal(error.to_string()))?;
-                file.sync_all()
-                    .await
-                    .map_err(|error| EngineError::Internal(error.to_string()))?;
-                drop(file);
-                let len = metadata.len();
-                if task.total_size != 0 && len > task.total_size {
-                    let _ = tokio::fs::remove_file(&temp).await;
-                    task.downloaded_bytes = 0;
-                    task.resume.segments.clear();
-                    task.resume.temp_path = None;
-                } else {
-                    task.downloaded_bytes = if task.resume.segments.is_empty() {
-                        len
-                    } else {
-                        task.resume.total_segment_bytes().min(len)
-                    };
-                    task.resume.temp_path = Some(temp.to_string_lossy().into_owned());
-                }
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                if task.downloaded_bytes > 0 || !task.resume.segments.is_empty() {
-                    task.downloaded_bytes = 0;
-                    task.resume.segments.clear();
-                }
-                task.resume.temp_path = None;
-            }
-            Err(error) => return Err(EngineError::Internal(error.to_string())),
-        }
-        task.updated_at = nexus_core::Timestamp::now();
         Ok(())
     }
 

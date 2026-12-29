@@ -327,7 +327,7 @@ fn redact_url_userinfo(input: &str) -> String {
         let scheme_end = search_from + relative + 3;
         let tail = &result[scheme_end..];
         let authority_end = tail
-            .find(|character| matches!(character, '/' | '?' | '#' | ' ' | '\t' | '\n'))
+            .find(|character| ['/', '?', '#', ' ', '\t', '\n'].contains(&character))
             .unwrap_or(tail.len());
         let authority = &tail[..authority_end];
         if let Some(at) = authority.rfind('@') {

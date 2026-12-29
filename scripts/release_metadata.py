@@ -13,12 +13,104 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 
 PLATFORMS = ("windows-x64", "macos-arm64", "macos-x64", "linux-x64")
+VERSION_RE = re.compile(
+    r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"
+    r"(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
+    r"(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$"
+)
+SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def normalize_version(raw: str) -> str:
+    version = raw.removeprefix("v")
+    if not VERSION_RE.fullmatch(version):
+        raise ValueError(f"invalid semantic release version: {raw!r}")
+    return version
+
+
+def release_tag(raw: str) -> str:
+    version = normalize_version(raw)
+    return raw if raw.startswith("v") else f"v{version}"
+
+
+def validate_payload(payload: dict, expected_version: str | None = None) -> None:
+    if not isinstance(payload, dict) or set(payload) != {
+        "schema_version",
+        "channel",
+        "version",
+        "minimum_version",
+        "assets",
+        "notes",
+    }:
+        raise ValueError("invalid update payload fields")
+    if payload["schema_version"] != 1 or payload["channel"] not in ("stable", "beta"):
+        raise ValueError("unsupported update schema or channel")
+    version = normalize_version(str(payload["version"]))
+    if payload["version"] != version or (expected_version and version != expected_version):
+        raise ValueError("update payload version does not match the requested release")
+    minimum = payload["minimum_version"]
+    if minimum is not None:
+        if not isinstance(minimum, str) or normalize_version(minimum) != minimum:
+            raise ValueError("invalid signed minimum version")
+    notes = payload["notes"]
+    if (
+        not isinstance(notes, list)
+        or len(notes) > 20
+        or any(not isinstance(note, str) or len(note) > 512 or "\0" in note for note in notes)
+    ):
+        raise ValueError("invalid update notes")
+    assets = payload["assets"]
+    if not isinstance(assets, list) or not 1 <= len(assets) <= 32:
+        raise ValueError("update must contain a bounded asset list")
+    seen = set()
+    for asset in assets:
+        if not isinstance(asset, dict) or set(asset) != {
+            "name",
+            "platform",
+            "url",
+            "sha256",
+            "size_bytes",
+        }:
+            raise ValueError("invalid update asset fields")
+        name = asset["name"]
+        platform = asset["platform"]
+        if (
+            not isinstance(name, str)
+            or not name
+            or name in (".", "..")
+            or Path(name).name != name
+            or "/" in name
+            or "\\" in name
+            or "\0" in name
+            or len(name) > 255
+        ):
+            raise ValueError("invalid update asset name")
+        if platform not in PLATFORMS or platform_for(name) != platform:
+            raise ValueError(f"asset platform does not match its filename: {name}")
+        if not isinstance(asset["sha256"], str) or not SHA256_RE.fullmatch(asset["sha256"]):
+            raise ValueError("invalid update asset SHA-256")
+        size = asset["size_bytes"]
+        if isinstance(size, bool) or not isinstance(size, int) or not 1 <= size <= 2 * 1024**3:
+            raise ValueError("invalid update asset size")
+        parsed = urlparse(asset["url"])
+        if (
+            parsed.scheme != "https"
+            or not parsed.hostname
+            or parsed.username is not None
+            or parsed.password is not None
+        ):
+            raise ValueError("update assets require credential-free HTTPS URLs")
+        key = (platform, name)
+        if key in seen:
+            raise ValueError(f"duplicate update asset: {key}")
+        seen.add(key)
 
 
 def canonical(payload: dict) -> bytes:
@@ -106,7 +198,8 @@ def verify_signature(payload: dict, signature: bytes, public_key: Path) -> None:
 
 def create_metadata(args: argparse.Namespace) -> None:
     assets_dir = args.assets_dir
-    version = args.version.removeprefix("v")
+    version = normalize_version(args.version)
+    tag = release_tag(args.version)
     files = sorted(
         path
         for path in assets_dir.iterdir()
@@ -128,7 +221,7 @@ def create_metadata(args: argparse.Namespace) -> None:
             {
                 "name": path.name,
                 "platform": platform,
-                "url": f"{args.release_base_url.rstrip('/')}/download/v{version}/{quote(path.name)}",
+                "url": f"{args.release_base_url.rstrip('/')}/download/{tag}/{quote(path.name)}",
                 "sha256": sha256(path),
                 "size_bytes": path.stat().st_size,
             }
@@ -144,6 +237,7 @@ def create_metadata(args: argparse.Namespace) -> None:
             f"NEXUS {version} {args.channel} release. Review and install packages manually."
         ],
     }
+    validate_payload(payload, version)
     private_key = args.private_key
     os.chmod(private_key, 0o600)
     public_der, public_pem = public_key_from_private(private_key)
@@ -166,16 +260,24 @@ def create_metadata(args: argparse.Namespace) -> None:
 
 def verify_metadata(args: argparse.Namespace) -> None:
     envelope = json.loads(args.output.read_text())
-    if set(envelope) != {"payload", "signature", "key_id"}:
+    if not isinstance(envelope, dict) or set(envelope) != {"payload", "signature", "key_id"}:
         raise ValueError("invalid update envelope fields")
     if envelope["key_id"] != args.key_id:
         raise ValueError("update key identifier mismatch")
     payload = envelope["payload"]
+    version = normalize_version(args.version)
+    validate_payload(payload, version)
     signature = bytes.fromhex(envelope["signature"])
     if len(signature) != 64:
         raise ValueError("invalid Ed25519 signature length")
     verify_signature(payload, signature, args.public_key)
+    tag = release_tag(args.version)
     for asset in payload["assets"]:
+        expected_url = (
+            f"{args.release_base_url.rstrip('/')}/download/{tag}/{quote(asset['name'])}"
+        )
+        if asset["url"] != expected_url:
+            raise ValueError(f"asset URL does not match this release: {asset['name']}")
         path = args.assets_dir / asset["name"]
         if not path.is_file():
             raise ValueError(f"missing package asset: {path}")
@@ -213,7 +315,7 @@ def main() -> int:
             if not args.public_key_out and not args.public_key:
                 raise ValueError("provide --public-key-out or --public-key for verification")
             create_metadata(args)
-    except (OSError, ValueError, RuntimeError, json.JSONDecodeError) as error:
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError, json.JSONDecodeError) as error:
         print(f"release metadata error: {error}", file=sys.stderr)
         return 1
     return 0
