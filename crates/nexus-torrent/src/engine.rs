@@ -662,11 +662,21 @@ impl TorrentEngine {
         let next_status = match stats.state {
             librqbit::TorrentStatsState::Error => DownloadStatus::Failed,
             librqbit::TorrentStatsState::Initializing { paused } => {
-                if paused {
+                if paused && previous_status == DownloadStatus::Queued {
+                    // A rule-queued torrent is deliberately created paused.
+                    // Keep its scheduler-visible state until the worker starts
+                    // it; an explicit pause changes the domain state instead.
+                    DownloadStatus::Queued
+                } else if paused {
                     DownloadStatus::Paused
                 } else {
                     DownloadStatus::Initializing
                 }
+            }
+            librqbit::TorrentStatsState::Paused
+                if previous_status == DownloadStatus::Queued =>
+            {
+                DownloadStatus::Queued
             }
             librqbit::TorrentStatsState::Paused => DownloadStatus::Paused,
             librqbit::TorrentStatsState::Live if stats.finished => DownloadStatus::Completed,

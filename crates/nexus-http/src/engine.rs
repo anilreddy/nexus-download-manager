@@ -1201,6 +1201,35 @@ impl DownloadEngine for HttpEngine {
     async fn pause(&self, task_id: Uuid) -> Result<(), EngineError> {
         let handle = self.ensure_handle(task_id).await?;
         handle.control.pause.store(true, Ordering::SeqCst);
+        if !handle.running.load(Ordering::SeqCst) {
+            let paused_task = {
+                let mut task = handle.task.lock().await;
+                if matches!(
+                    task.status,
+                    DownloadStatus::Queued
+                        | DownloadStatus::Initializing
+                        | DownloadStatus::Downloading
+                ) {
+                    task.transition_to(DownloadStatus::Paused)
+                        .map_err(|error| EngineError::Internal(error.to_string()))?;
+                    task.updated_at = nexus_core::Timestamp::now();
+                    Some(task.clone())
+                } else {
+                    None
+                }
+            };
+            if let Some(task) = paused_task {
+                // Persist the user-visible paused state even when no run loop
+                // exists for a rule-queued task.
+                if let Some(repository) = &self.repository {
+                    repository
+                        .save_resume_metadata(&task)
+                        .await
+                        .map_err(|error| EngineError::Internal(error.to_string()))?;
+                }
+                self.emit_status(&task).await;
+            }
+        }
         Ok(())
     }
 
