@@ -9,7 +9,6 @@ use gpui_kit::component::{
     h_flex, v_flex,
 };
 use gpui_kit::{Context, IntoElement, ParentElement as _, Styled as _, div, px};
-use nexus_core::DownloadTask;
 
 impl NexusView {
     pub(crate) fn render_download_screen(
@@ -123,7 +122,7 @@ impl NexusView {
             panel = panel.child(
                 h_flex()
                     .gap_3()
-                    .child(detail_value("Status", task.status.label(), palette))
+                    .child(detail_value("Status", task.status.label().to_string(), palette))
                     .child(detail_value(
                         "Progress",
                         format!(
@@ -134,7 +133,7 @@ impl NexusView {
                         ),
                         palette,
                     ))
-                    .child(detail_value("Protocol", task.protocol.label(), palette)),
+                    .child(detail_value("Protocol", task.protocol.label().to_string(), palette)),
             );
         } else {
             panel = panel.child(div().text_xs().text_color(palette.text_muted).child(
