@@ -28,3 +28,28 @@ The icon was inspected at 256px and 32px; this is not a substitute for reviewing
 the running application on Windows, macOS or Linux. Hands-on graphical
 acceptance, native Liquid Glass, macOS arm64, real-network performance and
 release validation remain outstanding.
+
+
+## BoltTorrent-inspired workspace refresh
+
+The Phase 4 UI follow-up changes the native workspace toward the supplied
+BoltTorrent reference while retaining NEXUS's own identity and existing
+GPUI Kit components:
+
+- A compact status-oriented sidebar with live counts for all, active, queued,
+  HTTP, BitTorrent, completed and history views.
+- A reduced toolbar with a prominent Add action, flexible search, appearance
+  toggle and settings access.
+- A compact download list with the existing real task rows and transfer actions.
+- A persistent General details panel for the selected task, showing source,
+  destination, status, protocol and byte progress.
+- A transfer-speed readout in the sidebar and connection/storage status in the
+  bottom status bar.
+
+The details panel intentionally exposes only data available from the current
+task snapshot. Dedicated peer, tracker, piece, HTTP-source and per-file tabs
+are not represented as working controls until the corresponding live data and
+actions are exposed by the engines. Browser integration and schedule controls
+remain on the Phase 4 implementation branch and are not claimed by this UI
+change. A native screenshot and manual interaction review are still required
+on each supported desktop platform.
