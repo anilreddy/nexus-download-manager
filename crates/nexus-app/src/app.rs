@@ -643,6 +643,9 @@ async fn handle_command(
         } => match settings_repository.save_settings(&next).await {
             Ok(()) => {
                 state.settings = next;
+                context
+                    .diagnostics
+                    .set_max_bytes(state.settings.diagnostics_retention_bytes);
                 // A changed update channel invalidates the previously reviewed
                 // offer; the user must review the new signed metadata again.
                 state.pending_update = None;

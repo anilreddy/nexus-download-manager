@@ -91,6 +91,10 @@ for artifact provenance.
 
 ## Additional outstanding validation
 
+- Exercise the active HTTP shutdown checkpoint and oversized-partial recovery on
+  a real application restart, then resume the same partial file.
+- Validate runtime diagnostics retention and redacted exports, SQLite backup
+  alias rejection/rollback, and signed-update tamper rejection on a desktop build.
 - Exercise unresolved-metadata and interrupted-torrent recovery on a real
   application restart. The upstream unresolved-metadata deletion path still has
   an `expect` panic hazard; the NEXUS guard and reconciliation behavior have not

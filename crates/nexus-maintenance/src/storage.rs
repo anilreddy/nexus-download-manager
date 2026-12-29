@@ -93,16 +93,28 @@ pub async fn backup_database(
         .bind(destination_text)
         .execute(database.pool())
         .await?;
-    let integrity = require_integrity(destination).await?;
-    let size_bytes = tokio::fs::metadata(destination)
-        .await
-        .map_err(|error| MaintenanceError::io(destination, error))?
-        .len();
-    Ok(BackupInfo {
-        path: destination.to_path_buf(),
-        size_bytes,
-        integrity,
-    })
+    let result = async {
+        let integrity = require_integrity(destination).await?;
+        let size_bytes = tokio::fs::metadata(destination)
+            .await
+            .map_err(|error| MaintenanceError::io(destination, error))?
+            .len();
+        Ok::<BackupInfo, MaintenanceError>(BackupInfo {
+            path: destination.to_path_buf(),
+            size_bytes,
+            integrity,
+        })
+    }
+    .await;
+    match result {
+        Ok(info) => Ok(info),
+        Err(error) => {
+            // VACUUM INTO succeeded, so this call created the destination.
+            // Do not leave a partial or failed backup looking usable.
+            let _ = tokio::fs::remove_file(destination).await;
+            Err(error)
+        }
+    }
 }
 
 /// Restore a validated backup into a database path.
@@ -116,7 +128,14 @@ pub async fn restore_database(
     database_path: &Path,
     backup_path: &Path,
 ) -> Result<(), MaintenanceError> {
-    if database_path == backup_path {
+    let same_file = match (
+        tokio::fs::canonicalize(database_path).await,
+        tokio::fs::canonicalize(backup_path).await,
+    ) {
+        (Ok(live), Ok(backup)) => live == backup,
+        _ => false,
+    };
+    if database_path == backup_path || same_file {
         return Err(MaintenanceError::invalid(
             "the restore source and live database must differ",
         ));
@@ -146,8 +165,9 @@ pub async fn restore_database(
     // live database. A damaged staged copy is rejected before the swap.
     let staged_result = async {
         let database = Database::connect(&staged).await?;
-        let report = check_database_integrity(&database).await?;
+        let report = check_database_integrity(&database).await;
         database.close().await;
+        let report = report?;
         if !report.ok {
             return Err(MaintenanceError::Integrity(report.messages.join("; ")));
         }
@@ -296,6 +316,20 @@ mod tests {
             .unwrap();
         assert!(restore_database(&live, &backup).await.is_err());
         assert!(Database::connect(&live).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn restore_rejects_a_live_database_alias() {
+        let directory = tempfile::tempdir().unwrap();
+        let live = directory.path().join("live.db");
+        let alias = directory.path().join("alias.db");
+        let database = Database::connect(&live).await.unwrap();
+        database.close().await;
+        std::fs::hard_link(&live, &alias).unwrap();
+        assert!(restore_database(&live, &alias).await.is_err());
+        assert!(live.exists());
+        let database = Database::connect(&live).await.unwrap();
+        database.close().await;
     }
 
     #[tokio::test]

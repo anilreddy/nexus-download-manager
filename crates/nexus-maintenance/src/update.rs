@@ -268,6 +268,7 @@ impl UpdateService {
     /// Fetch and authenticate metadata. This method does not download an
     /// artifact and does not change the installed application.
     pub async fn check(&self) -> Result<VerifiedUpdate, MaintenanceError> {
+        recover_interrupted_update(&self.journal_path).await?;
         let response = self
             .client
             .get(self.metadata_url.clone())
@@ -408,11 +409,7 @@ impl UpdateService {
         let mut digest = DigestContext::new(&SHA256);
         let mut response = response;
         let mut written = 0_u64;
-        while let Some(chunk) = response
-            .chunk()
-            .await
-            .map_err(network_error)?
-        {
+        while let Some(chunk) = response.chunk().await.map_err(network_error)? {
             written = written.saturating_add(chunk.len() as u64);
             if written > asset.size_bytes || written > MAX_ASSET_BYTES {
                 return Err(MaintenanceError::Integrity(
@@ -443,6 +440,7 @@ impl UpdateService {
         consent: UpdateConsent,
     ) -> Result<(), MaintenanceError> {
         consent.validate(&staged.update)?;
+        recover_interrupted_update(&self.journal_path).await?;
         verify_staged_file(staged).await?;
         if target == backup || target == staged.path {
             return Err(MaintenanceError::invalid("invalid update target paths"));
@@ -457,7 +455,6 @@ impl UpdateService {
                 "update target must exist and backup must not exist",
             ));
         }
-        recover_interrupted_update(&self.journal_path).await?;
         let previous = self.last_accepted_version().await?;
         staged
             .update
@@ -641,9 +638,9 @@ pub async fn recover_interrupted_update(journal_path: &Path) -> Result<bool, Mai
         tokio::fs::rename(&backup, &target)
             .await
             .map_err(|error| MaintenanceError::io(&backup, error))?;
-    } else if tokio::fs::metadata(&target).await.is_err() {
+    } else {
         return Err(MaintenanceError::Integrity(
-            "interrupted update has neither target nor backup".to_owned(),
+            "interrupted update has no rollback backup".to_owned(),
         ));
     }
     journal.state = UpdateJournalState::RolledBack;
@@ -700,11 +697,7 @@ async fn read_bounded(
         return Err(MaintenanceError::invalid("update metadata is too large"));
     }
     let mut bytes = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(network_error)?
-    {
+    while let Some(chunk) = response.chunk().await.map_err(network_error)? {
         if bytes.len().saturating_add(chunk.len()) > maximum {
             return Err(MaintenanceError::invalid("update metadata is too large"));
         }
@@ -964,9 +957,7 @@ mod tests {
         let mut tampered: serde_json::Value = serde_json::from_slice(bytes).unwrap();
         tampered["payload"]["notes"][0] =
             serde_json::Value::String("tampered release notes".to_owned());
-        assert!(
-            verify_update_envelope(&serde_json::to_vec(&tampered).unwrap(), &anchor).is_err()
-        );
+        assert!(verify_update_envelope(&serde_json::to_vec(&tampered).unwrap(), &anchor).is_err());
     }
 
     #[test]
@@ -1060,6 +1051,30 @@ mod tests {
         assert!(recover_interrupted_update(&journal_path).await.unwrap());
         assert_eq!(tokio::fs::read(&target).await.unwrap(), b"old");
         assert!(!recover_interrupted_update(&journal_path).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn interrupted_install_without_backup_fails_closed() {
+        let directory = tempfile::tempdir().unwrap();
+        let target = directory.path().join("NEXUS");
+        let backup = directory.path().join("NEXUS.backup");
+        tokio::fs::write(&target, b"original").await.unwrap();
+        let journal_path = directory.path().join("update-journal.json");
+        let journal = UpdateJournal {
+            state: UpdateJournalState::Installing,
+            version: "0.6.0-beta.1".to_owned(),
+            staged_path: None,
+            target_path: Some(target.clone()),
+            backup_path: Some(backup),
+            previous_version: Some("0.5.0-beta.1".to_owned()),
+            last_accepted_version: None,
+            updated_at_unix_ms: 0,
+        };
+        write_journal(&journal_path, &journal).await.unwrap();
+        assert!(recover_interrupted_update(&journal_path).await.is_err());
+        assert_eq!(tokio::fs::read(&target).await.unwrap(), b"original");
+        let saved = read_journal(&journal_path).await.unwrap().unwrap();
+        assert_eq!(saved.state, UpdateJournalState::Installing);
     }
 
     #[tokio::test]

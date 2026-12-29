@@ -303,7 +303,7 @@ fn write_state(state: &mut LogState, directory: Option<&Path>, bytes: &[u8]) -> 
     let file = state
         .file
         .as_mut()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::Other, "diagnostic log is not open"))?;
+        .ok_or_else(|| io::Error::other("diagnostic log is not open"))?;
     file.write_all(bytes.as_bytes())?;
     file.flush()?;
     state.len = state.len.saturating_add(bytes.len() as u64);
@@ -442,7 +442,8 @@ mod tests {
     #[tokio::test]
     async fn rotation_keeps_one_redacted_backup() {
         let directory = tempfile::tempdir().unwrap();
-        let log = DiagnosticLog::new(directory.path(), 180).unwrap();
+        let log = DiagnosticLog::new(directory.path(), 4 * 1024).unwrap();
+        log.set_max_bytes(180);
         for index in 0..8 {
             log.record(
                 DiagnosticCategory::Log,
