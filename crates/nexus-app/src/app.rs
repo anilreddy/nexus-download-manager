@@ -3,7 +3,7 @@ use crate::{
     engines::WorkerEngines,
     notifications::NotificationService,
     remote::{DesktopRemoteHandler, RemoteRuntime},
-    scheduling::run_due_schedules,
+    scheduling::{run_due_schedules, run_queue_scheduler},
 };
 use anyhow::Context as _;
 use gpui_kit::{
@@ -438,7 +438,8 @@ async fn worker_session(
         engine.clone(),
         download_repository.clone(),
         phase4_repository.clone(),
-        settings.default_directory.clone(),
+        database.clone(),
+        settings.clone(),
         browser_commands.clone(),
     ));
     let remote_handler = Arc::new(DesktopRemoteHandler::new(
@@ -553,6 +554,18 @@ async fn worker_session(
             }
             _ = schedule_ticks.tick() => {
                 let now = Timestamp::now();
+                if let Err(error) = run_queue_scheduler(
+                    &engine,
+                    &state.tasks,
+                    download_repository.as_ref(),
+                    &phase4_repository,
+                    u32::from(state.settings.max_concurrent_downloads),
+                )
+                .await
+                {
+                    tracing::warn!(error = %error, "Queue scheduler failed");
+                    state.notice = Some("A queued download could not be started.".to_owned());
+                }
                 if let Err(error) = run_due_schedules(
                     &mut state.schedules,
                     now,
@@ -714,9 +727,7 @@ async fn handle_command(
                 state.pending_update = None;
                 state.update = UpdateStatus::default();
                 ensure_default_directory(&mut state.settings);
-                browser_handler
-                    .set_default_directory(state.settings.default_directory.clone())
-                    .await;
+                browser_handler.set_settings(state.settings.clone()).await;
                 remote_handler.set_settings(state.settings.clone()).await;
                 match remote_runtime
                     .configure(&state.settings.remote_management, remote_handler.clone())

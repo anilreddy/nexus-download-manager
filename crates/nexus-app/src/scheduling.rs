@@ -6,6 +6,45 @@ use nexus_core::{
 use nexus_storage::{DownloadRepository, Phase4Repository};
 use uuid::Uuid;
 
+/// Start queued work in deterministic priority/position order. Rule-created
+/// tasks enter this path in `Queued` state; ordinary pending tasks retain the
+/// engines' existing immediate-start behavior.
+pub async fn run_queue_scheduler(
+    engine: &WorkerEngines,
+    tasks: &[DownloadTask],
+    downloads: &DownloadRepository,
+    phase4: &Phase4Repository,
+    global_limit: u32,
+) -> Result<(), String> {
+    let queues = phase4
+        .list_queues()
+        .await
+        .map_err(|error| error.to_string())?;
+    let items = phase4
+        .list_queue_items()
+        .await
+        .map_err(|error| error.to_string())?;
+    let unqueued_active = tasks
+        .iter()
+        .filter(|task| {
+            task.status.is_active()
+                && !items
+                    .iter()
+                    .any(|item| item.task_id == task.id)
+        })
+        .count();
+    let unqueued_active = u32::try_from(unqueued_active).unwrap_or(u32::MAX);
+    let queued_global_limit = global_limit.saturating_sub(unqueued_active);
+    let starts = plan_queue_starts(&queues, &items, tasks, queued_global_limit);
+    for task_id in starts {
+        engine
+            .resume(task_id, tasks, downloads)
+            .await
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
 struct ScheduleContext<'a> {
     engine: &'a WorkerEngines,
     tasks: &'a [DownloadTask],

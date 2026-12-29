@@ -1,15 +1,18 @@
-use crate::engines::WorkerEngines;
+use crate::{
+    engines::WorkerEngines, remote::resolve_destination, rule_application::RuleApplication,
+};
 use async_trait::async_trait;
 use nexus_browser::{
     BridgeError, BrowserBridge, BrowserConnection, BrowserHandler, SubmissionResponse,
     ValidatedCapture, ValidatedDownload,
 };
 use nexus_core::{
-    DownloadProtocol, DownloadTask, Phase4Settings, QueueItem, TaskOrganisation,
-    duplicate_key as normalized_duplicate_key,
+    DownloadProtocol, DownloadStatus, DownloadTask, Phase4Settings, QueueItem, RemoteRuleEvaluation,
+    TaskOrganisation,
+    UserSettings, duplicate_key as normalized_duplicate_key,
 };
 use nexus_platform::validate_destination;
-use nexus_storage::{DownloadRepository, Phase4Repository};
+use nexus_storage::{Database, DownloadRepository, Phase4Repository, RuleAuditRepository};
 use nexus_ui::UiCommand;
 use std::{
     io::Write as _,
@@ -29,6 +32,8 @@ pub struct DesktopBrowserHandler {
     engine: Arc<WorkerEngines>,
     downloads: Arc<DownloadRepository>,
     phase4: Phase4Repository,
+    audit: RuleAuditRepository,
+    settings_state: Arc<RwLock<UserSettings>>,
     default_directory: Arc<RwLock<PathBuf>>,
     commands: mpsc::Sender<UiCommand>,
     submissions: Mutex<()>,
@@ -39,21 +44,34 @@ impl DesktopBrowserHandler {
         engine: Arc<WorkerEngines>,
         downloads: Arc<DownloadRepository>,
         phase4: Phase4Repository,
-        default_directory: PathBuf,
+        database: Database,
+        settings: UserSettings,
         commands: mpsc::Sender<UiCommand>,
     ) -> Self {
         Self {
             engine,
             downloads,
             phase4,
-            default_directory: Arc::new(RwLock::new(default_directory)),
+            audit: RuleAuditRepository::new(database),
+            settings_state: Arc::new(RwLock::new(settings.clone())),
+            default_directory: Arc::new(RwLock::new(settings.default_directory.clone())),
             commands,
             submissions: Mutex::new(()),
         }
     }
 
     pub async fn set_default_directory(&self, directory: PathBuf) {
-        *self.default_directory.write().await = directory;
+        *self.default_directory.write().await = directory.clone();
+        self.settings_state.write().await.default_directory = directory;
+    }
+
+    pub async fn set_settings(&self, settings: UserSettings) {
+        *self.default_directory.write().await = settings.default_directory.clone();
+        *self.settings_state.write().await = settings;
+    }
+
+    fn rule_application(&self) -> RuleApplication<'_> {
+        RuleApplication::new(&self.phase4, &self.audit)
     }
 
     async fn cleanup_task(&self, task_id: Uuid) {
@@ -147,7 +165,7 @@ impl BrowserHandler for DesktopBrowserHandler {
                 .map_err(|_| BridgeError::SubmissionFailed)?
                 .ok_or_else(|| BridgeError::InvalidPayload("unknown queue".to_owned()))?;
         }
-        let category = match category_id {
+        let mut category = match category_id {
             Some(category_id) => Some(
                 self.phase4
                     .list_categories()
@@ -166,7 +184,7 @@ impl BrowserHandler for DesktopBrowserHandler {
                     .as_ref()
                     .map(|category| category.destination.clone())
             })
-            .unwrap_or(default_directory);
+            .unwrap_or_else(|| default_directory.clone());
         let destination = validate_destination(&destination)
             .map_err(|_| BridgeError::InvalidPayload("invalid destination".to_owned()))?;
         let protocol = match url.scheme() {
@@ -178,13 +196,58 @@ impl BrowserHandler for DesktopBrowserHandler {
                 ));
             }
         };
-        let task = DownloadTask::new(
+        let mut task = DownloadTask::new(
             filename.unwrap_or_else(|| "download".to_owned()),
             url.as_str(),
             protocol,
             destination,
         )
         .map_err(|_| BridgeError::InvalidPayload("invalid download task".to_owned()))?;
+        let evaluation: RemoteRuleEvaluation = {
+            let settings = self.settings_state.read().await.clone();
+            self.rule_application()
+                .evaluate(&task, &settings.remote_rules)
+                .map_err(|_| {
+                    BridgeError::InvalidPayload("invalid remote rule evaluation".to_owned())
+                })?
+        };
+        if let Some(relative) = evaluation.destination.clone() {
+            let root = validate_destination(&default_directory)
+                .map_err(|_| BridgeError::InvalidPayload("invalid download root".to_owned()))?;
+            let root = tokio::fs::canonicalize(root)
+                .await
+                .map_err(|_| BridgeError::InvalidPayload("invalid download root".to_owned()))?;
+            task.destination = resolve_destination(&root, Some(relative))
+                .await
+                .map_err(|_| {
+                    BridgeError::InvalidPayload("invalid rule destination".to_owned())
+                })?;
+        } else if let Some(category_id) = evaluation.category_id {
+            let rule_category = self
+                .phase4
+                .list_categories()
+                .await
+                .map_err(|_| BridgeError::SubmissionFailed)?
+                .into_iter()
+                .find(|category| category.id == category_id)
+                .ok_or_else(|| BridgeError::InvalidPayload("unknown category".to_owned()))?;
+            task.destination = validate_destination(&rule_category.destination)
+                .map_err(|_| BridgeError::InvalidPayload("invalid category destination".to_owned()))?;
+            category = Some(rule_category);
+        }
+        let queue_id = evaluation
+            .priority_queue_id
+            .or(evaluation.bandwidth_queue_id)
+            .or(queue_id);
+        self.rule_application()
+            .validate_references(&evaluation)
+            .await
+            .map_err(|_| {
+                BridgeError::InvalidPayload("invalid rule reference".to_owned())
+            })?;
+        if evaluation.priority_queue_id.is_some() || evaluation.bandwidth_queue_id.is_some() {
+            task.status = DownloadStatus::Queued;
+        }
         let task_id = task.id;
         let created = match self.engine.create_task(task).await {
             Ok(created) => created,
@@ -234,6 +297,15 @@ impl BrowserHandler for DesktopBrowserHandler {
                 task_id: owner,
                 duplicate: true,
             });
+        }
+        if let Err(error) = self
+            .rule_application()
+            .apply_metadata(created.id, &evaluation)
+            .await
+        {
+            tracing::warn!(error = %error, "browser rule application failed");
+            self.cleanup_task(created.id).await;
+            return Err(BridgeError::SubmissionFailed);
         }
         self.publish_task(&created);
         Ok(SubmissionResponse {

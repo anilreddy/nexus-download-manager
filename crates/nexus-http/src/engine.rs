@@ -1175,8 +1175,14 @@ impl DownloadEngine for HttpEngine {
                 .await
                 .map_err(|error| EngineError::Internal(error.to_string()))?;
         }
+        let should_start = !matches!(
+            task.status,
+            DownloadStatus::Paused | DownloadStatus::Queued
+        );
         let handle = self.handle_for(task).await;
-        self.spawn_run(handle).await;
+        if should_start {
+            self.spawn_run(handle).await;
+        }
         Ok(())
     }
 
@@ -1213,7 +1219,13 @@ impl DownloadEngine for HttpEngine {
             }
             // Recovery from Failed/Paused: reset to Queued directly; the
             // domain table keeps Failed terminal for ordinary transitions.
-            task.status = DownloadStatus::Queued;
+            // A scheduler-selected Queued task becomes active immediately so
+            // the next scheduler tick cannot start it a second time.
+            task.status = if task.status == DownloadStatus::Queued {
+                DownloadStatus::Initializing
+            } else {
+                DownloadStatus::Queued
+            };
             task.error = None;
             task.resume.retry_count = 0;
             task.updated_at = nexus_core::Timestamp::now();

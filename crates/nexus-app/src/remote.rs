@@ -77,7 +77,7 @@ impl DesktopRemoteHandler {
 
     async fn download_root(&self) -> Result<PathBuf, ManagementError> {
         let root = self.default_directory.read().await.clone();
-        let root = validate_destination(root).map_err(|_| {
+        let root = validate_destination(&root).map_err(|_| {
             ManagementError::Invalid("the configured download root is unavailable".to_owned())
         })?;
         tokio::fs::canonicalize(root).await.map_err(|_| {
@@ -185,6 +185,9 @@ impl ManagementHandler for DesktopRemoteHandler {
         if let Some(relative) = evaluation.destination.clone() {
             let root = self.download_root().await?;
             task.destination = resolve_destination(&root, Some(relative)).await?;
+        }
+        if evaluation.priority_queue_id.is_some() || evaluation.bandwidth_queue_id.is_some() {
+            task.status = DownloadStatus::Queued;
         }
         self.rule_application()
             .validate_references(&evaluation)
@@ -361,7 +364,7 @@ impl ManagementHandler for DesktopRemoteHandler {
 /// outside the canonical download root. Each component is checked before any
 /// further directory creation, which also protects against symlink races to a
 /// reasonable extent without granting arbitrary filesystem access.
-async fn resolve_destination(
+pub(crate) async fn resolve_destination(
     root: &Path,
     relative: Option<PathBuf>,
 ) -> Result<PathBuf, ManagementError> {

@@ -528,10 +528,12 @@ impl TorrentEngine {
             only_files,
             ..Default::default()
         };
-        if matches!(
-            task.status,
-            DownloadStatus::Pending | DownloadStatus::Queued
-        ) {
+        if !start_paused
+            && matches!(
+                task.status,
+                DownloadStatus::Pending | DownloadStatus::Queued
+            )
+        {
             task.status = DownloadStatus::Initializing;
             task.updated_at = nexus_core::Timestamp::now();
         }
@@ -832,7 +834,11 @@ impl DownloadEngine for TorrentEngine {
     }
 
     async fn create_task(&self, task: DownloadTask) -> Result<(), EngineError> {
-        self.add_task(task, false, false, true).await
+        let start_paused = matches!(
+            task.status,
+            DownloadStatus::Paused | DownloadStatus::Queued
+        );
+        self.add_task(task, false, start_paused, true).await
     }
 
     async fn inspect(&self, task_id: Uuid) -> Result<DownloadTask, EngineError> {
@@ -915,8 +921,15 @@ impl DownloadEngine for TorrentEngine {
         }
         self.session.unpause(&handle).await.map_err(engine_error)?;
         let mut task = original;
-        if task.status == DownloadStatus::Paused {
-            task.status = DownloadStatus::Queued;
+        if matches!(
+            task.status,
+            DownloadStatus::Paused | DownloadStatus::Queued
+        ) {
+            task.status = if task.status == DownloadStatus::Queued {
+                DownloadStatus::Initializing
+            } else {
+                DownloadStatus::Queued
+            };
             task.error = None;
             task.updated_at = nexus_core::Timestamp::now();
         }
