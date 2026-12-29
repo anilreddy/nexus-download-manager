@@ -7,15 +7,16 @@ application. It does not introduce Electron, Tauri, or a second runtime.
 
 - A pull request that changes the workflow, workspace, crates, scripts, or
   vendored dependencies runs native builds and structural package checks.
-- Pushing a tag such as `v0.5.0-beta.1` runs the same build/package matrix. A
-  tag push **does not publish a GitHub release**.
+- Pushing a tag such as `v0.5.0-beta.1` runs the same build/package matrix.
 - **Actions → Beta desktop release → Run workflow** accepts a version such as
-  `v0.5.0-beta.1`. Its `publish` input defaults to `false`; leaving it false
-  produces workflow artifacts only.
+  `v0.5.0-beta.2` and builds the platform packages. This workflow does not
+  publish a release; it preserves the successful build artifacts for a separate
+  publish-only workflow.
 
-The workflow runs tests and builds on Windows, macOS, and Linux, downloads the
-resulting packages into a validation job, checks their structure, and generates
-SHA-256 checksums. Structural checks are not desktop installation tests.
+The build workflow runs tests and builds on Windows, macOS, and Linux, downloads
+the resulting packages into a validation job, checks their structure, and
+generates SHA-256 checksums. Structural checks are not desktop installation
+tests.
 
 ## Artifacts
 
@@ -29,60 +30,42 @@ SHA-256 checksums. Structural checks are not desktop installation tests.
 The arm64 macOS job uses the native `macos-15` runner. The x64 job uses
 `macos-15-intel`. Linux packages are x86_64/amd64 only.
 
-## Update signing and build configuration
+## Publish an existing successful build (no rebuild)
 
-Updates are disabled unless the release binary is built with all of these
-settings. They are compile-time settings, so configure them **before** starting
-a release build:
+After the **Beta desktop release** workflow succeeds, copy its numeric Actions
+run ID from the URL and open **Actions → Publish validated beta → Run workflow**.
+Provide that build run ID and the exact version used for the build.
 
-- Repository secret `NEXUS_UPDATE_PRIVATE_KEY`: the Ed25519 private key in PEM
+The publish-only workflow downloads the four existing `beta-*` artifacts from
+that run, verifies that the source run is a successful NEXUS beta build, checks
+the package matrix and SHA-256 checksums again, and creates or updates the
+GitHub prerelease. It does not compile Rust or rerun the platform packaging
+jobs. If publishing fails, rerun only the publish-only workflow with the same
+build run ID; do not start another desktop build.
+
+Publishing package files does **not** require the manual-acceptance repository
+variable, update-signing secrets, public-key variables, or a signed
+`update.json`. The release contains the installers/archives and
+`SHA256SUMS.txt` only. It is clearly marked as a beta for manual testing; CI
+validation must not be represented as proof of successful installation.
+
+## Optional in-app update signing
+
+Signed update metadata is a separate capability and is not a prerequisite for
+publishing downloadable beta packages. Until update signing is configured and
+verified, in-app automatic updates must remain disabled.
+
+When implementing signed updates later, use:
+- Repository secret `NEXUS_UPDATE_PRIVATE_KEY`: Ed25519 private key in PEM
   format. Never commit it or print it in logs.
-- Repository variable `NEXUS_UPDATE_PUBLIC_KEY`: the corresponding raw
-  32-byte Ed25519 public key as 64 lowercase hexadecimal characters.
-- Repository variable `NEXUS_UPDATE_KEY_ID`: the key identifier embedded in
-  `update.json` (the default is `nexus-release-v1`).
-- Repository variable `NEXUS_UPDATE_METADATA_URL`: the HTTPS URL of this
-  release's signed `update.json`, for example
-  `https://github.com/anilreddy/nexus-download-manager/releases/download/v0.5.0-beta.1/update.json`.
-  Do not use `/releases/latest/download/update.json` for a beta prerelease;
-  GitHub's latest-release endpoint does not select prereleases.
+- Repository variable `NEXUS_UPDATE_PUBLIC_KEY`: matching raw 32-byte Ed25519
+  public key as 64 lowercase hexadecimal characters.
+- Repository variable `NEXUS_UPDATE_KEY_ID`: key identifier embedded in
+  `update.json`.
+- Repository variable `NEXUS_UPDATE_METADATA_URL`: HTTPS URL of the signed
+  metadata for the specific beta release.
 
-For a local key-generation example, keep the private key outside the repository:
-
-```sh
-openssl genpkey -algorithm ED25519 -out nexus-update-private.pem
-openssl pkey -in nexus-update-private.pem -pubout -out nexus-update-public.pem
-python3 - <<'PY'
-import subprocess
-
-der = subprocess.check_output([
-    "openssl", "pkey", "-in", "nexus-update-private.pem",
-    "-pubout", "-outform", "DER",
-])
-print(der[-32:].hex())
-PY
-```
-
-The printed value is the public-key variable; the PEM private key is the secret.
-The release job verifies that the configured public key matches the private key,
-signs canonical metadata, verifies the signature again, and checks every asset's
-size and SHA-256 before creating a prerelease.
-
-## Explicit publishing gate
-
-Publishing requires a manual `workflow_dispatch` with `publish=true` **and** all
-of the following:
-
-1. Every package build and structural validation job succeeds.
-2. The repository variable `NEXUS_MANUAL_INSTALL_ACCEPTED` is exactly `true`.
-   A maintainer must set it only after every applicable manual install test in
-   the checklist below has passed on a real desktop.
-3. The update private-key secret, matching public-key variable, key ID, and
-   metadata URL are configured as described above.
-
-Only then does the publish job create a GitHub prerelease containing the
-packages, `SHA256SUMS.txt`, and signed `update.json`. CI success alone never
-sets the acceptance variable and never publishes a beta.
+Never publish unsigned or unverified metadata as trusted update metadata.
 
 ## Packages and security caveats
 
@@ -101,6 +84,7 @@ sets the acceptance variable and never publishes a beta.
 ## Manual beta acceptance checklist
 
 All boxes are intentionally unchecked until a real installer test is completed.
+Publishing a beta does not mark these checks as passed.
 
 - [ ] Workflow succeeds on Windows, native macOS arm64, macOS x64, and Linux.
 - [ ] Install and launch the Windows x64 Setup EXE on a clean Windows 10/11
@@ -123,5 +107,4 @@ All boxes are intentionally unchecked until a real installer test is completed.
 
 A successful CI/package workflow proves that artifacts were generated and
 structurally checked; it does not replace manual desktop acceptance or establish
-installer acceptance. No beta publication or installer-acceptance claim is made
-by this documentation.
+installer acceptance.
