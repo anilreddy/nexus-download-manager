@@ -5,8 +5,7 @@
 //! evaluation starts a transfer or performs network I/O.
 
 use nexus_core::{
-    QueueItem, RemoteRule, RemoteRuleEvaluation, TaskOrganisation, Timestamp,
-    evaluate_remote_rules,
+    QueueItem, RemoteRule, RemoteRuleEvaluation, TaskOrganisation, Timestamp, evaluate_remote_rules,
 };
 use nexus_storage::{Phase4Repository, RuleAuditRepository};
 use uuid::Uuid;
@@ -67,10 +66,9 @@ impl<'a> RuleApplication<'a> {
     }
 
     fn validate_queue_targets(&self, evaluation: &RemoteRuleEvaluation) -> Result<(), String> {
-        if let (Some(bandwidth), Some(priority)) = (
-            evaluation.bandwidth_queue_id,
-            evaluation.priority_queue_id,
-        ) && bandwidth != priority
+        if let (Some(bandwidth), Some(priority)) =
+            (evaluation.bandwidth_queue_id, evaluation.priority_queue_id)
+            && bandwidth != priority
         {
             return Err(
                 "bandwidth and priority rule actions must target the same queue".to_owned(),

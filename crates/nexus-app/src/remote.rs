@@ -7,8 +7,8 @@ use nexus_core::{
 use nexus_platform::validate_destination;
 use nexus_remote::{
     EventHub, ManagementError, ManagementHandler, RemoteBackupImportPlan, RemoteConnection,
-    RemoteError, RemoteService, StatisticsView, ValidatedDownloadRequest, create_backup, encode_backup,
-    plan_import,
+    RemoteError, RemoteService, StatisticsView, ValidatedDownloadRequest, create_backup,
+    encode_backup, plan_import,
 };
 use nexus_storage::{
     Database, DownloadRepository, Phase4Repository, RuleAuditRepository, SettingsRepository,
@@ -80,9 +80,9 @@ impl DesktopRemoteHandler {
         let root = validate_destination(root).map_err(|_| {
             ManagementError::Invalid("the configured download root is unavailable".to_owned())
         })?;
-        tokio::fs::canonicalize(root)
-            .await
-            .map_err(|_| ManagementError::Invalid("the download root cannot be canonicalized".to_owned()))
+        tokio::fs::canonicalize(root).await.map_err(|_| {
+            ManagementError::Invalid("the download root cannot be canonicalized".to_owned())
+        })
     }
 
     fn rule_application(&self) -> RuleApplication<'_> {
@@ -280,9 +280,11 @@ impl ManagementHandler for DesktopRemoteHandler {
             .iter()
             .map(|task| duplicate_key(&task.source_uri))
             .collect::<HashSet<_>>();
-        if plan.tasks.iter().any(|task| {
-            ids.contains(&task.id) || keys.contains(&duplicate_key(&task.source_uri))
-        }) {
+        if plan
+            .tasks
+            .iter()
+            .any(|task| ids.contains(&task.id) || keys.contains(&duplicate_key(&task.source_uri)))
+        {
             return Err(ManagementError::Conflict(
                 "the import now contains a duplicate; preview it again".to_owned(),
             ));

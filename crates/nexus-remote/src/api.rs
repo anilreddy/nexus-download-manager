@@ -489,9 +489,7 @@ async fn apply_backup_import(
     }
 }
 
-async fn list_rules(
-    State(state): State<Arc<ApiState>>,
-) -> Result<Json<Vec<RemoteRule>>, ApiError> {
+async fn list_rules(State(state): State<Arc<ApiState>>) -> Result<Json<Vec<RemoteRule>>, ApiError> {
     Ok(Json(state.handler.list_rules().await?))
 }
 

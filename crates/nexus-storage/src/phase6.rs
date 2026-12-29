@@ -5,9 +5,7 @@
 //! URLs, credentials, downloaded content, or resume metadata.
 
 use super::{Database, StorageError};
-use nexus_core::{
-    NotificationCategory, RemoteRuleAuditEntry, RemoteRuleNotification, Timestamp,
-};
+use nexus_core::{NotificationCategory, RemoteRuleAuditEntry, RemoteRuleNotification, Timestamp};
 use sqlx::FromRow;
 use uuid::Uuid;
 
@@ -43,9 +41,7 @@ impl AuditRow {
             .map_err(|_| StorageError::InvalidTask("negative audit sequence".to_owned()))?;
         let action_index = usize::try_from(self.action_index)
             .map_err(|_| StorageError::InvalidTask("negative audit action index".to_owned()))?;
-        if self.action.len() > MAX_AUDIT_ACTION_BYTES
-            || self.action.chars().any(char::is_control)
-        {
+        if self.action.len() > MAX_AUDIT_ACTION_BYTES || self.action.chars().any(char::is_control) {
             return Err(StorageError::InvalidTask(
                 "invalid stored audit action".to_owned(),
             ));
@@ -104,12 +100,12 @@ impl RuleAuditRepository {
                     "rule audit action is empty, too long, or contains controls".to_owned(),
                 ));
             }
-            let sequence = i64::try_from(entry.sequence)
-                .map_err(|_| StorageError::ValueOutOfRange {
+            let sequence =
+                i64::try_from(entry.sequence).map_err(|_| StorageError::ValueOutOfRange {
                     field: "rule_audit.sequence",
                 })?;
-            let action_index = i64::try_from(entry.action_index)
-                .map_err(|_| StorageError::ValueOutOfRange {
+            let action_index =
+                i64::try_from(entry.action_index).map_err(|_| StorageError::ValueOutOfRange {
                     field: "rule_audit.action_index",
                 })?;
             sqlx::query(
@@ -261,7 +257,12 @@ mod tests {
         let task_id = Uuid::from_u128(8);
         let mut invalid = entry(task_id, 0);
         invalid.action = "bad\naction".to_owned();
-        assert!(repository.append(&[entry(task_id, 0), invalid]).await.is_err());
+        assert!(
+            repository
+                .append(&[entry(task_id, 0), invalid])
+                .await
+                .is_err()
+        );
         assert!(repository.list(None, 10).await.unwrap().is_empty());
         database.close().await;
     }
