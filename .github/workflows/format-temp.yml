@@ -14,7 +14,10 @@ jobs:
           toolchain: 1.100.0
           components: rustfmt
       - name: Format workspace sources
-        run: cargo fmt --all
+        run: |
+          git add -N crates/nexus-app/src/remote.rs
+          cargo fmt --all
+          git diff -- crates
       - name: Upload formatted sources for review
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
