@@ -8,6 +8,7 @@ on:
       - "Cargo.lock"
       - "crates/**"
       - "scripts/**"
+      - "assets/icons/**"
       - "vendor/**"
   push:
     tags:
@@ -55,11 +56,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
       - name: Install native build tools
         shell: pwsh
-        run: choco install cmake imagemagick --no-progress -y
+        run: choco install cmake --no-progress -y
       - uses: ilammy/msvc-dev-cmd@a102174a2b586eec2ea151a69e6fd14404a8ce7c
-      - name: Generate Windows icon asset
-        shell: pwsh
-        run: magick assets/icons/nexus-app-icon.svg -define icon:auto-resize=256,128,64,48,32,16 assets/icons/nexus-app-icon.ico
       - name: Run workspace tests
         run: cargo test --locked --workspace --all-targets
       - name: Build release binary
@@ -156,10 +154,6 @@ jobs:
           toolchain: ${{ env.RUST_VERSION }}
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
-      - name: Install icon tooling
-        run: brew install imagemagick
-      - name: Generate macOS icon master
-        run: magick assets/icons/nexus-app-icon.svg -resize 1024x1024 assets/icons/nexus-app-icon-1024.png
       - name: Run workspace tests on the Intel validation leg
         if: matrix.arch == 'x64'
         run: cargo test --locked --workspace --all-targets
