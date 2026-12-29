@@ -1,20 +1,19 @@
-# Application icons
+# NEXUS brand assets
 
-NEXUS uses an original vector identity: a rounded indigo tile, a blue-green
-download glyph, and connected nodes for the BitTorrent/HTTP download story.
-The artwork is intentionally simple enough to remain legible at 32px.
+The selected **Option E** identity is the layered N mark: three stacked,
+isometric slabs in a cyan-to-blue-to-violet gradient with a white N on the
+front face. The rounded midnight tile is the application-icon treatment.
 
-## Files
+- `nexus-app-icon.svg` — canonical editable 1024px app-icon master.
+- `nexus-app-icon-256.png` — 256px runtime/window icon loaded by the app.
+- `nexus-mark-dark.svg` and `nexus-mark-light.svg` — transparent marks for
+  dark and light surfaces.
+- Windows builds generate a multi-resolution ICO from the SVG, embed it into
+  `NEXUS.exe`, and use it for the Inno Setup installer.
+- macOS release packaging generates `NEXUS.icns` from the 1024px PNG and
+  assigns it through `CFBundleIconFile`.
+- Linux packages install the SVG and 256px PNG in the hicolor icon theme.
 
-- `nexus-app-icon.svg` — editable 1024px application-icon source.
-- `nexus-app-icon-{1024,256,128,64,32}.png` — raster exports for native windows,
-  taskbars, installers, and documentation.
-- `nexus-mark-light.svg` — transparent mark for light backgrounds.
-- `nexus-mark-dark.svg` — transparent mark for dark backgrounds.
-
-The native X11 window icon is decoded from `nexus-app-icon-256.png` by
-`crates/nexus-app/src/app.rs`. Windows and macOS installers should use the
-appropriate packaged icon assets; GPUI's `WindowOptions::icon` is X11-only.
-
-These are NEXUS original assets distributed under the repository's
-GPL-3.0-or-later license. No third-party icon or logo assets are required.
+The same source mark is used in the README, desktop app and platform packages
+to prevent brand drift. Artwork is original to NEXUS and distributed under
+GPL-3.0-or-later.

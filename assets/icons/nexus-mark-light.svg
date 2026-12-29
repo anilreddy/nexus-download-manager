@@ -1,17 +1,1 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" role="img" aria-labelledby="title description">
-  <title id="title">NEXUS light mark</title>
-  <desc id="description">A dark blue download glyph with connected torrent nodes for light backgrounds.</desc>
-  <defs>
-    <linearGradient id="accent" x1="64" y1="48" x2="192" y2="208" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#3457D5"/>
-      <stop offset="1" stop-color="#16845B"/>
-    </linearGradient>
-  </defs>
-  <path d="M64 74L128 42L192 74" fill="none" stroke="#3457D5" stroke-opacity="0.32" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
-  <circle cx="64" cy="74" r="10" fill="#16845B"/>
-  <circle cx="128" cy="42" r="10" fill="#3457D5"/>
-  <circle cx="192" cy="74" r="10" fill="#16845B"/>
-  <rect x="108" y="56" width="40" height="100" rx="20" fill="url(#accent)"/>
-  <path d="M70 126L128 184L186 126" fill="none" stroke="url(#accent)" stroke-width="28" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M58 202H198" fill="none" stroke="#172033" stroke-width="24" stroke-linecap="round"/>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" role="img" aria-labelledby="title"><title id="title">NEXUS layered N mark</title><defs><linearGradient id="a" x1="30" y1="30" x2="226" y2="226" gradientUnits="userSpaceOnUse"><stop stop-color="#14DDF4"/><stop offset=".52" stop-color="#3678FF"/><stop offset="1" stop-color="#9236F0"/></linearGradient></defs><path d="M24 154L128 102L232 154L128 207Z" fill="#3021A8"/><path d="M24 154L128 207V225L24 172Z" fill="#124B9E"/><path d="M232 154L128 207V225L232 172Z" fill="#5120A8"/><path d="M24 111L128 59L232 111L128 164Z" fill="#2456DB"/><path d="M24 111L128 164V182L24 129Z" fill="#087EBE"/><path d="M232 111L128 164V182L232 129Z" fill="#5124BD"/><path d="M24 68L128 16L232 68L128 121Z" fill="url(#a)"/><path d="M24 68L128 121V139L24 86Z" fill="#087FC7"/><path d="M232 68L128 121V139L232 86Z" fill="#5425C6"/><path d="M84 74V45H111L157 75V46H183V88L156 102L110 72V98H84Z" fill="#101B36"/></svg>
