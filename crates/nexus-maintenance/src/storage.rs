@@ -1,6 +1,9 @@
 use crate::MaintenanceError;
 use nexus_storage::Database;
-use sqlx::{Row as _, SqlitePool, SqlitePoolOptions, sqlite::SqliteConnectOptions};
+use sqlx::{
+    Row as _, SqlitePool,
+    sqlite::{SqliteConnectOptions, SqlitePoolOptions},
+};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
@@ -161,22 +164,31 @@ pub async fn restore_database(
         .await
         .map_err(|error| MaintenanceError::io(&rollback, error))?;
     let mut moved = Vec::<(PathBuf, PathBuf)>::new();
+    let mut live_replaced = false;
     let swap_result = async {
         for original in [
             database_path.to_path_buf(),
             companion(database_path, "-wal"),
             companion(database_path, "-shm"),
         ] {
-            if move_if_exists(&original, &rollback.join(file_name(&original)?)).await? {
-                moved.push((original, rollback.join(file_name(&original)?)));
+            // Resolve the destination before moving anything. If this fails,
+            // the original remains in place and is not accidentally deleted
+            // by the rollback below.
+            let saved = rollback.join(file_name(&original)?);
+            if move_if_exists(&original, &saved).await? {
+                moved.push((original, saved));
             }
         }
         tokio::fs::rename(&staged, database_path)
             .await
             .map_err(|error| MaintenanceError::io(database_path, error))?;
+        // From this point onward any live files are products of the new
+        // restore. Earlier move failures must leave untouched originals alone.
+        live_replaced = true;
         let database = Database::connect(database_path).await?;
-        let report = check_database_integrity(&database).await?;
+        let report = check_database_integrity(&database).await;
         database.close().await;
+        let report = report?;
         if !report.ok {
             return Err(MaintenanceError::Integrity(report.messages.join("; ")));
         }
@@ -185,15 +197,16 @@ pub async fn restore_database(
     .await;
 
     if let Err(error) = swap_result {
-        // Remove only the newly staged live files, then put every original
-        // file back. Rollback errors are logged rather than hiding the first
-        // failure; the rollback directory is retained for manual recovery.
-        for original in [
-            database_path.to_path_buf(),
-            companion(database_path, "-wal"),
-            companion(database_path, "-shm"),
-        ] {
-            let _ = tokio::fs::remove_file(&original).await;
+        // Remove only files created by the new restore. If moving an original
+        // sidecar failed, live_replaced is false and that original is kept.
+        if live_replaced {
+            for original in [
+                database_path.to_path_buf(),
+                companion(database_path, "-wal"),
+                companion(database_path, "-shm"),
+            ] {
+                let _ = tokio::fs::remove_file(&original).await;
+            }
         }
         for (original, saved) in moved.into_iter().rev() {
             if let Err(rollback_error) = tokio::fs::rename(&saved, &original).await {

@@ -595,8 +595,8 @@ async fn handle_command(
         UiCommand::CheckForUpdates => {
             run_update_check(state, context.diagnostics, context.paths).await;
         }
-        UiCommand::DownloadVerifiedUpdate => {
-            run_update_download(state, context.diagnostics).await;
+        UiCommand::DownloadVerifiedUpdate { asset_name } => {
+            run_update_download(state, context.diagnostics, &asset_name).await;
         }
         UiCommand::CreateBackup { path } => {
             context.diagnostics.record(
@@ -804,16 +804,24 @@ fn configured_update_service(
     paths: &LocalApplicationPaths,
     channel: UpdateChannel,
 ) -> (Option<UpdateService>, Option<String>) {
-    let Some(public_key) = option_env!("NEXUS_UPDATE_PUBLIC_KEY") else {
+    let Some(public_key) = option_env!("NEXUS_UPDATE_PUBLIC_KEY").filter(|key| !key.is_empty())
+    else {
         return (
             None,
             Some("Updates are disabled because the release public key was not configured at build time.".to_owned()),
         );
     };
-    let key_id = option_env!("NEXUS_UPDATE_KEY_ID").unwrap_or("nexus-release-v1");
-    let metadata_url = option_env!("NEXUS_UPDATE_METADATA_URL").unwrap_or(
-        "https://github.com/anilreddy/nexus-download-manger/releases/latest/download/update.json",
-    );
+    let Some(metadata_url) =
+        option_env!("NEXUS_UPDATE_METADATA_URL").filter(|url| !url.is_empty())
+    else {
+        return (
+            None,
+            Some("Updates are disabled because the signed release metadata URL was not configured at build time.".to_owned()),
+        );
+    };
+    let key_id = option_env!("NEXUS_UPDATE_KEY_ID")
+        .filter(|key_id| !key_id.is_empty())
+        .unwrap_or("nexus-release-v1");
     let result = (|| {
         let anchor =
             UpdateTrustAnchor::new(key_id, public_key).map_err(|error| error.to_string())?;
@@ -890,7 +898,11 @@ async fn run_update_check(
     }
 }
 
-async fn run_update_download(state: &mut WorkerState, diagnostics: &DiagnosticLog) {
+async fn run_update_download(
+    state: &mut WorkerState,
+    diagnostics: &DiagnosticLog,
+    asset_name: &str,
+) {
     let Some(update) = state.pending_update.clone() else {
         state.error = Some("Check and review a signed update first.".to_owned());
         return;
@@ -901,8 +913,11 @@ async fn run_update_download(state: &mut WorkerState, diagnostics: &DiagnosticLo
     };
     state.update.kind = UpdateStatusKind::Downloading;
     state.update.message = "Downloading and verifying the selected package…".to_owned();
-    let consent = UpdateConsent::confirmed(update.fingerprint.clone());
-    match service.download(&update, current_platform(), consent).await {
+    let consent = UpdateConsent::confirmed(update.fingerprint().to_owned());
+    match service
+        .download(&update, current_platform(), asset_name, consent)
+        .await
+    {
         Ok(staged) => {
             let message = format!(
                 "Package verified at {}. Install it manually; NEXUS has not replaced the running app.",

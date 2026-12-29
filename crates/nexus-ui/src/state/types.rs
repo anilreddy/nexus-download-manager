@@ -83,7 +83,9 @@ impl TaskOrigin {
 pub enum UiCommand {
     CompleteOnboarding,
     CheckForUpdates,
-    DownloadVerifiedUpdate,
+    DownloadVerifiedUpdate {
+        asset_name: String,
+    },
     CreateBackup {
         path: PathBuf,
     },

@@ -79,9 +79,10 @@ impl DiagnosticLog {
         let directory = directory.as_ref().to_path_buf();
         std::fs::create_dir_all(&directory)
             .map_err(|error| MaintenanceError::io(&directory, error))?;
-        set_owner_only_directory(&directory)?;
+        set_owner_only_directory(&directory)
+            .map_err(|error| MaintenanceError::io(&directory, error))?;
         let path = directory.join(LOG_FILE);
-        let file = open_log(&path)?;
+        let file = open_log(&path).map_err(|error| MaintenanceError::io(&path, error))?;
         let len = file.metadata().map(|metadata| metadata.len()).unwrap_or(0);
         Ok(Self {
             directory: Some(directory),

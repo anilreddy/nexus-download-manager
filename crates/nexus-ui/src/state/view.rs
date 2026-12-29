@@ -353,14 +353,14 @@ impl NexusView {
         }
     }
 
-    pub(crate) fn download_verified_update(&mut self) {
+    pub(crate) fn download_verified_update(&mut self, asset_name: String) {
         if self.update.offer.is_none() {
             self.error = Some("Check and review a signed update first.".to_owned());
             return;
         }
         self.update.kind = UpdateStatusKind::Downloading;
         self.update.message = "Downloading and verifying the selected package…".to_owned();
-        if !self.commands.send(UiCommand::DownloadVerifiedUpdate) {
+        if !self.commands.send(UiCommand::DownloadVerifiedUpdate { asset_name }) {
             self.update.kind = UpdateStatusKind::Failed;
             self.update.message = "The update service is unavailable.".to_owned();
             self.error = Some(self.update.message.clone());

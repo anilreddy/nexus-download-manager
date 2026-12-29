@@ -45,7 +45,7 @@ pub use phase4::{
 pub use phase4_schedule::{
     ScheduledOccurrence, due_occurrence, is_quiet, next_occurrence_after, upcoming_occurrences,
 };
-pub use phase5::{UpdateAssetInfo, UpdateOfferInfo, UpdateStatus, UpdateStatusKind};
+pub use phase5::{UpdateAssetInfo, UpdateOfferInfo, UpdateStatus, UpdateStatusKind, current_platform};
 pub use queue::DownloadQueue;
 pub use scheduler::{Scheduler, SchedulerError};
 pub use transfer::{RetryPolicy, SpeedTracker};

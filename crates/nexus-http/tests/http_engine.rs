@@ -5,10 +5,11 @@ mod mock_server;
 
 use mock_server::{byte_at, start_server};
 use nexus_core::{
-    DownloadEngine, DownloadStatus, DownloadsConfig, EngineEventKind, EventBus,
-    bounded_event_channel,
+    DownloadEngine, DownloadProtocol, DownloadStatus, DownloadTask, DownloadsConfig,
+    EngineEventKind, EventBus, bounded_event_channel,
 };
 use nexus_http::HttpEngine;
+use nexus_platform::temp_path_for;
 use nexus_storage::{Database, DownloadRepository};
 use std::path::Path;
 use std::sync::Arc;
@@ -425,6 +426,106 @@ async fn concurrent_downloads_complete() {
             DownloadStatus::Completed
         );
     }
+}
+
+#[tokio::test]
+async fn recovery_discards_an_oversized_partial_file() {
+    let (engine, repository, directory, _bus) = engine_with_repo(test_config()).await;
+    let mut task = DownloadTask::new(
+        "stale.bin",
+        "http://example.com/stale.bin",
+        DownloadProtocol::Http,
+        directory.path(),
+    )
+    .unwrap();
+    task.total_size = 100;
+    task.downloaded_bytes = 50;
+    task.status = DownloadStatus::Downloading;
+    repository.insert_task(&task).await.unwrap();
+    let temp = temp_path_for(directory.path(), "stale.bin", &task.id.to_string());
+    tokio::fs::write(&temp, vec![0_u8; 101]).await.unwrap();
+
+    let recovered = engine.recover(vec![task]).await.unwrap();
+    assert_eq!(recovered[0].status, DownloadStatus::Paused);
+    assert_eq!(recovered[0].downloaded_bytes, 0);
+    assert!(recovered[0].resume.segments.is_empty());
+    assert!(!temp.exists());
+    let saved = repository
+        .get_task(recovered[0].id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved.downloaded_bytes, 0);
+    assert_eq!(saved.status, DownloadStatus::Paused);
+}
+
+#[tokio::test]
+async fn shutdown_checkpoints_active_partial_file_for_restart() {
+    let server = start_server().await;
+    server.state.lock().unwrap().stall_once = true;
+    let directory = tempfile::tempdir().unwrap();
+    let db_path = directory.path().join("nexus.db");
+    let mut config = test_config();
+    config.max_segments_per_download = 1;
+    let (task_id, temp, partial_len) = {
+        let database = Database::connect(&db_path).await.unwrap();
+        let repository = Arc::new(DownloadRepository::new(database));
+        let (bus, _receiver) = bounded_event_channel(256);
+        let engine =
+            HttpEngine::with_defaults(config.clone(), Some(repository.clone()), bus).unwrap();
+        let task = engine
+            .start_url(
+                &format!("{}/stall", server.base_url),
+                directory.path(),
+                Some("stall.bin"),
+            )
+            .await
+            .unwrap();
+        let temp = temp_path_for(directory.path(), "stall.bin", &task.id.to_string());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let partial_len = loop {
+            let len = tokio::fs::metadata(&temp)
+                .await
+                .map(|metadata| metadata.len())
+                .unwrap_or(0);
+            if len > 0 {
+                break len;
+            }
+            assert!(Instant::now() < deadline, "partial file was not created");
+            sleep(Duration::from_millis(50)).await;
+        };
+        // Do not pause explicitly: the stalled response forces the shutdown
+        // deadline and verifies the fallback checkpoint path.
+        engine.shutdown().await.unwrap();
+        let saved = repository.get_task(task.id).await.unwrap().unwrap();
+        assert_eq!(saved.status, DownloadStatus::Paused);
+        assert_eq!(saved.downloaded_bytes, partial_len);
+        assert!(partial_len < 512 * 1024);
+        (task.id, temp, partial_len)
+    };
+
+    let database = Database::connect(&db_path).await.unwrap();
+    let repository = Arc::new(DownloadRepository::new(database));
+    let incomplete = repository.incomplete_tasks().await.unwrap();
+    assert_eq!(incomplete.len(), 1);
+    let (bus, _receiver) = bounded_event_channel(256);
+    let engine = HttpEngine::with_defaults(config, Some(repository.clone()), bus).unwrap();
+    let recovered = engine.recover(incomplete).await.unwrap();
+    assert_eq!(recovered[0].status, DownloadStatus::Paused);
+    assert_eq!(recovered[0].downloaded_bytes, partial_len);
+    assert_eq!(tokio::fs::metadata(&temp).await.unwrap().len(), partial_len);
+    engine.resume(task_id).await.unwrap();
+    assert_eq!(
+        wait_for(&engine, task_id, Duration::from_secs(15), |status| {
+            status.is_terminal()
+        })
+        .await,
+        DownloadStatus::Completed
+    );
+    assert_eq!(
+        read_final(directory.path(), "stall.bin"),
+        expected_bytes(512 * 1024)
+    );
 }
 
 #[tokio::test]

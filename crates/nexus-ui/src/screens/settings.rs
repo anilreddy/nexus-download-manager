@@ -9,7 +9,9 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{AnyElement, Context, IntoElement, ParentElement as _, Styled as _, div, px};
-use nexus_core::{LogLevel, NotificationCategory, ThemePreference, UpdateChannel};
+use nexus_core::{
+    LogLevel, NotificationCategory, ThemePreference, UpdateChannel, current_platform,
+};
 use std::path::PathBuf;
 
 impl NexusView {
@@ -565,41 +567,54 @@ impl NexusView {
             )
             .child(div().text_sm().child(self.update.message.clone()))
             .child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        Button::new("check-for-updates")
-                            .label("Check for updates")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.check_for_updates();
-                                cx.notify();
-                            })),
-                    )
-                    .child(if self.update.offer.is_some() {
-                        Button::new("download-verified-update")
-                            .primary()
-                            .label("Download verified update")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.download_verified_update();
-                                cx.notify();
-                            }))
-                            .into_any_element()
-                    } else {
-                        div().into_any_element()
-                    }),
+                h_flex().gap_2().child(
+                    Button::new("check-for-updates")
+                        .label("Check for updates")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.check_for_updates();
+                            cx.notify();
+                        })),
+                ),
             );
         if let Some(offer) = &self.update.offer {
-            let mut assets = v_flex().gap_1();
-            for asset in offer.assets.iter().take(4) {
-                assets = assets.child(div().text_xs().child(format!(
-                    "{} · {} · {} bytes · sha256 {}",
-                    asset.name,
-                    asset.platform,
-                    asset.size_bytes,
-                    &asset.sha256[..12]
-                )));
+            let platform = current_platform();
+            let mut assets = v_flex().gap_2();
+            let mut asset_count = 0;
+            for asset in offer
+                .assets
+                .iter()
+                .filter(|asset| asset.platform.as_str() == platform)
+            {
+                asset_count += 1;
+                let button_id = format!("download-update-{}", asset.name);
+                let asset_name = asset.name.clone();
+                assets = assets.child(
+                    h_flex()
+                        .gap_2()
+                        .child(div().text_xs().child(format!(
+                            "{} · {} · {} bytes · sha256 {}",
+                            asset.name,
+                            asset.platform,
+                            asset.size_bytes,
+                            asset.sha256.get(..12).unwrap_or(asset.sha256.as_str())
+                        )))
+                        .child(
+                            Button::new(button_id)
+                                .label("Download")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.download_verified_update(asset_name.clone());
+                                    cx.notify();
+                                })),
+                        ),
+                );
             }
-            updates = updates.child(assets);
+            if asset_count == 0 {
+                updates = updates.child(div().text_xs().child(format!(
+                    "No signed package is available for {platform}."
+                )));
+            } else {
+                updates = updates.child(assets);
+            }
         }
         page = page.child(Self::settings_section(
             "Updates",

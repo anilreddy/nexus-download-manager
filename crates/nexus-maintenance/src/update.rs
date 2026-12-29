@@ -1,5 +1,6 @@
 use crate::MaintenanceError;
 use crate::diagnostics::redact_diagnostics;
+pub use nexus_core::current_platform;
 use nexus_core::{Timestamp, UpdateAssetInfo, UpdateChannel, UpdateOfferInfo};
 use ring::{
     digest::{Context as DigestContext, SHA256},
@@ -87,12 +88,12 @@ impl UpdatePayload {
         {
             return Err(MaintenanceError::invalid("invalid update notes"));
         }
-        let mut platforms = std::collections::BTreeSet::new();
+        let mut assets = std::collections::BTreeSet::new();
         for asset in &self.assets {
             validate_asset(asset)?;
-            if !platforms.insert(asset.platform.as_str()) {
+            if !assets.insert((asset.platform.as_str(), asset.name.as_str())) {
                 return Err(MaintenanceError::invalid(
-                    "duplicate update platform in metadata",
+                    "duplicate update asset in metadata",
                 ));
             }
         }
@@ -113,11 +114,32 @@ struct UpdateEnvelope {
 /// consent; `download` requires a consent value bound to its fingerprint.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct VerifiedUpdate {
-    pub payload: UpdatePayload,
-    pub fingerprint: String,
+    payload: UpdatePayload,
+    fingerprint: String,
 }
 
 impl VerifiedUpdate {
+    pub fn fingerprint(&self) -> &str {
+        &self.fingerprint
+    }
+
+    fn select_asset(
+        &self,
+        platform: &str,
+        asset_name: &str,
+    ) -> Result<UpdateAssetInfo, MaintenanceError> {
+        self.payload
+            .assets
+            .iter()
+            .find(|asset| asset.platform == platform && asset.name == asset_name)
+            .cloned()
+            .ok_or_else(|| {
+                MaintenanceError::invalid(format!(
+                    "no update asset named {asset_name} for platform {platform}"
+                ))
+            })
+    }
+
     pub fn summary(&self) -> UpdateOfferInfo {
         UpdateOfferInfo {
             version: self.payload.version.clone(),
@@ -273,21 +295,14 @@ impl UpdateService {
         &self,
         update: &VerifiedUpdate,
         platform: &str,
+        asset_name: &str,
         consent: UpdateConsent,
     ) -> Result<StagedUpdate, MaintenanceError> {
         consent.validate(update)?;
         update.payload.validate()?;
         let previous = self.last_accepted_version().await?;
         update.validate_policy(&self.current_version, self.channel, previous.as_ref())?;
-        let asset = update
-            .payload
-            .assets
-            .iter()
-            .find(|asset| asset.platform == platform)
-            .cloned()
-            .ok_or_else(|| {
-                MaintenanceError::invalid(format!("no update asset for platform {platform}"))
-            })?;
+        let asset = update.select_asset(platform, asset_name)?;
         validate_https_url(&asset.url)?;
         recover_interrupted_update(&self.journal_path).await?;
         tokio::fs::create_dir_all(&self.staging_dir)
@@ -344,7 +359,10 @@ impl UpdateService {
             target_path: None,
             backup_path: None,
             previous_version: Some(self.current_version.to_string()),
-            last_accepted_version: self.last_accepted_version().await?,
+            last_accepted_version: self
+                .last_accepted_version()
+                .await?
+                .map(|version| version.to_string()),
             updated_at_unix_ms: Timestamp::now().as_unix_millis(),
         };
         if let Err(error) = write_journal(&self.journal_path, &journal).await {
@@ -632,20 +650,6 @@ pub async fn recover_interrupted_update(journal_path: &Path) -> Result<bool, Mai
     journal.updated_at_unix_ms = Timestamp::now().as_unix_millis();
     write_journal(journal_path, &journal).await?;
     Ok(true)
-}
-
-pub fn current_platform() -> &'static str {
-    if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
-        "windows-x64"
-    } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-        "macos-arm64"
-    } else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
-        "macos-x64"
-    } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-        "linux-x64"
-    } else {
-        "unsupported"
-    }
 }
 
 async fn verify_staged_file(staged: &StagedUpdate) -> Result<(), MaintenanceError> {
@@ -972,6 +976,41 @@ mod tests {
                 .validate_policy(&current, UpdateChannel::Beta, Some(&previous))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn multiple_assets_for_one_platform_require_exact_selection() {
+        let mut offer = payload("0.6.0-beta.1");
+        let mut portable = offer.assets[0].clone();
+        portable.name = "NEXUS-linux-x64-portable.tar.gz".to_owned();
+        portable.sha256 = hex::encode([8_u8; 32]);
+        offer.assets.push(portable);
+        let update = VerifiedUpdate {
+            payload: offer,
+            fingerprint: "f".repeat(64),
+        };
+        assert!(update.payload.validate().is_ok());
+        assert_eq!(
+            update
+                .select_asset("linux-x64", "NEXUS-test.zip")
+                .unwrap()
+                .name,
+            "NEXUS-test.zip"
+        );
+        assert_eq!(
+            update
+                .select_asset("linux-x64", "NEXUS-linux-x64-portable.tar.gz")
+                .unwrap()
+                .name,
+            "NEXUS-linux-x64-portable.tar.gz"
+        );
+        assert!(update.select_asset("linux-x64", "missing").is_err());
+        assert!(update.select_asset("windows-x64", "NEXUS-test.zip").is_err());
+
+        let mut duplicate = update.payload.clone();
+        let first = duplicate.assets[0].clone();
+        duplicate.assets.push(first);
+        assert!(duplicate.validate().is_err());
     }
 
     #[tokio::test]
