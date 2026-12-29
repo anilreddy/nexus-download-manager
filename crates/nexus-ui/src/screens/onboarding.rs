@@ -4,7 +4,10 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex, v_flex,
 };
-use gpui_kit::{AnyElement, Context, IntoElement, ParentElement as _, Styled as _, div, px};
+use gpui_kit::{
+    AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _, div,
+    px,
+};
 
 impl NexusView {
     pub(crate) fn render_onboarding(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {

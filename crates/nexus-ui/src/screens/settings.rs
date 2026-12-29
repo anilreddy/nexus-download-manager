@@ -535,7 +535,7 @@ impl NexusView {
             diagnostics.into_any_element(),
         ));
 
-        let updates = v_flex()
+        let mut updates = v_flex()
             .gap_3()
             .child(
                 Checkbox::new("automatic-update-checks")
