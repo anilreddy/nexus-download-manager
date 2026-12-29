@@ -11,9 +11,14 @@ use gpui_kit::{
 };
 use nexus_core::{
     AppConfig, DownloadTask, DownloadsConfig, EngineEvent, EngineEventKind, LogLevel,
-    NotificationCategory, Phase4Settings, Schedule, Timestamp, UserSettings, bounded_event_channel,
+    NotificationCategory, Phase4Settings, Schedule, Timestamp, UpdateChannel, UpdateStatus,
+    UpdateStatusKind, UserSettings, bounded_event_channel,
 };
 use nexus_http::HttpEngine;
+use nexus_maintenance::{
+    DiagnosticCategory, DiagnosticLog, UpdateConsent, UpdateService, UpdateTrustAnchor,
+    backup_database, current_platform, recover_interrupted_update, restore_database,
+};
 use nexus_platform::{
     FileSystem as _, LocalApplicationPaths, LocalFileSystem, NativeNotificationSink,
 };
@@ -21,9 +26,11 @@ use nexus_storage::{Database, DownloadRepository, Phase4Repository, SettingsRepo
 use nexus_torrent::TorrentEngine;
 use nexus_ui::{NexusView, SettingsSaveResult, UiCommand, UiCommandSink, UiSnapshot};
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::path::PathBuf;
+use std::sync::{Arc, Once};
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, watch};
+use url::Url;
 use uuid::Uuid;
 
 gpui_kit::actions!(nexus_app, [Quit]);
@@ -153,6 +160,10 @@ struct WorkerState {
     tasks: Vec<DownloadTask>,
     schedules: Vec<Schedule>,
     phase4_settings: Phase4Settings,
+    update: UpdateStatus,
+    pending_update: Option<nexus_maintenance::VerifiedUpdate>,
+    update_service: Option<UpdateService>,
+    update_configuration_error: Option<String>,
     speeds: HashMap<Uuid, u64>,
     total_speed_bps: u64,
     notice: Option<String>,
@@ -166,6 +177,7 @@ impl WorkerState {
             .with_phase4(self.schedules.clone(), self.phase4_settings.clone());
         snapshot.speeds = self.speeds.clone();
         snapshot.total_speed_bps = self.total_speed_bps;
+        snapshot.update = self.update.clone();
         snapshot.notice = self.notice.clone();
         snapshot.error = self.error.clone();
         snapshot.settings_save = self.settings_save.clone();
@@ -173,6 +185,13 @@ impl WorkerState {
     }
 }
 
+enum WorkerSessionExit {
+    Shutdown,
+    Restore(PathBuf),
+}
+
+/// Own the worker channels across restore sessions. A restore never leaves a
+/// pool or engine alive while the database files are replaced.
 async fn worker_main(
     paths: LocalApplicationPaths,
     mut commands: mpsc::Receiver<UiCommand>,
@@ -180,27 +199,82 @@ async fn worker_main(
     mut shutdown: watch::Receiver<bool>,
     browser_commands: mpsc::Sender<UiCommand>,
 ) {
-    let (mut settings, mut warning) = load_configuration(&paths);
+    let mut startup_warning = None;
+    let diagnostics = match DiagnosticLog::new(paths.root().join("diagnostics"), 4 * 1024 * 1024) {
+        Ok(log) => log,
+        Err(error) => {
+            startup_warning = Some("Diagnostic file logging is unavailable; exports remain available for in-memory events.".to_owned());
+            tracing::warn!(error = %error, "could not initialize diagnostic log");
+            DiagnosticLog::in_memory()
+        }
+    };
+    loop {
+        let journal = paths.root().join("updates").join("update-journal.json");
+        if let Err(error) = recover_interrupted_update(&journal).await {
+            startup_warning = Some(format!("An interrupted update needs attention: {error}"));
+        }
+        let outcome = worker_session(
+            &paths,
+            &mut commands,
+            &snapshots,
+            &mut shutdown,
+            browser_commands.clone(),
+            &diagnostics,
+            startup_warning.take(),
+        )
+        .await;
+        match outcome {
+            WorkerSessionExit::Shutdown => break,
+            WorkerSessionExit::Restore(path) => {
+                match restore_database(&paths.database_file(), &path).await {
+                    Ok(()) => startup_warning = None,
+                    Err(error) => {
+                        startup_warning = Some(format!("Database restore failed: {error}"));
+                    }
+                }
+            }
+        }
+    }
+}
+
+async fn worker_session(
+    paths: &LocalApplicationPaths,
+    commands: &mut mpsc::Receiver<UiCommand>,
+    snapshots: &watch::Sender<UiSnapshot>,
+    shutdown: &mut watch::Receiver<bool>,
+    browser_commands: mpsc::Sender<UiCommand>,
+    diagnostics: &DiagnosticLog,
+    startup_warning: Option<String>,
+) -> WorkerSessionExit {
+    let (mut settings, mut warning) = load_configuration(paths);
+    if let Some(startup) = startup_warning {
+        warning = Some(match warning {
+            Some(existing) => format!("{existing} {startup}"),
+            None => startup,
+        });
+    }
+    diagnostics.set_max_bytes(settings.diagnostics_retention_bytes);
+    init_logging(settings.log_level, diagnostics.clone());
+    install_crash_diagnostics(diagnostics.clone());
     let database = match Database::connect(paths.database_file()).await {
         Ok(database) => database,
         Err(error) => {
-            init_logging(UserSettings::default().log_level);
             tracing::error!(error = %error, "SQLite initialization failed");
             let message = warning.take().unwrap_or_else(|| {
                 "SQLite could not be initialized; demo data is available.".to_owned()
             });
-            publish_failure(&snapshots, settings.clone(), message);
-            while let Some(command) = next_command(&mut commands, &mut shutdown).await {
+            publish_failure(snapshots, settings.clone(), message);
+            while let Some(command) = next_command(commands, shutdown).await {
                 if matches!(&command, UiCommand::Shutdown) {
                     break;
                 }
                 publish_failure(
-                    &snapshots,
+                    snapshots,
                     settings.clone(),
                     "The storage service is unavailable.",
                 );
             }
-            return;
+            return WorkerSessionExit::Shutdown;
         }
     };
     let settings_repository = SettingsRepository::new(database.clone());
@@ -227,11 +301,11 @@ async fn worker_main(
             Phase4Settings::default()
         }
     };
+    diagnostics.set_max_bytes(settings.diagnostics_retention_bytes);
     let notifications = Arc::new(NotificationService::new(
         Arc::new(NativeNotificationSink),
         phase4_settings.notifications.clone(),
     ));
-    init_logging(settings.log_level);
     ensure_default_directory(&mut settings);
     let downloads_config = DownloadsConfig::from_settings(&settings);
     let (event_bus, mut event_receiver) = bounded_event_channel(256);
@@ -262,12 +336,12 @@ async fn worker_main(
         Err(error) => {
             tracing::error!(error = %error, "HTTP engine could not start");
             publish_failure(
-                &snapshots,
+                snapshots,
                 settings,
                 "The download engine could not start; saved downloads are shown read-only.",
             );
             database.close().await;
-            return;
+            return WorkerSessionExit::Shutdown;
         }
     };
     let engine = match WorkerEngines::new(http_engine, torrent_engine) {
@@ -275,12 +349,12 @@ async fn worker_main(
         Err(error) => {
             tracing::error!(error = %error, "download engine registry could not be initialized");
             publish_failure(
-                &snapshots,
+                snapshots,
                 settings,
                 "The download engine registry could not start; saved downloads are shown read-only.",
             );
             database.close().await;
-            return;
+            return WorkerSessionExit::Shutdown;
         }
     };
 
@@ -289,12 +363,12 @@ async fn worker_main(
         Err(error) => {
             tracing::error!(error = %error, "Could not recover download metadata");
             publish_failure(
-                &snapshots,
+                snapshots,
                 settings,
                 "Saved downloads could not be recovered; demo data is available.",
             );
             database.close().await;
-            return;
+            return WorkerSessionExit::Shutdown;
         }
     };
     // Startup recovery never starts a transfer on its own. The router limits
@@ -334,6 +408,9 @@ async fn worker_main(
         }
     };
 
+    let (update_service, update_configuration_error) =
+        configured_update_service(paths, settings.update_channel);
+    let update_commands = browser_commands.clone();
     let browser_handler = Arc::new(DesktopBrowserHandler::new(
         engine.clone(),
         download_repository.clone(),
@@ -351,6 +428,10 @@ async fn worker_main(
         tasks,
         schedules,
         phase4_settings,
+        update: UpdateStatus::default(),
+        pending_update: None,
+        update_service,
+        update_configuration_error,
         speeds: HashMap::new(),
         total_speed_bps: 0,
         notice: warning,
@@ -369,10 +450,16 @@ async fn worker_main(
             .save_settings(&state.phase4_settings)
             .await;
     }
-    if !publish_state(&snapshots, &state) {
+    if !publish_state(snapshots, &state) {
         let _ = engine.shutdown().await;
         database.close().await;
-        return;
+        return WorkerSessionExit::Shutdown;
+    }
+
+    if state.settings.automatic_update_checks {
+        // This is an explicit opt-in preference. The command still performs
+        // signature verification and never downloads or installs by itself.
+        let _ = update_commands.try_send(UiCommand::CheckForUpdates);
     }
 
     let mut last_publish = Instant::now();
@@ -380,8 +467,15 @@ async fn worker_main(
     schedule_ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tokio::select! {
-            command = next_command(&mut commands, &mut shutdown) => {
+            command = next_command(commands, shutdown) => {
                 let Some(command) = command else { break };
+                if let UiCommand::RestoreBackup { path } = &command {
+                    let path = path.clone();
+                    browser_runtime.stop();
+                    let _ = engine.shutdown().await;
+                    database.close().await;
+                    return WorkerSessionExit::Restore(path);
+                }
                 let mut context = CommandContext {
                     settings_repository: &settings_repository,
                     download_repository: download_repository.as_ref(),
@@ -390,11 +484,14 @@ async fn worker_main(
                     notifications: notifications.as_ref(),
                     browser_runtime: &mut browser_runtime,
                     browser_handler: &browser_handler,
+                    diagnostics,
+                    database: &database,
+                    paths,
                 };
                 if handle_command(command, &mut state, &mut context).await {
                     break;
                 }
-                if !publish_state(&snapshots, &state) {
+                if !publish_state(snapshots, &state) {
                     break;
                 }
                 last_publish = Instant::now();
@@ -415,7 +512,7 @@ async fn worker_main(
                     tracing::warn!(error = %error, "Scheduled action failed");
                     state.notice = Some("A scheduled action could not be completed.".to_owned());
                 }
-                if !publish_state(&snapshots, &state) {
+                if !publish_state(snapshots, &state) {
                     break;
                 }
                 last_publish = Instant::now();
@@ -437,7 +534,7 @@ async fn worker_main(
                 if last_publish.elapsed() >= interval {
                     state.speeds = engine.speeds().await;
                     state.total_speed_bps = state.speeds.values().sum();
-                    if !publish_state(&snapshots, &state) {
+                    if !publish_state(snapshots, &state) {
                         break;
                     }
                     last_publish = Instant::now();
@@ -449,6 +546,7 @@ async fn worker_main(
     let _ = engine.shutdown().await;
     database.close().await;
     tracing::info!("NEXUS worker shut down");
+    WorkerSessionExit::Shutdown
 }
 
 struct CommandContext<'a> {
@@ -459,6 +557,9 @@ struct CommandContext<'a> {
     notifications: &'a NotificationService,
     browser_runtime: &'a mut BrowserRuntime,
     browser_handler: &'a Arc<DesktopBrowserHandler>,
+    diagnostics: &'a DiagnosticLog,
+    database: &'a Database,
+    paths: &'a LocalApplicationPaths,
 }
 
 /// Handle one UI command. Returns true when the worker should stop.
@@ -477,12 +578,78 @@ async fn handle_command(
     state.settings_save = None;
     state.error = None;
     match command {
+        UiCommand::CompleteOnboarding => {
+            let mut next = state.settings.clone();
+            next.onboarding_completed = true;
+            match settings_repository.save_settings(&next).await {
+                Ok(()) => {
+                    state.settings = next;
+                    state.notice = Some("Setup complete.".to_owned());
+                }
+                Err(error) => {
+                    tracing::warn!(error = %error, "Could not save onboarding state");
+                    state.error = Some("Onboarding could not be saved.".to_owned());
+                }
+            }
+        }
+        UiCommand::CheckForUpdates => {
+            run_update_check(state, context.diagnostics, context.paths).await;
+        }
+        UiCommand::DownloadVerifiedUpdate { asset_name } => {
+            run_update_download(state, context.diagnostics, &asset_name).await;
+        }
+        UiCommand::CreateBackup { path } => {
+            context.diagnostics.record(
+                DiagnosticCategory::Storage,
+                "consistent database backup requested",
+            );
+            match backup_database(context.database, &path).await {
+                Ok(info) => {
+                    state.notice = Some(format!(
+                        "Backup created and verified ({} bytes).",
+                        info.size_bytes
+                    ));
+                }
+                Err(error) => {
+                    tracing::warn!(error = %error, "Database backup failed");
+                    state.error = Some(format!("Backup failed: {error}"));
+                }
+            }
+        }
+        UiCommand::ExportDiagnostics { path } => {
+            context.diagnostics.record(
+                DiagnosticCategory::Storage,
+                "redacted diagnostics export requested",
+            );
+            match context.diagnostics.export(&path).await {
+                Ok(export) => {
+                    state.notice = Some(format!(
+                        "Redacted diagnostics exported ({} event(s)).",
+                        export.events.len()
+                    ));
+                }
+                Err(error) => {
+                    state.error = Some(format!("Diagnostics export failed: {error}"));
+                }
+            }
+        }
+        UiCommand::RestoreBackup { .. } => {
+            // The session loop handles this variant after stopping engines.
+            state.error = Some("Restore could not be started.".to_owned());
+        }
         UiCommand::SaveSettings {
             settings: next,
             request_id,
         } => match settings_repository.save_settings(&next).await {
             Ok(()) => {
                 state.settings = next;
+                context
+                    .diagnostics
+                    .set_max_bytes(state.settings.diagnostics_retention_bytes);
+                // A changed update channel invalidates the previously reviewed
+                // offer; the user must review the new signed metadata again.
+                state.pending_update = None;
+                state.update = UpdateStatus::default();
                 ensure_default_directory(&mut state.settings);
                 browser_handler
                     .set_default_directory(state.settings.default_directory.clone())
@@ -636,6 +803,153 @@ async fn handle_command(
     false
 }
 
+fn configured_update_service(
+    paths: &LocalApplicationPaths,
+    channel: UpdateChannel,
+) -> (Option<UpdateService>, Option<String>) {
+    let Some(public_key) = option_env!("NEXUS_UPDATE_PUBLIC_KEY").filter(|key| !key.is_empty())
+    else {
+        return (
+            None,
+            Some("Updates are disabled because the release public key was not configured at build time.".to_owned()),
+        );
+    };
+    let Some(metadata_url) = option_env!("NEXUS_UPDATE_METADATA_URL").filter(|url| !url.is_empty())
+    else {
+        return (
+            None,
+            Some("Updates are disabled because the signed release metadata URL was not configured at build time.".to_owned()),
+        );
+    };
+    let key_id = option_env!("NEXUS_UPDATE_KEY_ID")
+        .filter(|key_id| !key_id.is_empty())
+        .unwrap_or("nexus-release-v1");
+    let result = (|| {
+        let anchor =
+            UpdateTrustAnchor::new(key_id, public_key).map_err(|error| error.to_string())?;
+        let url = Url::parse(metadata_url).map_err(|error| error.to_string())?;
+        UpdateService::new(
+            url,
+            env!("CARGO_PKG_VERSION"),
+            channel,
+            anchor,
+            paths.root().join("updates").join("staging"),
+            paths.root().join("updates").join("update-journal.json"),
+        )
+        .map_err(|error| error.to_string())
+    })();
+    match result {
+        Ok(service) => (Some(service), None),
+        Err(error) => (None, Some(format!("Updates are not configured: {error}"))),
+    }
+}
+
+async fn run_update_check(
+    state: &mut WorkerState,
+    diagnostics: &DiagnosticLog,
+    paths: &LocalApplicationPaths,
+) {
+    state.pending_update = None;
+    state.update = UpdateStatus {
+        kind: UpdateStatusKind::Checking,
+        message: "Checking signed release metadata…".to_owned(),
+        offer: None,
+    };
+    let (service, configuration_error) =
+        configured_update_service(paths, state.settings.update_channel);
+    state.update_service = service;
+    state.update_configuration_error = configuration_error;
+    let Some(service) = state.update_service.clone() else {
+        let message = state
+            .update_configuration_error
+            .clone()
+            .unwrap_or_else(|| "The update service is unavailable.".to_owned());
+        state.update.kind = UpdateStatusKind::Failed;
+        state.update.message = message.clone();
+        state.error = Some(message);
+        return;
+    };
+    match service.check().await {
+        Ok(update) => {
+            let message = update.status_message();
+            let offer = update.summary();
+            state.pending_update = Some(update);
+            state.update = UpdateStatus {
+                kind: UpdateStatusKind::OfferReady,
+                message,
+                offer: Some(offer),
+            };
+            state.notice = Some(
+                "Signed update metadata verified. Review the assets before downloading.".to_owned(),
+            );
+            diagnostics.record(
+                DiagnosticCategory::Network,
+                "signed update metadata verified",
+            );
+        }
+        Err(error) => {
+            tracing::warn!(error = %error, "Update metadata check failed");
+            diagnostics.record(
+                DiagnosticCategory::Network,
+                format!("update metadata check failed: {error}"),
+            );
+            state.update.kind = UpdateStatusKind::Failed;
+            state.update.message = error.to_string();
+            state.error = Some(error.to_string());
+        }
+    }
+}
+
+async fn run_update_download(
+    state: &mut WorkerState,
+    diagnostics: &DiagnosticLog,
+    asset_name: &str,
+) {
+    let Some(update) = state.pending_update.clone() else {
+        state.error = Some("Check and review a signed update first.".to_owned());
+        return;
+    };
+    let Some(service) = state.update_service.clone() else {
+        state.error = Some("The update service is unavailable.".to_owned());
+        return;
+    };
+    state.update.kind = UpdateStatusKind::Downloading;
+    state.update.message = "Downloading and verifying the selected package…".to_owned();
+    let consent = UpdateConsent::confirmed(update.fingerprint().to_owned());
+    match service
+        .download(&update, current_platform(), asset_name, consent)
+        .await
+    {
+        Ok(staged) => {
+            let message = format!(
+                "Package verified at {}. Install it manually; NEXUS has not replaced the running app.",
+                staged.path.display()
+            );
+            state.pending_update = None;
+            state.update = UpdateStatus {
+                kind: UpdateStatusKind::Verified,
+                message: message.clone(),
+                offer: None,
+            };
+            state.notice = Some(message);
+            diagnostics.record(
+                DiagnosticCategory::Network,
+                "update asset verified and staged",
+            );
+        }
+        Err(error) => {
+            tracing::warn!(error = %error, "Update asset download failed");
+            diagnostics.record(
+                DiagnosticCategory::Network,
+                format!("update asset verification failed: {error}"),
+            );
+            state.update.kind = UpdateStatusKind::Failed;
+            state.update.message = error.to_string();
+            state.error = Some(error.to_string());
+        }
+    }
+}
+
 async fn apply_event(
     state: &mut WorkerState,
     event: EngineEvent,
@@ -714,13 +1028,40 @@ async fn apply_event(
     notifications.show(category, &title, &message).await;
 }
 
-fn init_logging(level: LogLevel) {
+fn init_logging(level: LogLevel, diagnostics: DiagnosticLog) {
     // An explicit RUST_LOG remains the operator override. Otherwise the saved
     // preference is applied when the worker starts; changing it in the
     // settings screen persists it for the next launch.
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(level.as_str()));
-    let _ = tracing_subscriber::fmt().with_env_filter(filter).try_init();
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(diagnostics)
+        .try_init();
+}
+
+fn install_crash_diagnostics(diagnostics: DiagnosticLog) {
+    static INSTALL: Once = Once::new();
+    INSTALL.call_once(|| {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            let message = info
+                .payload()
+                .downcast_ref::<&str>()
+                .map(|message| (*message).to_owned())
+                .or_else(|| info.payload().downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "non-string panic payload".to_owned());
+            let location = info
+                .location()
+                .map(|location| location.to_string())
+                .unwrap_or_else(|| "unknown location".to_owned());
+            diagnostics.record(
+                DiagnosticCategory::Crash,
+                format!("panic at {location}: {message}"),
+            );
+            previous(info);
+        }));
+    });
 }
 
 async fn next_command(

@@ -3,4 +3,5 @@
 mod add_dialog;
 mod dashboard;
 mod downloads;
+mod onboarding;
 mod settings;

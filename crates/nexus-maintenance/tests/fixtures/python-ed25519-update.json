@@ -1,0 +1,29 @@
+{
+  "payload": {
+    "schema_version": 1,
+    "channel": "beta",
+    "version": "0.6.0-beta.1",
+    "minimum_version": "0.6.0-beta.1",
+    "assets": [
+      {
+        "name": "NEXUS-v0.6.0-beta.1-linux-x64.AppImage",
+        "platform": "linux-x64",
+        "url": "https://github.com/anilreddy/nexus-download-manager/releases/download/v0.6.0-beta.1/NEXUS-v0.6.0-beta.1-linux-x64.AppImage",
+        "sha256": "7dc6fe8d5a17da556ef2b976f5ee9a517dd0532673755ac5e791c1fc9110e0ab",
+        "size_bytes": 11
+      },
+      {
+        "name": "NEXUS-v0.6.0-beta.1-windows-x64-setup.exe",
+        "platform": "windows-x64",
+        "url": "https://github.com/anilreddy/nexus-download-manager/releases/download/v0.6.0-beta.1/NEXUS-v0.6.0-beta.1-windows-x64-setup.exe",
+        "sha256": "e2de4308a391277df5d1fd3b31a3147eac96c5eb4191aae5b6ca0cd9e85cda68",
+        "size_bytes": 13
+      }
+    ],
+    "notes": [
+      "NEXUS 0.6.0-beta.1 beta release. Review and install packages manually."
+    ]
+  },
+  "signature": "d1915a256fa2a5f563f84348a5bd9b342c712e34be61bbba7f88701e965b6ecd817a6478c32154aa1460f590aa3562b64bc6957ef8d38dacf9c85fcbd599600d",
+  "key_id": "test-key"
+}

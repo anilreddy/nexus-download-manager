@@ -12,7 +12,8 @@ use std::time::Duration;
 use thiserror::Error;
 use url::Url;
 
-pub const DEFAULT_USER_AGENT: &str = "NEXUS/0.1.0 (Download Manager)";
+pub const DEFAULT_USER_AGENT: &str =
+    concat!("NEXUS/", env!("CARGO_PKG_VERSION"), " (Download Manager)");
 
 #[derive(Clone, Debug, Eq, Error, PartialEq)]
 pub enum HttpError {

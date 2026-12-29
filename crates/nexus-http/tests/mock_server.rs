@@ -19,6 +19,7 @@ fn body_chunk(start: usize, len: usize) -> Vec<u8> {
 pub struct ServerState {
     pub flaky_failures_left: usize,
     pub drop_once: bool,
+    pub stall_once: bool,
     pub etag: String,
 }
 
@@ -27,6 +28,7 @@ impl ServerState {
         Self {
             flaky_failures_left: 0,
             drop_once: false,
+            stall_once: false,
             etag: "\"v1\"".to_owned(),
         }
     }
@@ -157,6 +159,7 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<Mutex<ServerState>>
         "/bad-range" => (1000, true, "\"v1\"".to_owned(), true),
         "/drop-once" => (128 * 1024, true, "\"v1\"".to_owned(), true),
         "/slow" => (512 * 1024, true, "\"v1\"".to_owned(), true),
+        "/stall" => (512 * 1024, true, "\"stall-v1\"".to_owned(), true),
         _ => (0, false, String::new(), false),
     };
 
@@ -283,6 +286,30 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<Mutex<ServerState>>
         return;
     }
     if is_head {
+        return;
+    }
+    let stall = path == "/stall" && {
+        let mut guard = state.lock().unwrap();
+        if guard.stall_once {
+            guard.stall_once = false;
+            true
+        } else {
+            false
+        }
+    };
+    if stall {
+        let chunk_len = body_len.min(64 * 1024);
+        if stream
+            .write_all(&body_chunk(start, chunk_len))
+            .await
+            .is_err()
+        {
+            return;
+        }
+        let _ = stream.flush().await;
+        // Keep the response open after one chunk so shutdown must checkpoint
+        // an active transfer rather than a normally paused one.
+        std::future::pending::<()>().await;
         return;
     }
     // Write the body in 64 KiB slices; slow routes drip.

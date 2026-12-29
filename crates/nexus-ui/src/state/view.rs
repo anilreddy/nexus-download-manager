@@ -13,8 +13,8 @@ use gpui_kit::{
     Subscription, Window, div,
 };
 use nexus_core::{
-    DownloadProtocol, DownloadTask, Phase4Settings, Schedule, TaskValidationError, UserSettings,
-    calculate_statistics_from,
+    DownloadProtocol, DownloadTask, Phase4Settings, Schedule, TaskValidationError, UpdateStatus,
+    UpdateStatusKind, UserSettings, calculate_statistics_from,
 };
 use std::{path::PathBuf, sync::Arc};
 use tokio::sync::watch;
@@ -25,6 +25,8 @@ pub struct NexusView {
     pub(crate) tasks: Vec<DownloadTask>,
     pub(crate) schedules: Vec<Schedule>,
     pub(crate) phase4_settings: Phase4Settings,
+    pub(crate) update: UpdateStatus,
+    pub(crate) show_onboarding: bool,
     pub(crate) speeds: std::collections::HashMap<Uuid, u64>,
     pub(crate) total_speed_bps: u64,
     pub(crate) demo_tasks: Vec<DownloadTask>,
@@ -45,6 +47,9 @@ pub struct NexusView {
     pub(crate) destination_input: Entity<InputState>,
     pub(crate) filename_input: Entity<InputState>,
     pub(crate) directory_input: Entity<InputState>,
+    pub(crate) backup_input: Entity<InputState>,
+    pub(crate) diagnostics_input: Entity<InputState>,
+    pub(crate) restore_confirmation: Option<PathBuf>,
     pub(crate) commands: Arc<dyn UiCommandSink>,
     _subscriptions: Vec<Subscription>,
     _snapshot_task: Option<gpui_kit::Task<()>>,
@@ -63,6 +68,7 @@ impl NexusView {
             tasks,
             schedules,
             phase4_settings,
+            update,
             demo_tasks,
             storage_ready,
             error,
@@ -81,6 +87,10 @@ impl NexusView {
             cx.new(|cx| InputState::new(window, cx).placeholder("Optional filename"));
         let directory_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Default download directory"));
+        let backup_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Backup or restore file"));
+        let diagnostics_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("New diagnostics JSON export"));
         // InputState::set_value deliberately does not emit InputEvent::Change.
         // Initialize the draft explicitly; only subsequent user edits mark it dirty.
         directory_input.update(cx, |state, cx| {
@@ -88,6 +98,13 @@ impl NexusView {
         });
         destination_input.update(cx, |state, cx| {
             state.set_value(directory.clone(), window, cx);
+        });
+        let backup_value = settings.backup_directory.to_string_lossy().into_owned();
+        backup_input.update(cx, |state, cx| {
+            state.set_value(backup_value, window, cx);
+        });
+        diagnostics_input.update(cx, |state, cx| {
+            state.set_value(String::new(), window, cx);
         });
 
         let search_subscription = {
@@ -120,11 +137,14 @@ impl NexusView {
             )
         };
 
+        let show_onboarding = !settings.onboarding_completed;
         let mut view = Self {
             settings,
             tasks,
             schedules,
             phase4_settings,
+            update,
+            show_onboarding,
             speeds,
             total_speed_bps,
             demo_tasks,
@@ -145,6 +165,9 @@ impl NexusView {
             destination_input,
             filename_input,
             directory_input,
+            backup_input,
+            diagnostics_input,
+            restore_confirmation: None,
             commands,
             _subscriptions: vec![search_subscription, directory_subscription],
             _snapshot_task: None,
@@ -201,6 +224,10 @@ impl NexusView {
         self.tasks = snapshot.tasks;
         self.schedules = snapshot.schedules;
         self.phase4_settings = snapshot.phase4_settings;
+        self.update = snapshot.update;
+        if self.settings.onboarding_completed {
+            self.show_onboarding = false;
+        }
         self.speeds = snapshot.speeds;
         self.total_speed_bps = snapshot.total_speed_bps;
         self.demo_tasks = snapshot.demo_tasks;
@@ -302,6 +329,77 @@ impl NexusView {
             .send(UiCommand::SavePhase4Settings { settings })
         {
             self.error = Some("The Phase 4 settings service is unavailable.".to_owned());
+        }
+    }
+
+    pub(crate) fn complete_onboarding(&mut self) {
+        if self.commands.send(UiCommand::CompleteOnboarding) {
+            self.show_onboarding = false;
+            self.notice =
+                Some("Setup complete. You can change these choices in Settings.".to_owned());
+        } else {
+            self.error = Some("The settings service is unavailable.".to_owned());
+        }
+    }
+
+    pub(crate) fn check_for_updates(&mut self) {
+        self.update.kind = UpdateStatusKind::Checking;
+        self.update.message = "Checking signed release metadata…".to_owned();
+        self.update.offer = None;
+        if !self.commands.send(UiCommand::CheckForUpdates) {
+            self.update.kind = UpdateStatusKind::Failed;
+            self.update.message = "The update service is unavailable.".to_owned();
+            self.error = Some(self.update.message.clone());
+        }
+    }
+
+    pub(crate) fn download_verified_update(&mut self, asset_name: String) {
+        if self.update.offer.is_none() {
+            self.error = Some("Check and review a signed update first.".to_owned());
+            return;
+        }
+        self.update.kind = UpdateStatusKind::Downloading;
+        self.update.message = "Downloading and verifying the selected package…".to_owned();
+        if !self
+            .commands
+            .send(UiCommand::DownloadVerifiedUpdate { asset_name })
+        {
+            self.update.kind = UpdateStatusKind::Failed;
+            self.update.message = "The update service is unavailable.".to_owned();
+            self.error = Some(self.update.message.clone());
+        }
+    }
+
+    pub(crate) fn create_backup(&mut self, path: PathBuf) {
+        if self.commands.send(UiCommand::CreateBackup { path }) {
+            self.notice = Some("Creating a consistent SQLite backup…".to_owned());
+        } else {
+            self.error = Some("The storage service is unavailable.".to_owned());
+        }
+    }
+
+    pub(crate) fn restore_backup(&mut self, path: PathBuf) {
+        if self.restore_confirmation.as_ref() != Some(&path) {
+            self.restore_confirmation = Some(path);
+            self.notice = Some(
+                "Restore replaces local SQLite data. Click Restore again to confirm.".to_owned(),
+            );
+            return;
+        }
+        self.restore_confirmation = None;
+        if self.commands.send(UiCommand::RestoreBackup { path }) {
+            self.notice =
+                Some("Restore requested. Active transfers will be paused first.".to_owned());
+        } else {
+            self.error = Some("The storage service is unavailable.".to_owned());
+        }
+    }
+
+    pub(crate) fn export_diagnostics(&mut self, path: PathBuf) {
+        if self.commands.send(UiCommand::ExportDiagnostics { path }) {
+            self.notice = Some("Exporting redacted diagnostics…".to_owned());
+        } else {
+            self.error = Some("The diagnostics service is unavailable.".to_owned());
         }
     }
 
@@ -603,6 +701,10 @@ impl Render for NexusView {
             .on_action(cx.listener(Self::remove_download_action));
         if self.show_add_dialog {
             let dialog = self.render_add_dialog(cx).into_any_element();
+            root = root.child(dialog);
+        }
+        if self.show_onboarding {
+            let dialog = self.render_onboarding(cx).into_any_element();
             root = root.child(dialog);
         }
         root

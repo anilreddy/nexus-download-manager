@@ -12,6 +12,7 @@ pub mod events;
 pub mod models;
 pub mod phase4;
 pub mod phase4_schedule;
+pub mod phase5;
 pub mod queue;
 pub mod scheduler;
 pub mod services;
@@ -19,7 +20,7 @@ pub mod transfer;
 
 pub use config::{
     AppConfig, ApplicationConfig, ConfigError, ConfigValidationError, DownloadsConfig, LogLevel,
-    LoggingConfig, PerformanceConfig, ThemePreference, TorrentConfig, UserSettings,
+    LoggingConfig, PerformanceConfig, ThemePreference, TorrentConfig, UpdateChannel, UserSettings,
 };
 pub use engine::{DownloadEngine, EngineError, EngineRegistry, EngineRegistryError};
 pub use events::{
@@ -43,6 +44,9 @@ pub use phase4::{
 };
 pub use phase4_schedule::{
     ScheduledOccurrence, due_occurrence, is_quiet, next_occurrence_after, upcoming_occurrences,
+};
+pub use phase5::{
+    UpdateAssetInfo, UpdateOfferInfo, UpdateStatus, UpdateStatusKind, current_platform,
 };
 pub use queue::DownloadQueue;
 pub use scheduler::{Scheduler, SchedulerError};

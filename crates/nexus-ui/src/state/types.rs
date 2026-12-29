@@ -1,5 +1,8 @@
 use gpui_kit::component::IconName;
-use nexus_core::{DownloadTask, Phase4Settings, Schedule, ThemePreference, UserSettings};
+use nexus_core::{
+    DownloadTask, Phase4Settings, Schedule, ThemePreference, UpdateStatus, UserSettings,
+};
+use std::path::PathBuf;
 use uuid::Uuid;
 
 gpui_kit::actions!(nexus_ui, [RemoveDownload]);
@@ -78,6 +81,20 @@ impl TaskOrigin {
 /// UI never waits for SQLite while rendering or handling a click.
 #[derive(Clone, Debug)]
 pub enum UiCommand {
+    CompleteOnboarding,
+    CheckForUpdates,
+    DownloadVerifiedUpdate {
+        asset_name: String,
+    },
+    CreateBackup {
+        path: PathBuf,
+    },
+    RestoreBackup {
+        path: PathBuf,
+    },
+    ExportDiagnostics {
+        path: PathBuf,
+    },
     SaveSettings {
         settings: UserSettings,
         /// Correlates a directory save with its worker acknowledgement. Other
@@ -128,6 +145,7 @@ pub struct UiSnapshot {
     pub tasks: Vec<DownloadTask>,
     pub schedules: Vec<Schedule>,
     pub phase4_settings: Phase4Settings,
+    pub update: UpdateStatus,
     pub demo_tasks: Vec<DownloadTask>,
     pub storage_ready: bool,
     pub error: Option<String>,
@@ -146,6 +164,7 @@ impl UiSnapshot {
             tasks: Vec::new(),
             schedules: Vec::new(),
             phase4_settings: Phase4Settings::default(),
+            update: UpdateStatus::default(),
             demo_tasks: super::demo::demo_tasks(),
             storage_ready: false,
             error: None,
@@ -162,6 +181,7 @@ impl UiSnapshot {
             tasks,
             schedules: Vec::new(),
             phase4_settings: Phase4Settings::default(),
+            update: UpdateStatus::default(),
             demo_tasks: super::demo::demo_tasks(),
             storage_ready: true,
             error: None,
@@ -188,6 +208,7 @@ impl UiSnapshot {
             tasks: Vec::new(),
             schedules: Vec::new(),
             phase4_settings: Phase4Settings::default(),
+            update: UpdateStatus::default(),
             demo_tasks: super::demo::demo_tasks(),
             storage_ready: false,
             error: Some(message.into()),

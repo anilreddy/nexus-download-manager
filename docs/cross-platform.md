@@ -39,12 +39,13 @@ That is automated build/test evidence, not platform acceptance sign-off.
 | Ubuntu x86_64 | Tests, release build and native graphical startup/close smoke passed in CI. | No hands-on graphical acceptance or reviewed current screenshot. |
 | Windows x86_64 | Tests and release build passed in CI. | No hands-on graphical acceptance or current screenshot review. |
 | macOS x86_64 (Intel) | Tests and release build passed using `macos-15-intel`. | No hands-on graphical acceptance or current screenshot review. |
-| macOS arm64 | No successful current-branch run. Earlier runner-acquisition attempts were cancelled before test steps executed. | Still requires validation on an arm64 runner or device. |
+| macOS arm64 | The beta workflow has a native `macos-15` arm64 build job; no successful current-branch package run is claimed yet. | Still requires validation on an arm64 runner or device. |
 
 Earlier Phase 1 runs `52150149734` and `52203719540` passed, but they cover
 older Phase 1/2 code. The cancelled arm64 attempts are infrastructure failures,
-not test assertions. The current workflow uses `macos-15-intel`; this does not
-provide arm64 coverage.
+not test assertions. The general CI workflow uses `macos-15-intel` for its x64
+leg; the beta-release workflow additionally uses native `macos-15` for arm64.
+Neither automated leg proves hands-on device acceptance.
 
 The Ubuntu smoke verifies startup, a visible window, a nonempty screenshot,
 native close handling and exit code `0`. It does **not** create, pause, resume
