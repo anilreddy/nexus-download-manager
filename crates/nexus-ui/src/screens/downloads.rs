@@ -122,7 +122,11 @@ impl NexusView {
             panel = panel.child(
                 h_flex()
                     .gap_3()
-                    .child(detail_value("Status", task.status.label().to_string(), palette))
+                    .child(detail_value(
+                        "Status",
+                        task.status.label().to_string(),
+                        palette,
+                    ))
                     .child(detail_value(
                         "Progress",
                         format!(
@@ -133,7 +137,11 @@ impl NexusView {
                         ),
                         palette,
                     ))
-                    .child(detail_value("Protocol", task.protocol.label().to_string(), palette)),
+                    .child(detail_value(
+                        "Protocol",
+                        task.protocol.label().to_string(),
+                        palette,
+                    )),
             );
         } else {
             panel = panel.child(div().text_xs().text_color(palette.text_muted).child(
