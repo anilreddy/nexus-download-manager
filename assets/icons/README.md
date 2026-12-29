@@ -7,6 +7,8 @@ front face. The rounded midnight tile is the application-icon treatment.
 - `nexus-app-icon.svg` — canonical editable app-icon master.
 - `nexus-app-icon-1024.png` — 1024px PNG exported from the SVG for macOS icons.
 - `nexus-app-icon-256.png` — 256px runtime/window icon loaded by the app.
+- `nexus-app-icon-32.png`, `nexus-app-icon-64.png`, and
+  `nexus-app-icon-128.png` — smaller exports from the same SVG master.
 - `nexus-app-icon.ico` — tracked multi-resolution Windows icon exported from
   the 1024px PNG.
 - `nexus-mark-dark.svg` and `nexus-mark-light.svg` — transparent marks for
