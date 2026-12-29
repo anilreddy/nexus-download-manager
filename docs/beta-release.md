@@ -5,8 +5,8 @@ application. It does not introduce Electron, Tauri, or a second runtime.
 
 ## Build and validation triggers
 
-- A pull request that changes the workflow, workspace, crates, scripts, or
-  vendored dependencies runs native builds and structural package checks.
+- Pull requests do not run the multi-platform beta release build. Regular CI
+  remains responsible for fast code and workflow checks.
 - Pushing a tag such as `v0.5.0-beta.1` runs the same build/package matrix.
 - **Actions → Beta desktop release → Run workflow** accepts a version such as
   `v0.5.0-beta.2` and builds the platform packages. This workflow does not
