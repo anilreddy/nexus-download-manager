@@ -367,7 +367,8 @@ fn redact_assignments(input: &str) -> String {
             let tail = &result[start..];
             let end = tail
                 .find(|character: char| {
-                    character.is_whitespace() || matches!(character, '&' | '"' | '\'' | '}' | ',')
+                    character.is_whitespace()
+                        || matches!(character, '&' | '}' | ',')
                 })
                 .unwrap_or(tail.len());
             if end > 0 {
@@ -408,11 +409,12 @@ mod tests {
 
     #[test]
     fn redaction_removes_credentials_but_keeps_benign_values() {
-        let input = "https://user:password@example.com/path?token=secret&next=%2Fhome Authorization: Bearer abcdef";
+        let input = "https://user:password@example.com/path?token=secret&next=%2Fhome Authorization: Bearer abcdef token=\"quoted-secret\"";
         let redacted = redact_diagnostics(input);
         assert!(!redacted.contains("password"));
         assert!(!redacted.contains("secret"));
         assert!(!redacted.contains("abcdef"));
+        assert!(!redacted.contains("quoted-secret"));
         assert!(redacted.contains("next=%2Fhome"));
     }
 

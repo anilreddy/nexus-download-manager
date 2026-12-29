@@ -713,7 +713,10 @@ fn validate_asset(asset: &UpdateAssetInfo) -> Result<(), MaintenanceError> {
         || asset.name.len() > 255
         || asset.name == "."
         || asset.name == ".."
-        || asset.name.contains(['/', '\\', '\0'])
+        || asset
+            .name
+            .chars()
+            .any(|character| matches!(character, '/' | '\\' | '\0'))
     {
         return Err(MaintenanceError::invalid("invalid update asset name"));
     }
@@ -845,10 +848,34 @@ async fn write_journal(path: &Path, journal: &UpdateJournal) -> Result<(), Maint
         .await
         .map_err(|error| MaintenanceError::io(&temporary, error))?;
     drop(file);
-    tokio::fs::rename(&temporary, path)
-        .await
-        .map_err(|error| MaintenanceError::io(path, error))?;
-    Ok(())
+    replace_file(&temporary, path).await
+}
+
+/// Replace a journal without relying on Unix rename-overwrite behavior. The
+/// old journal is retained until the new one is in place and is restored if the
+/// second rename fails.
+async fn replace_file(temporary: &Path, path: &Path) -> Result<(), MaintenanceError> {
+    match tokio::fs::metadata(path).await {
+        Ok(_) => {
+            let backup = path.with_extension(format!("backup-{}", Uuid::new_v4()));
+            tokio::fs::rename(path, &backup)
+                .await
+                .map_err(|error| MaintenanceError::io(path, error))?;
+            if let Err(error) = tokio::fs::rename(temporary, path).await {
+                let _ = tokio::fs::rename(&backup, path).await;
+                return Err(MaintenanceError::io(path, error));
+            }
+            let _ = tokio::fs::remove_file(backup).await;
+            Ok(())
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            tokio::fs::rename(temporary, path)
+                .await
+                .map_err(|rename_error| MaintenanceError::io(path, rename_error))?;
+            Ok(())
+        }
+        Err(error) => Err(MaintenanceError::io(path, error)),
+    }
 }
 
 fn set_owner_only_directory(path: &Path) -> Result<(), MaintenanceError> {
