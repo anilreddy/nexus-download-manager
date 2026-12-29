@@ -1,6 +1,8 @@
+use crate::transfer::RemoteBackupImportPlan;
 use async_trait::async_trait;
 use nexus_core::{
-    DownloadProtocol, DownloadStatistics, DownloadStatus, DownloadTask, RemoteManagementSettings,
+    DownloadProtocol, DownloadStatistics, DownloadStatus, DownloadTask, ExtensionManifest,
+    RemoteBackup, RemoteBackupPreview, RemoteManagementSettings, RemoteRule, RemoteRuleAuditEntry,
     Timestamp, calculate_statistics,
 };
 use serde::{Deserialize, Serialize};
@@ -240,6 +242,38 @@ impl SettingsView {
     }
 }
 
+/// A non-secret summary of a server-held import preview. Source URLs and
+/// absolute destination paths are deliberately excluded from this response.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct BackupDownloadPreview {
+    pub id: Uuid,
+    pub filename: String,
+    pub protocol: DownloadProtocol,
+    pub status: DownloadStatus,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct BackupPreviewResponse {
+    pub preview_id: Uuid,
+    pub summary: RemoteBackupPreview,
+    pub downloads: Vec<BackupDownloadPreview>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct BackupApplyResponse {
+    pub summary: RemoteBackupPreview,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct RuleAuditResponse {
+    pub entries: Vec<RemoteRuleAuditEntry>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ExtensionListResponse {
+    pub extensions: Vec<ExtensionManifest>,
+}
+
 /// Application-owned operations used by the transport. Implementations must
 /// validate destinations against the configured download root and must not
 /// accept arbitrary paths or commands from the API.
@@ -267,6 +301,54 @@ pub trait ManagementHandler: Send + Sync + 'static {
     async fn statistics(&self) -> Result<StatisticsView, ManagementError> {
         let tasks = self.list_downloads().await?;
         Ok(StatisticsView::from_tasks(&tasks))
+    }
+
+    /// Export metadata only. Implementations must redact credentials and never
+    /// include file contents, authentication tokens, or resume temp paths.
+    async fn export_backup(
+        &self,
+        _selected: Option<Vec<Uuid>>,
+        _include_history: bool,
+    ) -> Result<RemoteBackup, ManagementError> {
+        Err(ManagementError::Failed)
+    }
+
+    /// Build a side-effect-free plan. The transport keeps the returned plan
+    /// server-side so a client cannot alter tasks during the apply step.
+    async fn preview_backup_import(
+        &self,
+        _backup: RemoteBackup,
+    ) -> Result<RemoteBackupImportPlan, ManagementError> {
+        Err(ManagementError::Failed)
+    }
+
+    /// Apply exactly the server-held plan from a previous preview. Implementations
+    /// must persist tasks/settings atomically and must not start transfers.
+    async fn apply_backup_import(
+        &self,
+        _plan: RemoteBackupImportPlan,
+    ) -> Result<RemoteBackupPreview, ManagementError> {
+        Err(ManagementError::Failed)
+    }
+
+    async fn list_rules(&self) -> Result<Vec<RemoteRule>, ManagementError> {
+        Err(ManagementError::Failed)
+    }
+
+    async fn save_rules(&self, _rules: Vec<RemoteRule>) -> Result<(), ManagementError> {
+        Err(ManagementError::Failed)
+    }
+
+    async fn list_rule_audit(
+        &self,
+        _task_id: Option<Uuid>,
+        _limit: usize,
+    ) -> Result<Vec<RemoteRuleAuditEntry>, ManagementError> {
+        Err(ManagementError::Failed)
+    }
+
+    async fn list_extensions(&self) -> Result<Vec<ExtensionManifest>, ManagementError> {
+        Ok(nexus_core::builtin_extension_manifests())
     }
 }
 

@@ -28,9 +28,10 @@ pub use transfer::{
     plan_import, read_backup, redact_source, write_backup,
 };
 pub use types::{
-    CreateDownloadRequest, CreatedDownload, DownloadList, DownloadView, MAX_BODY_BYTES,
-    MAX_DOWNLOADS_PER_PAGE, ManagementError, ManagementHandler, OperationResponse, ServiceStatus,
-    SettingsView, StatisticsView, ValidatedDownloadRequest,
+    BackupApplyResponse, BackupDownloadPreview, BackupPreviewResponse, CreateDownloadRequest,
+    CreatedDownload, DownloadList, DownloadView, ExtensionListResponse, MAX_BODY_BYTES,
+    MAX_DOWNLOADS_PER_PAGE, ManagementError, ManagementHandler, OperationResponse,
+    RuleAuditResponse, ServiceStatus, SettingsView, StatisticsView, ValidatedDownloadRequest,
 };
 
 use axum::Router;

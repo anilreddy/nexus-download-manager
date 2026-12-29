@@ -24,7 +24,9 @@ use nexus_platform::{
     FileSystem as _, LocalApplicationPaths, LocalFileSystem, NativeNotificationSink,
 };
 use nexus_remote::{EventHub, ManagementEvent};
-use nexus_storage::{Database, DownloadRepository, Phase4Repository, SettingsRepository};
+use nexus_storage::{
+    Database, DownloadRepository, Phase4Repository, RuleAuditRepository, SettingsRepository,
+};
 use nexus_torrent::TorrentEngine;
 use nexus_ui::{
     NexusView, RemoteConnectionState, RemoteConnectionStatus, SettingsSaveResult, UiCommand,
@@ -300,6 +302,7 @@ async fn worker_session(
     let settings_repository = SettingsRepository::new(database.clone());
     let download_repository = Arc::new(DownloadRepository::new(database.clone()));
     let phase4_repository = Phase4Repository::new(database.clone());
+    let rule_audit = RuleAuditRepository::new(database.clone());
 
     match settings_repository.get_settings().await {
         Ok(Some(saved)) => settings = saved,
@@ -441,7 +444,8 @@ async fn worker_session(
     let remote_handler = Arc::new(DesktopRemoteHandler::new(
         engine.clone(),
         download_repository.clone(),
-        settings.default_directory.clone(),
+        database.clone(),
+        settings.clone(),
         browser_commands,
     ));
     let mut browser_runtime = BrowserRuntime::new(
@@ -576,6 +580,7 @@ async fn worker_session(
                     event,
                     &notifications,
                     download_repository.as_ref(),
+                    &rule_audit,
                     &remote_events,
                 )
                 .await;
@@ -712,9 +717,7 @@ async fn handle_command(
                 browser_handler
                     .set_default_directory(state.settings.default_directory.clone())
                     .await;
-                remote_handler
-                    .set_default_directory(state.settings.default_directory.clone())
-                    .await;
+                remote_handler.set_settings(state.settings.clone()).await;
                 match remote_runtime
                     .configure(&state.settings.remote_management, remote_handler.clone())
                     .await
@@ -1042,6 +1045,7 @@ async fn apply_event(
     event: EngineEvent,
     notifications: &NotificationService,
     download_repository: &DownloadRepository,
+    rule_audit: &RuleAuditRepository,
     remote_events: &EventHub,
 ) {
     let (kind, status, speed) = match &event.kind {
@@ -1123,7 +1127,19 @@ async fn apply_event(
         ),
         _ => return,
     };
-    notifications.show(category, &title, &message).await;
+    let override_enabled = match rule_audit
+        .task_notification_enabled(event.task_id, category)
+        .await
+    {
+        Ok(value) => value,
+        Err(error) => {
+            tracing::warn!(error = %error, "could not read task notification rule");
+            None
+        }
+    };
+    notifications
+        .show_with_override(category, &title, &message, override_enabled)
+        .await;
 }
 
 fn init_logging(level: LogLevel, diagnostics: DiagnosticLog) {

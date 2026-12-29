@@ -313,6 +313,58 @@ impl DownloadRepository {
         Ok(())
     }
 
+    /// Apply a reviewed metadata import in one SQLite transaction. Imported
+    /// tasks and settings either both become visible or neither does; a crash
+    /// therefore cannot leave a partially applied import to recover manually.
+    /// This method does not start engines or touch downloaded files.
+    pub async fn import_tasks_and_settings(
+        &self,
+        tasks: &[DownloadTask],
+        settings: &UserSettings,
+    ) -> Result<(), StorageError> {
+        settings.validate()?;
+        let rows = tasks
+            .iter()
+            .map(TaskRow::from_task)
+            .collect::<Result<Vec<_>, _>>()?;
+        let settings_json = serde_json::to_string(settings)?;
+        let mut transaction = self.database.pool().begin().await?;
+        for row in rows {
+            sqlx::query(
+                "INSERT INTO download_tasks (id, filename, source_uri, protocol, destination, total_size, downloaded_bytes, status, error_code, error_message, created_at, updated_at, etag, last_modified, accept_ranges, retry_count, content_md5, temp_path) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            )
+            .bind(row.id)
+            .bind(row.filename)
+            .bind(row.source_uri)
+            .bind(row.protocol)
+            .bind(row.destination)
+            .bind(row.total_size)
+            .bind(row.downloaded_bytes)
+            .bind(row.status)
+            .bind(row.error_code)
+            .bind(row.error_message)
+            .bind(row.created_at)
+            .bind(row.updated_at)
+            .bind(row.etag)
+            .bind(row.last_modified)
+            .bind(row.accept_ranges)
+            .bind(row.retry_count)
+            .bind(row.content_md5)
+            .bind(row.temp_path)
+            .execute(&mut *transaction)
+            .await?;
+        }
+        sqlx::query(
+            "INSERT INTO app_settings (id, settings_json, updated_at) VALUES (1, ?, ?) ON CONFLICT(id) DO UPDATE SET settings_json = excluded.settings_json, updated_at = excluded.updated_at",
+        )
+        .bind(settings_json)
+        .bind(Timestamp::now().as_unix_millis())
+        .execute(&mut *transaction)
+        .await?;
+        transaction.commit().await?;
+        Ok(())
+    }
+
     pub async fn update_task(&self, task: &DownloadTask) -> Result<bool, StorageError> {
         let row = TaskRow::from_task(task)?;
         let result = sqlx::query(

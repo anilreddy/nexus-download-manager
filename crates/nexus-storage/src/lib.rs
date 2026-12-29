@@ -7,8 +7,10 @@
 
 mod database;
 mod phase4;
+mod phase6;
 mod repository;
 
 pub use database::{Database, StorageError};
 pub use phase4::Phase4Repository;
+pub use phase6::{RuleAuditRecord, RuleAuditRepository};
 pub use repository::{DownloadRepository, SettingsRepository, StoredTorrentMetadata};

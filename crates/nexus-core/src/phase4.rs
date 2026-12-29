@@ -726,6 +726,18 @@ pub enum NotificationCategory {
     IntegrityVerificationFailed,
 }
 
+impl NotificationCategory {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::DownloadCompleted => "download_completed",
+            Self::DownloadFailed => "download_failed",
+            Self::QueueCompleted => "queue_completed",
+            Self::ScheduledDownloadStarted => "scheduled_download_started",
+            Self::IntegrityVerificationFailed => "integrity_verification_failed",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct NotificationPreferences {
     pub download_completed: bool,

@@ -2,10 +2,12 @@ use crate::{
     auth::{AUTH_HEADER, constant_time_eq},
     events::{EventHub, ManagementEvent},
     rate_limit::RateLimiter,
+    transfer::{RemoteBackupImportPlan, decode_backup},
     types::{
-        CreatedDownload, DownloadList, DownloadView, MAX_BODY_BYTES, MAX_DOWNLOADS_PER_PAGE,
-        ManagementError, ManagementHandler, OperationResponse, ServiceStatus, SettingsView,
-        StatisticsView,
+        BackupApplyResponse, BackupDownloadPreview, BackupPreviewResponse, CreatedDownload,
+        DownloadList, DownloadView, ExtensionListResponse, MAX_BODY_BYTES, MAX_DOWNLOADS_PER_PAGE,
+        ManagementError, ManagementHandler, OperationResponse, RuleAuditResponse, ServiceStatus,
+        SettingsView, StatisticsView,
     },
 };
 use axum::{
@@ -23,10 +25,23 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use nexus_core::{DownloadStatus, RemoteManagementSettings};
+use nexus_core::{
+    DownloadStatus, MAX_REMOTE_BACKUP_BYTES, MAX_REMOTE_BACKUP_DOWNLOADS, MAX_REMOTE_RULES,
+    RemoteBackup, RemoteManagementSettings, RemoteRule,
+};
 use serde::{Deserialize, Serialize};
-use std::{convert::Infallible, net::SocketAddr, sync::Arc, time::Instant};
+use std::{
+    collections::{HashMap, HashSet},
+    convert::Infallible,
+    net::SocketAddr,
+    sync::Arc,
+    time::Instant,
+};
 use uuid::Uuid;
+
+const MAX_RULES_BODY_BYTES: usize = 128 * 1024;
+const MAX_PENDING_IMPORTS: usize = 16;
+const MAX_AUDIT_PAGE: usize = 500;
 
 #[derive(Clone)]
 pub(crate) struct ApiState {
@@ -37,6 +52,7 @@ pub(crate) struct ApiState {
     pub started_at: Instant,
     pub events: EventHub,
     pub rate_limiter: RateLimiter,
+    pending_imports: Arc<tokio::sync::Mutex<HashMap<Uuid, RemoteBackupImportPlan>>>,
 }
 
 impl ApiState {
@@ -55,6 +71,7 @@ impl ApiState {
             started_at: Instant::now(),
             events,
             rate_limiter: RateLimiter::with_defaults(),
+            pending_imports: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
         }
     }
 }
@@ -152,6 +169,20 @@ pub(crate) fn api_router(state: Arc<ApiState>) -> Router {
         .route("/api/v1/downloads/{id}/cancel", post(cancel_download))
         .route("/api/v1/statistics", get(statistics))
         .route("/api/v1/settings", get(settings))
+        .route("/api/v1/backup", get(export_backup))
+        .route(
+            "/api/v1/backup/import/preview",
+            post(preview_backup_import).layer(DefaultBodyLimit::max(MAX_REMOTE_BACKUP_BYTES)),
+        )
+        .route("/api/v1/backup/import/apply", post(apply_backup_import))
+        .route(
+            "/api/v1/rules",
+            get(list_rules)
+                .put(save_rules)
+                .layer(DefaultBodyLimit::max(MAX_RULES_BODY_BYTES)),
+        )
+        .route("/api/v1/rules/audit", get(list_rule_audit))
+        .route("/api/v1/extensions", get(list_extensions))
         .route("/api/v1/events", get(events))
         .route("/api/v1/openapi.json", get(openapi))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
@@ -354,6 +385,170 @@ async fn cancel_download(
 ) -> Result<Json<OperationResponse>, ApiError> {
     state.handler.cancel_download(parse_id(&id)?).await?;
     Ok(Json(OperationResponse { ok: true }))
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct BackupQuery {
+    ids: Option<String>,
+    include_history: Option<bool>,
+}
+
+async fn export_backup(
+    State(state): State<Arc<ApiState>>,
+    query: Result<Query<BackupQuery>, QueryRejection>,
+) -> Result<Json<RemoteBackup>, ApiError> {
+    let Query(query) = query.map_err(query_rejection)?;
+    let selected = match query.ids.as_deref() {
+        Some(value) => {
+            if value.is_empty() {
+                return Err(ApiError::Invalid("backup ids cannot be empty".to_owned()));
+            }
+            let mut ids = Vec::new();
+            for id in value.split(',') {
+                ids.push(Uuid::parse_str(id).map_err(|_| {
+                    ApiError::Invalid("backup contains an invalid download id".to_owned())
+                })?);
+            }
+            if ids.len() > MAX_REMOTE_BACKUP_DOWNLOADS {
+                return Err(ApiError::Invalid(
+                    "backup selection exceeds the download limit".to_owned(),
+                ));
+            }
+            Some(ids)
+        }
+        None => None,
+    };
+    let backup = state
+        .handler
+        .export_backup(selected, query.include_history.unwrap_or(false))
+        .await?;
+    Ok(Json(backup))
+}
+
+async fn preview_backup_import(
+    State(state): State<Arc<ApiState>>,
+    body: Bytes,
+) -> Result<Json<BackupPreviewResponse>, ApiError> {
+    let backup = decode_backup(body.as_ref()).map_err(|_| {
+        ApiError::Invalid("backup is invalid, unsupported, or too large".to_owned())
+    })?;
+    let plan = state.handler.preview_backup_import(backup).await?;
+    let response = BackupPreviewResponse {
+        preview_id: Uuid::new_v4(),
+        summary: plan.preview.clone(),
+        downloads: plan
+            .tasks
+            .iter()
+            .map(|task| BackupDownloadPreview {
+                id: task.id,
+                filename: task.filename.clone(),
+                protocol: task.protocol,
+                status: task.status,
+            })
+            .collect(),
+    };
+    let mut pending = state.pending_imports.lock().await;
+    if pending.len() >= MAX_PENDING_IMPORTS {
+        return Err(ApiError::RateLimited);
+    }
+    pending.insert(response.preview_id, plan);
+    Ok(Json(response))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BackupApplyRequest {
+    preview_id: Uuid,
+}
+
+async fn apply_backup_import(
+    State(state): State<Arc<ApiState>>,
+    Json(request): Json<BackupApplyRequest>,
+) -> Result<Json<BackupApplyResponse>, ApiError> {
+    let plan = state
+        .pending_imports
+        .lock()
+        .await
+        .remove(&request.preview_id)
+        .ok_or_else(|| {
+            ApiError::Invalid("import preview is missing or was already applied".to_owned())
+        })?;
+    match state.handler.apply_backup_import(plan.clone()).await {
+        Ok(summary) => Ok(Json(BackupApplyResponse { summary })),
+        Err(error) => {
+            // Keep the exact server-held plan available for a reviewed retry.
+            // The application apply operation is atomic, so this is safe after
+            // either a validation error or a rolled-back SQLite transaction.
+            state
+                .pending_imports
+                .lock()
+                .await
+                .insert(request.preview_id, plan);
+            Err(error.into())
+        }
+    }
+}
+
+async fn list_rules(
+    State(state): State<Arc<ApiState>>,
+) -> Result<Json<Vec<RemoteRule>>, ApiError> {
+    Ok(Json(state.handler.list_rules().await?))
+}
+
+async fn save_rules(
+    State(state): State<Arc<ApiState>>,
+    Json(rules): Json<Vec<RemoteRule>>,
+) -> Result<Json<OperationResponse>, ApiError> {
+    if rules.len() > MAX_REMOTE_RULES {
+        return Err(ApiError::Invalid(format!(
+            "at most {MAX_REMOTE_RULES} rules are supported"
+        )));
+    }
+    let mut ids = HashSet::new();
+    for rule in &rules {
+        rule.validate()
+            .map_err(|error| ApiError::Invalid(error.to_string()))?;
+        if !ids.insert(rule.id) {
+            return Err(ApiError::Invalid("duplicate rule id".to_owned()));
+        }
+    }
+    state.handler.save_rules(rules).await?;
+    Ok(Json(OperationResponse { ok: true }))
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct RuleAuditQuery {
+    task_id: Option<String>,
+    limit: Option<u16>,
+}
+
+async fn list_rule_audit(
+    State(state): State<Arc<ApiState>>,
+    query: Result<Query<RuleAuditQuery>, QueryRejection>,
+) -> Result<Json<RuleAuditResponse>, ApiError> {
+    let Query(query) = query.map_err(query_rejection)?;
+    let task_id = query
+        .task_id
+        .as_deref()
+        .map(Uuid::parse_str)
+        .transpose()
+        .map_err(|_| ApiError::Invalid("audit task id is invalid".to_owned()))?;
+    let limit = usize::from(query.limit.unwrap_or(100));
+    if limit == 0 || limit > MAX_AUDIT_PAGE {
+        return Err(ApiError::Invalid(format!(
+            "audit limit must be between 1 and {MAX_AUDIT_PAGE}"
+        )));
+    }
+    let entries = state.handler.list_rule_audit(task_id, limit).await?;
+    Ok(Json(RuleAuditResponse { entries }))
+}
+
+async fn list_extensions(
+    State(state): State<Arc<ApiState>>,
+) -> Result<Json<ExtensionListResponse>, ApiError> {
+    Ok(Json(ExtensionListResponse {
+        extensions: state.handler.list_extensions().await?,
+    }))
 }
 
 fn parse_id(value: &str) -> Result<Uuid, ApiError> {

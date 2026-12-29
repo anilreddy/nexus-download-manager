@@ -165,6 +165,9 @@ pub struct RemoteBackupImportPlan {
     pub tasks: Vec<DownloadTask>,
     pub settings: UserSettings,
     pub preview: RemoteBackupPreview,
+    /// Canonical root used for destination checks. Apply rejects a plan if the
+    /// configured root changed after the preview.
+    pub current_root: PathBuf,
 }
 
 /// Produce a side-effect-free import plan. Unsafe/redacted entries and
@@ -229,6 +232,15 @@ pub fn plan_import(
     }
     settings.default_directory = current_settings.default_directory.clone();
     settings.backup_directory = current_settings.backup_directory.clone();
+    // Listener exposure and onboarding are local security/state decisions, not
+    // portable backup payloads. They remain under the current user's control.
+    if settings.remote_management != current_settings.remote_management {
+        preview
+            .warnings
+            .push("Imported listener settings were not applied; current remote management settings were retained.".to_owned());
+    }
+    settings.remote_management = current_settings.remote_management.clone();
+    settings.onboarding_completed = current_settings.onboarding_completed;
     settings
         .validate()
         .map_err(|error| TransferError::Invalid(error.to_string()))?;
@@ -236,6 +248,7 @@ pub fn plan_import(
         tasks,
         settings,
         preview,
+        current_root: current_root.to_path_buf(),
     })
 }
 
