@@ -450,11 +450,7 @@ async fn recovery_discards_an_oversized_partial_file() {
     assert_eq!(recovered[0].downloaded_bytes, 0);
     assert!(recovered[0].resume.segments.is_empty());
     assert!(!temp.exists());
-    let saved = repository
-        .get_task(recovered[0].id)
-        .await
-        .unwrap()
-        .unwrap();
+    let saved = repository.get_task(recovered[0].id).await.unwrap().unwrap();
     assert_eq!(saved.downloaded_bytes, 0);
     assert_eq!(saved.status, DownloadStatus::Paused);
 }

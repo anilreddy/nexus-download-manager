@@ -299,7 +299,11 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<Mutex<ServerState>>
     };
     if stall {
         let chunk_len = body_len.min(64 * 1024);
-        if stream.write_all(&body_chunk(start, chunk_len)).await.is_err() {
+        if stream
+            .write_all(&body_chunk(start, chunk_len))
+            .await
+            .is_err()
+        {
             return;
         }
         let _ = stream.flush().await;

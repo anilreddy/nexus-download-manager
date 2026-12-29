@@ -1285,9 +1285,7 @@ impl DownloadEngine for HttpEngine {
                 task.status = DownloadStatus::Paused;
                 task.updated_at = nexus_core::Timestamp::now();
             }
-            if checkpoint
-                && let Err(error) = self.checkpoint_for_shutdown(&mut task).await
-            {
+            if checkpoint && let Err(error) = self.checkpoint_for_shutdown(&mut task).await {
                 errors.push(error.to_string());
             }
             if let Some(repository) = &self.repository

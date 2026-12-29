@@ -360,7 +360,10 @@ impl NexusView {
         }
         self.update.kind = UpdateStatusKind::Downloading;
         self.update.message = "Downloading and verifying the selected package…".to_owned();
-        if !self.commands.send(UiCommand::DownloadVerifiedUpdate { asset_name }) {
+        if !self
+            .commands
+            .send(UiCommand::DownloadVerifiedUpdate { asset_name })
+        {
             self.update.kind = UpdateStatusKind::Failed;
             self.update.message = "The update service is unavailable.".to_owned();
             self.error = Some(self.update.message.clone());

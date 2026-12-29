@@ -811,8 +811,7 @@ fn configured_update_service(
             Some("Updates are disabled because the release public key was not configured at build time.".to_owned()),
         );
     };
-    let Some(metadata_url) =
-        option_env!("NEXUS_UPDATE_METADATA_URL").filter(|url| !url.is_empty())
+    let Some(metadata_url) = option_env!("NEXUS_UPDATE_METADATA_URL").filter(|url| !url.is_empty())
     else {
         return (
             None,

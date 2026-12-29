@@ -609,9 +609,11 @@ impl NexusView {
                 );
             }
             if asset_count == 0 {
-                updates = updates.child(div().text_xs().child(format!(
-                    "No signed package is available for {platform}."
-                )));
+                updates = updates.child(
+                    div()
+                        .text_xs()
+                        .child(format!("No signed package is available for {platform}.")),
+                );
             } else {
                 updates = updates.child(assets);
             }

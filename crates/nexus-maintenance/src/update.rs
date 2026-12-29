@@ -1005,7 +1005,11 @@ mod tests {
             "NEXUS-linux-x64-portable.tar.gz"
         );
         assert!(update.select_asset("linux-x64", "missing").is_err());
-        assert!(update.select_asset("windows-x64", "NEXUS-test.zip").is_err());
+        assert!(
+            update
+                .select_asset("windows-x64", "NEXUS-test.zip")
+                .is_err()
+        );
 
         let mut duplicate = update.payload.clone();
         let first = duplicate.assets[0].clone();
