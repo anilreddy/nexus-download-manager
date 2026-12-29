@@ -1,6 +1,9 @@
 name: Phase 5 local preparation
 
 on:
+  push:
+    branches:
+      - arena/00eb42ea-nexus-download-manger
   workflow_dispatch:
 
 permissions:
