@@ -3,9 +3,10 @@ on:
   push:
   workflow_dispatch:
 permissions:
-  contents: read
+  contents: write
 jobs:
   format:
+    if: github.event.head_commit.message != 'Format Phase 6 sources'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -17,7 +18,13 @@ jobs:
         run: |
           git add -N crates/nexus-app/src/remote.rs
           cargo fmt --all
-          git diff -- crates
+          git add crates
+          if ! git diff --cached --quiet; then
+            git config user.name "Arena Phase 6 Formatter"
+            git config user.email "arena-formatter@localhost"
+            git commit -m "Format Phase 6 sources"
+            git push origin "HEAD:refs/heads/${GITHUB_REF_NAME}"
+          fi
       - name: Upload formatted sources for review
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
