@@ -1,5 +1,9 @@
 name: Temporary Phase 6 formatter
 on:
+  push:
+    paths:
+      - "crates/**/*.rs"
+      - rustfmt.toml
   workflow_dispatch:
 permissions:
   contents: read
