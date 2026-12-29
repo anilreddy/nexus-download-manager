@@ -4,8 +4,8 @@
 //! desktop worker applies a validated plan only after an explicit user action.
 
 use nexus_core::{
-    DownloadTask, Phase6Error, RemoteBackup, RemoteBackupDownload, RemoteBackupPreview,
-    REMOTE_BACKUP_VERSION, UserSettings, duplicate_key,
+    DownloadTask, Phase6Error, REMOTE_BACKUP_VERSION, RemoteBackup, RemoteBackupDownload,
+    RemoteBackupPreview, UserSettings, duplicate_key,
 };
 use std::{
     collections::HashSet,
@@ -130,7 +130,8 @@ pub fn write_backup(path: &Path, backup: &RemoteBackup) -> Result<(), TransferEr
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(parent).map_err(|error| TransferError::io(parent, error))?;
-    let mut temporary = NamedTempFile::new_in(parent).map_err(|error| TransferError::io(parent, error))?;
+    let mut temporary =
+        NamedTempFile::new_in(parent).map_err(|error| TransferError::io(parent, error))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
@@ -248,9 +249,9 @@ fn import_destination(download: &RemoteBackupDownload, root: &Path) -> Option<Pa
         return Some(root.to_path_buf());
     }
     if relative.is_absolute()
-        || relative.components().any(|component| {
-            !matches!(component, Component::Normal(_) | Component::CurDir)
-        })
+        || relative
+            .components()
+            .any(|component| !matches!(component, Component::Normal(_) | Component::CurDir))
     {
         return None;
     }
@@ -276,10 +277,10 @@ pub fn redact_source(source: &str) -> (String, bool) {
         .query_pairs()
         .map(|(key, value)| (key.into_owned(), value.into_owned()))
         .collect::<Vec<_>>();
-    if pairs.iter().any(|(key, value)| {
-        sensitive_query_key(key)
-            || (key == "tr" && redact_http_url(value).1)
-    }) {
+    if pairs
+        .iter()
+        .any(|(key, value)| sensitive_query_key(key) || (key == "tr" && redact_http_url(value).1))
+    {
         url.query_pairs_mut().clear();
         {
             let mut query = url.query_pairs_mut();
@@ -315,9 +316,18 @@ fn redact_http_url(value: &str) -> (String, bool) {
 
 fn sensitive_query_key(key: &str) -> bool {
     let key = key.to_ascii_lowercase();
-    ["token", "secret", "password", "passwd", "auth", "signature", "sig", "key"]
-        .iter()
-        .any(|needle| key.contains(needle))
+    [
+        "token",
+        "secret",
+        "password",
+        "passwd",
+        "auth",
+        "signature",
+        "sig",
+        "key",
+    ]
+    .iter()
+    .any(|needle| key.contains(needle))
 }
 
 #[cfg(test)]
@@ -392,7 +402,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(plan.tasks.len(), 1);
-        assert_eq!(plan.tasks[0].destination, PathBuf::from("/downloads/nested"));
+        assert_eq!(
+            plan.tasks[0].destination,
+            PathBuf::from("/downloads/nested")
+        );
     }
 
     #[test]
@@ -427,7 +440,16 @@ mod tests {
         task.source_uri = "https://example.com/file.zip".to_owned();
         task.status = DownloadStatus::Completed;
         let settings = UserSettings::default();
-        assert!(create_backup(&[task.clone()], &settings, None, false).downloads.is_empty());
-        assert_eq!(create_backup(&[task], &settings, None, true).downloads.len(), 1);
+        assert!(
+            create_backup(&[task.clone()], &settings, None, false)
+                .downloads
+                .is_empty()
+        );
+        assert_eq!(
+            create_backup(&[task], &settings, None, true)
+                .downloads
+                .len(),
+            1
+        );
     }
 }

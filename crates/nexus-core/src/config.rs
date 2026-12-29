@@ -1,4 +1,4 @@
-use crate::phase6::{ExtensionManifest, Phase6Error, RemoteRule, MAX_REMOTE_RULES};
+use crate::phase6::{ExtensionManifest, MAX_REMOTE_RULES, Phase6Error, RemoteRule};
 use serde::{Deserialize, Serialize};
 use std::{
     fs, io,

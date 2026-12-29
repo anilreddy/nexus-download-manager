@@ -266,10 +266,7 @@ pub fn evaluate_remote_rules(
                         bandwidth_set = true;
                     }
                 }
-                RemoteRuleAction::Priority {
-                    priority,
-                    queue_id,
-                } => {
+                RemoteRuleAction::Priority { priority, queue_id } => {
                     if priority_set {
                         conflict = true;
                     } else {
@@ -323,9 +320,9 @@ fn validate_policy_text(field: &str, value: &str, maximum: usize) -> Result<(), 
 fn is_safe_relative_path(path: &PathBuf) -> bool {
     !path.as_os_str().is_empty()
         && !path.is_absolute()
-        && path.components().all(|component| {
-            matches!(component, Component::Normal(_) | Component::CurDir)
-        })
+        && path
+            .components()
+            .all(|component| matches!(component, Component::Normal(_) | Component::CurDir))
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
