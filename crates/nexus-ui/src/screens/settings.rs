@@ -9,7 +9,8 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{AnyElement, Context, IntoElement, ParentElement as _, Styled as _, div, px};
-use nexus_core::{LogLevel, NotificationCategory, ThemePreference};
+use nexus_core::{LogLevel, NotificationCategory, ThemePreference, UpdateChannel};
+use std::path::PathBuf;
 
 impl NexusView {
     pub(crate) fn render_settings(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -94,6 +95,246 @@ impl NexusView {
             "Segment count, retries and recovery apply to downloads started afterwards.",
             palette,
             downloads.into_any_element(),
+        ));
+
+        let transfer_limits = v_flex()
+            .gap_3()
+            .child(div().text_sm().child("Concurrent downloads"))
+            .child(
+                RadioGroup::new("max-concurrent")
+                    .children(["1", "2", "5", "10", "64"])
+                    .selected_index(
+                        [1, 2, 5, 10, 64]
+                            .into_iter()
+                            .position(|value| value == self.settings.max_concurrent_downloads),
+                    )
+                    .on_change(cx.listener(|this, value, _, cx| {
+                        this.settings.max_concurrent_downloads = [1, 2, 5, 10, 64][*value];
+                        this.persist_settings();
+                        cx.notify();
+                    })),
+            )
+            .child(div().text_sm().child("Global speed limit (bytes/second; 0 is unlimited)"))
+            .child(
+                RadioGroup::new("global-speed-limit")
+                    .children(["0", "1 MiB/s", "5 MiB/s", "10 MiB/s"])
+                    .selected_index(
+                        [0, 1_048_576, 5 * 1_048_576, 10 * 1_048_576]
+                            .into_iter()
+                            .position(|value| value == self.settings.global_speed_limit_bps),
+                    )
+                    .on_change(cx.listener(|this, value, _, cx| {
+                        this.settings.global_speed_limit_bps =
+                            [0, 1_048_576, 5 * 1_048_576, 10 * 1_048_576][*value];
+                        this.persist_settings();
+                        cx.notify();
+                    })),
+            )
+            .child(div().text_sm().child("Per-download speed limit"))
+            .child(
+                RadioGroup::new("download-speed-limit")
+                    .children(["0", "1 MiB/s", "5 MiB/s", "10 MiB/s"])
+                    .selected_index(
+                        [0, 1_048_576, 5 * 1_048_576, 10 * 1_048_576]
+                            .into_iter()
+                            .position(|value| value == self.settings.per_download_speed_limit_bps),
+                    )
+                    .on_change(cx.listener(|this, value, _, cx| {
+                        this.settings.per_download_speed_limit_bps =
+                            [0, 1_048_576, 5 * 1_048_576, 10 * 1_048_576][*value];
+                        this.persist_settings();
+                        cx.notify();
+                    })),
+            )
+            .child(div().text_sm().child("Connect timeout (seconds)"))
+            .child(
+                RadioGroup::new("connect-timeout")
+                    .children(["5", "10", "30", "60", "300"])
+                    .selected_index(
+                        [5, 10, 30, 60, 300]
+                            .into_iter()
+                            .position(|value| value == self.settings.connect_timeout_secs),
+                    )
+                    .on_change(cx.listener(|this, value, _, cx| {
+                        this.settings.connect_timeout_secs = [5, 10, 30, 60, 300][*value];
+                        this.persist_settings();
+                        cx.notify();
+                    })),
+            )
+            .child(div().text_sm().child("Request timeout (seconds)"))
+            .child(
+                RadioGroup::new("request-timeout")
+                    .children(["60", "300", "900", "3600"])
+                    .selected_index(
+                        [60, 300, 900, 3600]
+                            .into_iter()
+                            .position(|value| value == self.settings.request_timeout_secs),
+                    )
+                    .on_change(cx.listener(|this, value, _, cx| {
+                        this.settings.request_timeout_secs = [60, 300, 900, 3600][*value];
+                        this.persist_settings();
+                        cx.notify();
+                    })),
+            )
+            .child(div().text_sm().child("Maximum redirects"))
+            .child(
+                RadioGroup::new("max-redirects")
+                    .children(["0", "5", "10", "20"])
+                    .selected_index(
+                        [0, 5, 10, 20]
+                            .into_iter()
+                            .position(|value| value == self.settings.max_redirects),
+                    )
+                    .on_change(cx.listener(|this, value, _, cx| {
+                        this.settings.max_redirects = [0, 5, 10, 20][*value];
+                        this.persist_settings();
+                        cx.notify();
+                    })),
+            )
+            .child(div().text_sm().child("Retry base delay (milliseconds)"))
+            .child(
+                RadioGroup::new("retry-delay")
+                    .children(["100", "500", "1000", "5000"])
+                    .selected_index(
+                        [100, 500, 1000, 5000]
+                            .into_iter()
+                            .position(|value| value == self.settings.retry_base_delay_ms),
+                    )
+                    .on_change(cx.listener(|this, value, _, cx| {
+                        this.settings.retry_base_delay_ms = [100, 500, 1000, 5000][*value];
+                        this.persist_settings();
+                        cx.notify();
+                    })),
+            );
+        page = page.child(Self::settings_section(
+            "Transfer limits",
+            "Limits are validated and persisted locally; concurrency changes apply to new runs.",
+            palette,
+            transfer_limits.into_any_element(),
+        ));
+
+        let torrent = v_flex()
+            .gap_3()
+            .child(
+                Checkbox::new("torrent-dht")
+                    .label("Enable BitTorrent DHT")
+                    .checked(self.settings.torrent.enable_dht)
+                    .on_change(cx.listener(|this, value, _, cx| {
+                        this.settings.torrent.enable_dht = *value;
+                        this.persist_settings();
+                        cx.notify();
+                    })),
+            )
+            .child(
+                Checkbox::new("torrent-trackers")
+                    .label("Enable BitTorrent trackers")
+                    .checked(self.settings.torrent.enable_trackers)
+                    .on_change(cx.listener(|this, value, _, cx| {
+                        this.settings.torrent.enable_trackers = *value;
+                        this.persist_settings();
+                        cx.notify();
+                    })),
+            )
+            .child(div().text_sm().child("Maximum peer connections"))
+            .child(
+                RadioGroup::new("torrent-peers")
+                    .children(["128", "512", "1024", "4096"])
+                    .selected_index(
+                        [128, 512, 1024, 4096]
+                            .into_iter()
+                            .position(|value| value == self.settings.torrent.max_peer_connections),
+                    )
+                    .on_change(cx.listener(|this, value, _, cx| {
+                        this.settings.torrent.max_peer_connections =
+                            [128, 512, 1024, 4096][*value];
+                        this.persist_settings();
+                        cx.notify();
+                    })),
+            )
+            .child(div().text_sm().child("Connections per torrent"))
+            .child(
+                RadioGroup::new("torrent-connections")
+                    .children(["16", "64", "128", "256"])
+                    .selected_index(
+                        [16, 64, 128, 256]
+                            .into_iter()
+                            .position(|value| value == self.settings.torrent.max_connections_per_torrent),
+                    )
+                    .on_change(cx.listener(|this, value, _, cx| {
+                        this.settings.torrent.max_connections_per_torrent =
+                            [16, 64, 128, 256][*value];
+                        this.persist_settings();
+                        cx.notify();
+                    })),
+            )
+            .child(div().text_sm().child("Concurrent torrents"))
+            .child(
+                RadioGroup::new("torrent-concurrent")
+                    .children(["1", "4", "16", "64"])
+                    .selected_index(
+                        [1, 4, 16, 64]
+                            .into_iter()
+                            .position(|value| value == self.settings.torrent.max_concurrent_torrents),
+                    )
+                    .on_change(cx.listener(|this, value, _, cx| {
+                        this.settings.torrent.max_concurrent_torrents =
+                            [1, 4, 16, 64][*value];
+                        this.persist_settings();
+                        cx.notify();
+                    })),
+            )
+            .child(div().text_sm().child("Disk I/O concurrency"))
+            .child(
+                RadioGroup::new("torrent-disk-io")
+                    .children(["1", "4", "16", "32"])
+                    .selected_index(
+                        [1, 4, 16, 32]
+                            .into_iter()
+                            .position(|value| value == self.settings.torrent.disk_io_concurrency),
+                    )
+                    .on_change(cx.listener(|this, value, _, cx| {
+                        this.settings.torrent.disk_io_concurrency = [1, 4, 16, 32][*value];
+                        this.persist_settings();
+                        cx.notify();
+                    })),
+            )
+            .child(div().text_sm().child("Seeding ratio (thousandths; 0 is unlimited)"))
+            .child(
+                RadioGroup::new("torrent-seeding-ratio")
+                    .children(["0", "1000", "2000", "5000"])
+                    .selected_index(
+                        [0, 1000, 2000, 5000]
+                            .into_iter()
+                            .position(|value| value == self.settings.torrent.seeding_ratio_per_mille),
+                    )
+                    .on_change(cx.listener(|this, value, _, cx| {
+                        this.settings.torrent.seeding_ratio_per_mille =
+                            [0, 1000, 2000, 5000][*value];
+                        this.persist_settings();
+                        cx.notify();
+                    })),
+            )
+            .child(div().text_sm().child("Seeding duration (seconds; 0 is unlimited)"))
+            .child(
+                RadioGroup::new("torrent-seeding-duration")
+                    .children(["0", "3600", "86400", "604800"])
+                    .selected_index(
+                        [0, 3600, 86400, 604800]
+                            .into_iter()
+                            .position(|value| value == self.settings.torrent.seeding_duration_secs),
+                    )
+                    .on_change(cx.listener(|this, value, _, cx| {
+                        this.settings.torrent.seeding_duration_secs =
+                            [0, 3600, 86400, 604800][*value];
+                        this.persist_settings();
+                        cx.notify();
+                    })),
+            );
+        page = page.child(Self::settings_section(
+            "BitTorrent",
+            "Peer, tracker, DHT, disk and seeding preferences are saved locally.",
+            palette,
+            torrent.into_any_element(),
         ));
 
         let directory = v_flex()
@@ -208,6 +449,161 @@ impl NexusView {
             "Default log level; applied at startup. RUST_LOG overrides it.",
             palette,
             logging.into_any_element(),
+        ));
+
+        let backup = v_flex()
+            .gap_2()
+            .child(Input::new(&self.backup_input).w_full())
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        Button::new("create-backup")
+                            .label("Create backup")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let path = this.backup_input.read(cx).value().to_string();
+                                this.create_backup(PathBuf::from(path));
+                            })),
+                    )
+                    .child(
+                        Button::new("restore-backup")
+                            .label("Restore backup")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let path = this.backup_input.read(cx).value().to_string();
+                                this.restore_backup(PathBuf::from(path));
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(palette.text_muted)
+                    .child("Backups never overwrite a file. Restore requires a second confirmation and pauses transfers first."),
+            );
+        page = page.child(Self::settings_section(
+            "Backup and restore",
+            "Choose a new SQLite backup file or an existing validated backup.",
+            palette,
+            backup.into_any_element(),
+        ));
+
+        let diagnostics = v_flex()
+            .gap_3()
+            .child(div().text_sm().child("Diagnostic log retention"))
+            .child(
+                RadioGroup::new("diagnostics-retention")
+                    .children(["1 MiB", "4 MiB", "16 MiB", "64 MiB"])
+                    .selected_index(
+                        [1_048_576, 4 * 1_048_576, 16 * 1_048_576, 64 * 1_048_576]
+                            .into_iter()
+                            .position(|value| value == self.settings.diagnostics_retention_bytes),
+                    )
+                    .on_change(cx.listener(|this, value, _, cx| {
+                        this.settings.diagnostics_retention_bytes =
+                            [1_048_576, 4 * 1_048_576, 16 * 1_048_576, 64 * 1_048_576][*value];
+                        this.persist_settings();
+                        cx.notify();
+                    })),
+            )
+            .child(Input::new(&self.diagnostics_input).w_full())
+            .child(
+                Button::new("export-diagnostics")
+                    .label("Export redacted diagnostics")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let path = this.diagnostics_input.read(cx).value().to_string();
+                        this.export_diagnostics(PathBuf::from(path));
+                    })),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(palette.text_muted)
+                    .child("Exports contain redacted logs and crash/network/storage events, never database rows or downloaded files."),
+            );
+        page = page.child(Self::settings_section(
+            "Diagnostics",
+            "Local rotating logs are redacted; export is always user-initiated.",
+            palette,
+            diagnostics.into_any_element(),
+        ));
+
+        let updates = v_flex()
+            .gap_3()
+            .child(
+                Checkbox::new("automatic-update-checks")
+                    .label("Check signed update metadata automatically (never installs)")
+                    .checked(self.settings.automatic_update_checks)
+                    .on_change(cx.listener(|this, value, _, cx| {
+                        this.settings.automatic_update_checks = *value;
+                        this.persist_settings();
+                        cx.notify();
+                    })),
+            )
+            .child(div().text_sm().child("Update channel"))
+            .child(
+                RadioGroup::new("update-channel")
+                    .children(["Stable", "Beta"])
+                    .selected_index(match self.settings.update_channel {
+                        UpdateChannel::Stable => Some(0),
+                        UpdateChannel::Beta => Some(1),
+                    })
+                    .on_change(cx.listener(|this, value, _, cx| {
+                        this.settings.update_channel = if *value == 0 {
+                            UpdateChannel::Stable
+                        } else {
+                            UpdateChannel::Beta
+                        };
+                        this.persist_settings();
+                        cx.notify();
+                    })),
+            )
+            .child(div().text_sm().child(self.update.message.clone()))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        Button::new("check-for-updates")
+                            .label("Check for updates")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.check_for_updates();
+                                cx.notify();
+                            })),
+                    )
+                    .child(if self.update.offer.is_some() {
+                        Button::new("download-verified-update")
+                            .primary()
+                            .label("Download verified update")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.download_verified_update();
+                                cx.notify();
+                            }))
+                            .into_any_element()
+                    } else {
+                        div().into_any_element()
+                    }),
+            );
+        if let Some(offer) = &self.update.offer {
+            let mut assets = v_flex().gap_1();
+            for asset in offer.assets.iter().take(4) {
+                assets = assets.child(
+                    div()
+                        .text_xs()
+                        .child(format!(
+                            "{} · {} · {} bytes · sha256 {}",
+                            asset.name,
+                            asset.platform,
+                            asset.size_bytes,
+                            &asset.sha256[..12]
+                        )),
+                );
+            }
+            updates = updates.child(assets);
+        }
+        page = page.child(Self::settings_section(
+            "Updates",
+            "Metadata signatures, asset hashes and version policy are verified before download. Installation is never silent.",
+            palette,
+            updates.into_any_element(),
         ));
 
         let browser = v_flex()
@@ -337,7 +733,7 @@ impl NexusView {
                     div()
                         .text_xs()
                         .text_color(palette.text_muted)
-                        .child("Phase 4 · schedules, organisation and browser preferences"),
+                        .child("Phase 5 · recovery, maintenance, signed updates and onboarding"),
                 )
                 .child(div().text_xs().text_color(palette.text_muted).child(
                     if self.storage_ready {

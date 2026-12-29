@@ -28,6 +28,23 @@ impl ThemePreference {
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+pub enum UpdateChannel {
+    Stable,
+    #[default]
+    Beta,
+}
+
+impl UpdateChannel {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Stable => "stable",
+            Self::Beta => "beta",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum LogLevel {
     Error,
     Warn,
@@ -145,6 +162,54 @@ impl Default for LoggingConfig {
     }
 }
 
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DiagnosticsConfig {
+    /// Maximum bytes in the current diagnostic log before rotation.
+    pub retention_bytes: u64,
+}
+
+impl Default for DiagnosticsConfig {
+    fn default() -> Self {
+        Self {
+            retention_bytes: 4 * 1024 * 1024,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct UpdateConfig {
+    /// Automatic checks are opt-in. Downloading always requires a second,
+    /// explicit user action; this flag never enables installation.
+    pub automatic_checks: bool,
+    pub channel: UpdateChannel,
+}
+
+impl Default for UpdateConfig {
+    fn default() -> Self {
+        Self {
+            automatic_checks: false,
+            channel: UpdateChannel::Beta,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct StorageConfig {
+    /// Empty means that the user must choose a backup destination.
+    pub backup_directory: PathBuf,
+}
+
+impl Default for StorageConfig {
+    fn default() -> Self {
+        Self {
+            backup_directory: PathBuf::new(),
+        }
+    }
+}
+
 /// Resource and lifecycle limits for the independent BitTorrent engine.
 /// Zero download/upload speed limits and zero seeding duration mean unlimited.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -224,6 +289,9 @@ pub struct AppConfig {
     pub downloads: DownloadsConfig,
     pub performance: PerformanceConfig,
     pub logging: LoggingConfig,
+    pub diagnostics: DiagnosticsConfig,
+    pub updates: UpdateConfig,
+    pub storage: StorageConfig,
     pub torrent: TorrentConfig,
 }
 
@@ -244,9 +312,18 @@ pub struct UserSettings {
     pub global_speed_limit_bps: u64,
     pub per_download_speed_limit_bps: u64,
     pub max_retries: u32,
+    pub connect_timeout_secs: u64,
+    pub request_timeout_secs: u64,
+    pub max_redirects: u8,
+    pub retry_base_delay_ms: u64,
     pub delete_temp_on_cancel: bool,
     pub resume_on_startup: bool,
     pub torrent: TorrentConfig,
+    pub onboarding_completed: bool,
+    pub automatic_update_checks: bool,
+    pub update_channel: UpdateChannel,
+    pub diagnostics_retention_bytes: u64,
+    pub backup_directory: PathBuf,
 }
 
 impl Default for UserSettings {
@@ -272,9 +349,18 @@ impl UserSettings {
             global_speed_limit_bps: config.downloads.global_speed_limit_bps,
             per_download_speed_limit_bps: config.downloads.per_download_speed_limit_bps,
             max_retries: config.downloads.max_retries,
+            connect_timeout_secs: config.downloads.connect_timeout_secs,
+            request_timeout_secs: config.downloads.request_timeout_secs,
+            max_redirects: config.downloads.max_redirects,
+            retry_base_delay_ms: config.downloads.retry_base_delay_ms,
             delete_temp_on_cancel: config.downloads.delete_temp_on_cancel,
             resume_on_startup: config.downloads.resume_on_startup,
             torrent: config.torrent.clone(),
+            onboarding_completed: false,
+            automatic_update_checks: config.updates.automatic_checks,
+            update_channel: config.updates.channel,
+            diagnostics_retention_bytes: config.diagnostics.retention_bytes,
+            backup_directory: config.storage.backup_directory.clone(),
         }
     }
 
@@ -289,27 +375,63 @@ impl UserSettings {
         config.downloads.global_speed_limit_bps = self.global_speed_limit_bps;
         config.downloads.per_download_speed_limit_bps = self.per_download_speed_limit_bps;
         config.downloads.max_retries = self.max_retries;
+        config.downloads.connect_timeout_secs = self.connect_timeout_secs;
+        config.downloads.request_timeout_secs = self.request_timeout_secs;
+        config.downloads.max_redirects = self.max_redirects;
+        config.downloads.retry_base_delay_ms = self.retry_base_delay_ms;
         config.downloads.delete_temp_on_cancel = self.delete_temp_on_cancel;
         config.downloads.resume_on_startup = self.resume_on_startup;
         config.torrent = self.torrent.clone();
         config.performance.reduce_motion = self.reduce_motion;
         config.performance.max_ui_update_interval_ms = self.ui_update_interval_ms;
         config.logging.level = self.log_level;
+        config.updates.automatic_checks = self.automatic_update_checks;
+        config.updates.channel = self.update_channel;
+        config.diagnostics.retention_bytes = self.diagnostics_retention_bytes;
+        config.storage.backup_directory = self.backup_directory.clone();
+        // Onboarding is application state, not a file-configuration default.
     }
 
     pub fn validate(&self) -> Result<(), ConfigValidationError> {
         validate_interval(self.ui_update_interval_ms)?;
-        DownloadsConfig::validate_values(
-            self.max_concurrent_downloads,
-            self.max_segments_per_download,
-            self.min_segment_size_bytes,
-        )?;
+        DownloadsConfig::from_settings(self).validate()?;
+        validate_diagnostics_retention(self.diagnostics_retention_bytes)?;
         self.torrent.validate()?;
         Ok(())
     }
 }
 
 impl DownloadsConfig {
+    pub fn validate(&self) -> Result<(), ConfigValidationError> {
+        Self::validate_values(
+            self.max_concurrent_downloads,
+            self.max_segments_per_download,
+            self.min_segment_size_bytes,
+        )?;
+        if self.connect_timeout_secs == 0 || self.connect_timeout_secs > 300 {
+            return Err(ConfigValidationError::InvalidTimeout(
+                self.connect_timeout_secs,
+            ));
+        }
+        if self.request_timeout_secs == 0 || self.request_timeout_secs > 86_400 {
+            return Err(ConfigValidationError::InvalidTimeout(
+                self.request_timeout_secs,
+            ));
+        }
+        if self.max_redirects > 20 {
+            return Err(ConfigValidationError::InvalidRedirects(self.max_redirects));
+        }
+        if self.max_retries > 10 {
+            return Err(ConfigValidationError::InvalidRetries(self.max_retries));
+        }
+        if self.retry_base_delay_ms == 0 || self.retry_base_delay_ms > 60_000 {
+            return Err(ConfigValidationError::InvalidRetryDelay(
+                self.retry_base_delay_ms,
+            ));
+        }
+        Ok(())
+    }
+
     /// Build transfer settings from persisted user settings. Timeouts,
     /// redirect limits and retry delay keep workspace defaults; only the
     /// values the settings screen edits come from `UserSettings`.
@@ -321,11 +443,11 @@ impl DownloadsConfig {
             min_segment_size_bytes: settings.min_segment_size_bytes,
             global_speed_limit_bps: settings.global_speed_limit_bps,
             per_download_speed_limit_bps: settings.per_download_speed_limit_bps,
-            connect_timeout_secs: Self::default().connect_timeout_secs,
-            request_timeout_secs: Self::default().request_timeout_secs,
-            max_redirects: Self::default().max_redirects,
+            connect_timeout_secs: settings.connect_timeout_secs,
+            request_timeout_secs: settings.request_timeout_secs,
+            max_redirects: settings.max_redirects,
             max_retries: settings.max_retries,
-            retry_base_delay_ms: Self::default().retry_base_delay_ms,
+            retry_base_delay_ms: settings.retry_base_delay_ms,
             delete_temp_on_cancel: settings.delete_temp_on_cancel,
             resume_on_startup: settings.resume_on_startup,
         }
@@ -341,33 +463,9 @@ impl AppConfig {
         if self.application.name.trim().is_empty() {
             return Err(ConfigValidationError::EmptyApplicationName);
         }
-        DownloadsConfig::validate_values(
-            self.downloads.max_concurrent_downloads,
-            self.downloads.max_segments_per_download,
-            self.downloads.min_segment_size_bytes,
-        )?;
-        if self.downloads.connect_timeout_secs == 0 || self.downloads.connect_timeout_secs > 300 {
-            return Err(ConfigValidationError::InvalidTimeout(
-                self.downloads.connect_timeout_secs,
-            ));
-        }
-        if self.downloads.request_timeout_secs == 0 || self.downloads.request_timeout_secs > 86_400
-        {
-            return Err(ConfigValidationError::InvalidTimeout(
-                self.downloads.request_timeout_secs,
-            ));
-        }
-        if self.downloads.max_redirects > 20 {
-            return Err(ConfigValidationError::InvalidRedirects(
-                self.downloads.max_redirects,
-            ));
-        }
-        if self.downloads.max_retries > 10 {
-            return Err(ConfigValidationError::InvalidRetries(
-                self.downloads.max_retries,
-            ));
-        }
+        self.downloads.validate()?;
         validate_interval(self.performance.max_ui_update_interval_ms)?;
+        validate_diagnostics_retention(self.diagnostics.retention_bytes)?;
         self.torrent.validate()?;
         Ok(())
     }
@@ -407,6 +505,13 @@ fn validate_interval(interval: u64) -> Result<(), ConfigValidationError> {
     Ok(())
 }
 
+fn validate_diagnostics_retention(bytes: u64) -> Result<(), ConfigValidationError> {
+    if !(64 * 1024..=64 * 1024 * 1024).contains(&bytes) {
+        return Err(ConfigValidationError::InvalidDiagnosticsRetention(bytes));
+    }
+    Ok(())
+}
+
 impl DownloadsConfig {
     pub fn validate_values(
         max_concurrent: u8,
@@ -442,6 +547,10 @@ pub enum ConfigValidationError {
     InvalidRedirects(u8),
     #[error("downloads.max_retries must be between 0 and 10, got {0}")]
     InvalidRetries(u32),
+    #[error("downloads.retry_base_delay_ms must be between 1 and 60000, got {0}")]
+    InvalidRetryDelay(u64),
+    #[error("diagnostics.retention_bytes must be between 65536 and 67108864, got {0}")]
+    InvalidDiagnosticsRetention(u64),
     #[error("performance.max_ui_update_interval_ms must be between 16 and 5000, got {0}")]
     InvalidUpdateInterval(u64),
     #[error("torrent.max_peer_connections must be between 1 and 4096, got {0}")]

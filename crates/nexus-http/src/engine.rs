@@ -242,16 +242,20 @@ impl HttpEngine {
             let on_disk = tokio::fs::metadata(&temp).await.ok().map(|meta| meta.len());
             match on_disk {
                 Some(len) => {
+                    let mut keep_temp = true;
                     if task.total_size != 0 && len > task.total_size {
+                        let _ = tokio::fs::remove_file(&temp).await;
                         task.downloaded_bytes = 0;
                         task.resume.segments.clear();
                         task.resume.temp_path = None;
+                        keep_temp = false;
                     } else if task.resume.segments.is_empty() {
                         task.downloaded_bytes = len;
                     } else {
                         task.downloaded_bytes = task.resume.total_segment_bytes().min(len);
                     }
-                    task.resume.temp_path = Some(temp.to_string_lossy().into_owned());
+                    task.resume.temp_path = keep_temp
+                        .then(|| temp.to_string_lossy().into_owned());
                 }
                 None => {
                     if task.downloaded_bytes > 0 {
@@ -422,6 +426,12 @@ impl HttpEngine {
     }
 
     async fn run_once(&self, handle: &Arc<TaskHandle>) -> Result<RunOutcome, HttpError> {
+        if handle.control.cancel.load(Ordering::SeqCst) {
+            return Ok(RunOutcome::Cancelled);
+        }
+        if handle.control.pause.load(Ordering::SeqCst) {
+            return Ok(RunOutcome::Paused);
+        }
         let (url, destination, task_id) = {
             let task = handle.task.lock().await;
             (task.source_uri.clone(), task.destination.clone(), task.id)
@@ -545,9 +555,10 @@ impl HttpEngine {
             Some(_) => 0,
             None => 0,
         };
-        if downloaded == 0 && resume_from > 0 {
-            // Partial file is missing or larger than recorded progress:
-            // restart cleanly rather than appending to corrupt state.
+        if downloaded == 0 {
+            // A missing, oversized, or otherwise inconsistent partial file is
+            // never appended to. Remove it even when saved progress was zero;
+            // otherwise a short replacement download could retain stale bytes.
             let _ = tokio::fs::remove_file(&temp).await;
         }
         let mut request = self.client.get(url.clone());
@@ -668,6 +679,11 @@ impl HttpEngine {
                 .per_download_speed_limit_bps
                 .load(Ordering::SeqCst),
         );
+        // The single-stream file contains only bytes before `start`; truncate
+        // any stale tail before writing the replacement response.
+        file.set_len(start)
+            .await
+            .map_err(|error| HttpError::Io(error.to_string()))?;
         let mut tracker = SpeedTracker::default();
         let mut downloaded = start;
         let mut last_emit = Instant::now();
@@ -1188,16 +1204,48 @@ impl DownloadEngine for HttpEngine {
     async fn shutdown(&self) -> Result<(), EngineError> {
         self.shutting_down.store(true, Ordering::SeqCst);
         let handles: Vec<Arc<TaskHandle>> = self.handles.read().await.values().cloned().collect();
+        // Pause rather than cancel: active streams flush their partial file and
+        // persist resumable progress before the worker closes SQLite.
         for handle in &handles {
-            handle.control.cancel.store(true, Ordering::SeqCst);
+            handle.control.pause.store(true, Ordering::SeqCst);
         }
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let mut errors = Vec::new();
         for handle in handles {
             let mut slot = handle.join.lock().await;
-            if let Some(join) = slot.take() {
-                join.abort();
+            if let Some(mut join) = slot.take() {
+                match tokio::time::timeout_at(deadline, &mut join).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(error)) => {
+                        tracing::warn!(error = %error, "HTTP task ended during shutdown");
+                    }
+                    Err(_) => {
+                        tracing::warn!("HTTP task did not pause within the shutdown deadline");
+                        join.abort();
+                        let _ = join.await;
+                    }
+                }
+            }
+            drop(slot);
+            let mut task = handle.task.lock().await;
+            if matches!(
+                task.status,
+                DownloadStatus::Queued | DownloadStatus::Initializing | DownloadStatus::Downloading
+            ) {
+                task.status = DownloadStatus::Paused;
+                task.updated_at = nexus_core::Timestamp::now();
+            }
+            if let Some(repository) = &self.repository
+                && let Err(error) = repository.save_resume_metadata(&task).await
+            {
+                errors.push(error.to_string());
             }
         }
-        Ok(())
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(EngineError::Internal(errors.join("; ")))
+        }
     }
 }
 

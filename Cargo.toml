@@ -4,6 +4,7 @@ members = [
     "crates/nexus-browser",
     "crates/nexus-core",
     "crates/nexus-http",
+    "crates/nexus-maintenance",
     "crates/nexus-torrent",
     "crates/nexus-platform",
     "crates/nexus-storage",
@@ -12,7 +13,7 @@ members = [
 resolver = "2"
 
 [workspace.package]
-version = "0.1.0"
+version = "0.5.0-beta.1"
 edition = "2024"
 rust-version = "1.100"
 license = "GPL-3.0-or-later"
@@ -22,6 +23,7 @@ repository = "https://github.com/anilreddy/nexus-download-manger"
 anyhow = "1.0.104"
 async-trait = "0.1.92"
 nexus-core = { path = "crates/nexus-core" }
+nexus-maintenance = { path = "crates/nexus-maintenance" }
 nexus-platform = { path = "crates/nexus-platform" }
 nexus-storage = { path = "crates/nexus-storage" }
 nexus-ui = { path = "crates/nexus-ui" }
