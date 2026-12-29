@@ -27,6 +27,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: beta-release-${{ github.event.inputs.version || github.ref }}
@@ -108,7 +109,14 @@ jobs:
           Filename: "{app}\NEXUS.exe"; Description: "Launch NEXUS Download Manager"; Flags: postinstall nowait skipifsilent
           "@ | Set-Content "dist/nexus-beta.iss"
           choco install innosetup --no-progress -y
-          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "dist/nexus-beta.iss"
+          $iscc = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+          $isccPath = if ($iscc) { $iscc.Source } else { $null }
+          if (-not $isccPath) {
+            $candidate = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+            if (Test-Path $candidate) { $isccPath = $candidate }
+          }
+          if (-not $isccPath) { throw "Inno Setup compiler ISCC.exe was not found" }
+          & $isccPath "dist/nexus-beta.iss"
           if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed" }
           $installer = "dist/NEXUS-$version-windows-x64-setup.exe"
           if (-not (Test-Path $installer)) { throw "Expected installer was not created: $installer" }
@@ -209,7 +217,8 @@ jobs:
             build-essential clang pkg-config cmake rpm \
             libfontconfig-dev libwayland-dev libwebkit2gtk-4.1-dev \
             libxkbcommon-x11-dev libx11-xcb-dev libssl-dev libzstd-dev \
-            libasound2-dev libvulkan1 mesa-vulkan-drivers dpkg-dev imagemagick
+            libasound2-dev libvulkan1 mesa-vulkan-drivers dpkg-dev imagemagick \
+            desktop-file-utils squashfs-tools
       - name: Run workspace tests
         run: cargo test --locked --workspace --all-targets
       - name: Build release binary
@@ -252,6 +261,7 @@ jobs:
           cp -a dist/stage/usr/. dist/AppDir/usr/
           cp dist/stage/usr/share/applications/nexus.desktop dist/AppDir/
           cp dist/stage/usr/share/icons/hicolor/scalable/apps/nexus.svg dist/AppDir/
+          cp assets/icons/nexus-app-icon-256.png dist/AppDir/nexus.png
           cat > dist/AppDir/AppRun <<'APPRUN'
           #!/bin/sh
           HERE="$(dirname "$(readlink -f "$0")")"
@@ -262,7 +272,12 @@ jobs:
           curl -fsSL -o dist/appimagetool.AppImage https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
           echo "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0  dist/appimagetool.AppImage" | sha256sum -c -
           chmod +x dist/appimagetool.AppImage
-          APPIMAGE_EXTRACT_AND_RUN=1 ARCH=x86_64 dist/appimagetool.AppImage dist/AppDir "dist/NEXUS-${version}-linux-x64.AppImage"
+          # Use an immutable runtime release and verify its bytes before use.
+          curl -fsSL -o dist/appimage-runtime-x86_64 https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64
+          echo "2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d  dist/appimage-runtime-x86_64" | sha256sum -c -
+          APPIMAGE_EXTRACT_AND_RUN=1 ARCH=x86_64 dist/appimagetool.AppImage \
+            --runtime-file dist/appimage-runtime-x86_64 \
+            dist/AppDir "dist/NEXUS-${version}-linux-x64.AppImage"
           chmod +x "dist/NEXUS-${version}-linux-x64.AppImage"
           cat > dist/nexus.rpm.spec <<'SPEC'
           Name: nexus-download-manager
@@ -342,6 +357,7 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+      actions: read
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093

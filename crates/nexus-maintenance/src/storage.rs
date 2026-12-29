@@ -135,7 +135,18 @@ pub async fn restore_database(
         (Ok(live), Ok(backup)) => live == backup,
         _ => false,
     };
-    if database_path == backup_path || same_file {
+    // Canonical paths catch symlink aliases on every platform. On Unix,
+    // device/inode identity also catches hard-link aliases. Stable Windows
+    // does not expose a safe file-index API; the staged copy and rollback
+    // below remain the fallback for that platform.
+    let same_inode = match (
+        std::fs::metadata(database_path),
+        std::fs::metadata(backup_path),
+    ) {
+        (Ok(live), Ok(backup)) => same_file_identity(&live, &backup),
+        _ => false,
+    };
+    if database_path == backup_path || same_file || same_inode {
         return Err(MaintenanceError::invalid(
             "the restore source and live database must differ",
         ));
@@ -252,6 +263,17 @@ pub async fn restore_database(
     Ok(())
 }
 
+#[cfg(unix)]
+fn same_file_identity(live: &std::fs::Metadata, backup: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    live.dev() == backup.dev() && live.ino() == backup.ino()
+}
+
+#[cfg(not(unix))]
+fn same_file_identity(_live: &std::fs::Metadata, _backup: &std::fs::Metadata) -> bool {
+    false
+}
+
 fn companion(path: &Path, suffix: &str) -> PathBuf {
     let mut value = path.as_os_str().to_os_string();
     value.push(suffix);
@@ -318,6 +340,7 @@ mod tests {
         assert!(Database::connect(&live).await.is_ok());
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn restore_rejects_a_live_database_alias() {
         let directory = tempfile::tempdir().unwrap();

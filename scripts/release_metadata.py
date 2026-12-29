@@ -40,6 +40,15 @@ def release_tag(raw: str) -> str:
     return raw if raw.startswith("v") else f"v{version}"
 
 
+def validate_key_id(key_id: str) -> None:
+    if (
+        not isinstance(key_id, str)
+        or not key_id.strip()
+        or len(key_id.encode("utf-8")) > 128
+    ):
+        raise ValueError("invalid update key identifier")
+
+
 def validate_payload(payload: dict, expected_version: str | None = None) -> None:
     if not isinstance(payload, dict) or set(payload) != {
         "schema_version",
@@ -50,7 +59,12 @@ def validate_payload(payload: dict, expected_version: str | None = None) -> None
         "notes",
     }:
         raise ValueError("invalid update payload fields")
-    if payload["schema_version"] != 1 or payload["channel"] not in ("stable", "beta"):
+    if (
+        isinstance(payload["schema_version"], bool)
+        or not isinstance(payload["schema_version"], int)
+        or payload["schema_version"] != 1
+        or payload["channel"] not in ("stable", "beta")
+    ):
         raise ValueError("unsupported update schema or channel")
     version = normalize_version(str(payload["version"]))
     if payload["version"] != version or (expected_version and version != expected_version):
@@ -63,7 +77,12 @@ def validate_payload(payload: dict, expected_version: str | None = None) -> None
     if (
         not isinstance(notes, list)
         or len(notes) > 20
-        or any(not isinstance(note, str) or len(note) > 512 or "\0" in note for note in notes)
+        or any(
+            not isinstance(note, str)
+            or len(note.encode("utf-8")) > 512
+            or "\0" in note
+            for note in notes
+        )
     ):
         raise ValueError("invalid update notes")
     assets = payload["assets"]
@@ -89,7 +108,7 @@ def validate_payload(payload: dict, expected_version: str | None = None) -> None
             or "/" in name
             or "\\" in name
             or "\0" in name
-            or len(name) > 255
+            or len(name.encode("utf-8")) > 255
         ):
             raise ValueError("invalid update asset name")
         if platform not in PLATFORMS or platform_for(name) != platform:
@@ -99,18 +118,25 @@ def validate_payload(payload: dict, expected_version: str | None = None) -> None
         size = asset["size_bytes"]
         if isinstance(size, bool) or not isinstance(size, int) or not 1 <= size <= 2 * 1024**3:
             raise ValueError("invalid update asset size")
+        if not isinstance(asset["url"], str):
+            raise ValueError("update asset URL must be a string")
         parsed = urlparse(asset["url"])
         if (
             parsed.scheme != "https"
             or not parsed.hostname
             or parsed.username is not None
             or parsed.password is not None
+            or len(asset["url"]) > 8_192
         ):
-            raise ValueError("update assets require credential-free HTTPS URLs")
+            raise ValueError("update assets require bounded credential-free HTTPS URLs")
         key = (platform, name)
         if key in seen:
             raise ValueError(f"duplicate update asset: {key}")
         seen.add(key)
+
+
+def reject_json_constant(value: str) -> None:
+    raise ValueError(f"invalid JSON number: {value}")
 
 
 def canonical(payload: dict) -> bytes:
@@ -197,6 +223,7 @@ def verify_signature(payload: dict, signature: bytes, public_key: Path) -> None:
 
 
 def create_metadata(args: argparse.Namespace) -> None:
+    validate_key_id(args.key_id)
     assets_dir = args.assets_dir
     version = normalize_version(args.version)
     tag = release_tag(args.version)
@@ -259,7 +286,10 @@ def create_metadata(args: argparse.Namespace) -> None:
 
 
 def verify_metadata(args: argparse.Namespace) -> None:
-    envelope = json.loads(args.output.read_text())
+    validate_key_id(args.key_id)
+    envelope = json.loads(
+        args.output.read_text(), parse_constant=reject_json_constant
+    )
     if not isinstance(envelope, dict) or set(envelope) != {"payload", "signature", "key_id"}:
         raise ValueError("invalid update envelope fields")
     if envelope["key_id"] != args.key_id:
@@ -267,6 +297,8 @@ def verify_metadata(args: argparse.Namespace) -> None:
     payload = envelope["payload"]
     version = normalize_version(args.version)
     validate_payload(payload, version)
+    if payload["channel"] != args.channel:
+        raise ValueError("update channel does not match the requested release")
     signature = bytes.fromhex(envelope["signature"])
     if len(signature) != 64:
         raise ValueError("invalid Ed25519 signature length")
