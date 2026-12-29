@@ -55,8 +55,11 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
       - name: Install native build tools
         shell: pwsh
-        run: choco install cmake --no-progress -y
+        run: choco install cmake imagemagick --no-progress -y
       - uses: ilammy/msvc-dev-cmd@a102174a2b586eec2ea151a69e6fd14404a8ce7c
+      - name: Generate Windows icon asset
+        shell: pwsh
+        run: magick assets/icons/nexus-app-icon.svg -define icon:auto-resize=256,128,64,48,32,16 assets/icons/nexus-app-icon.ico
       - name: Run workspace tests
         run: cargo test --locked --workspace --all-targets
       - name: Build release binary
@@ -72,6 +75,7 @@ jobs:
           New-Item -ItemType Directory -Force $stage | Out-Null
           Copy-Item "target/x86_64-pc-windows-msvc/release/nexus.exe" "$stage/NEXUS.exe"
           Copy-Item "assets/icons/nexus-app-icon-256.png" "$stage/icon.png"
+          Copy-Item "assets/icons/nexus-app-icon.ico" "$stage/NEXUS.ico"
           Copy-Item "LICENSE" "$stage/LICENSE.txt"
           @"
           # NEXUS Download Manager beta
@@ -94,6 +98,7 @@ jobs:
           Compression=lzma2
           SolidCompression=yes
           WizardStyle=modern
+          SetupIconFile=nexus-windows-x64/NEXUS.ico
 
           [Files]
           Source: "nexus-windows-x64\*"; DestDir: "{app}"; Flags: ignoreversion
@@ -151,6 +156,10 @@ jobs:
           toolchain: ${{ env.RUST_VERSION }}
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+      - name: Install icon tooling
+        run: brew install imagemagick
+      - name: Generate macOS icon master
+        run: magick assets/icons/nexus-app-icon.svg -resize 1024x1024 assets/icons/nexus-app-icon-1024.png
       - name: Run workspace tests on the Intel validation leg
         if: matrix.arch == 'x64'
         run: cargo test --locked --workspace --all-targets
@@ -169,6 +178,7 @@ jobs:
           mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
           cp "target/$NEXUS_TARGET/release/nexus" "$app/Contents/MacOS/NEXUS"
           cp assets/icons/nexus-app-icon-256.png "$app/Contents/Resources/icon.png"
+          sips -s format icns assets/icons/nexus-app-icon-1024.png --out "$app/Contents/Resources/NEXUS.icns" >/dev/null
           chmod 755 "$app/Contents/MacOS/NEXUS"
           cat > "$app/Contents/Info.plist" <<PLIST
           <?xml version="1.0" encoding="UTF-8"?>
@@ -180,6 +190,7 @@ jobs:
             <key>CFBundleVersion</key><string>${version#v}</string>
             <key>CFBundleShortVersionString</key><string>${version#v}</string>
             <key>CFBundleExecutable</key><string>NEXUS</string>
+            <key>CFBundleIconFile</key><string>NEXUS</string>
             <key>LSMinimumSystemVersion</key><string>12.0</string>
             <key>NSHighResolutionCapable</key><true/>
           </dict></plist>
@@ -230,9 +241,10 @@ jobs:
         run: |
           set -euo pipefail
           version="$RELEASE_VERSION"
-          mkdir -p dist/stage/usr/bin dist/stage/usr/share/applications dist/stage/usr/share/icons/hicolor/scalable/apps
+          mkdir -p dist/stage/usr/bin dist/stage/usr/share/applications dist/stage/usr/share/icons/hicolor/scalable/apps dist/stage/usr/share/icons/hicolor/256x256/apps
           install -m 0755 target/x86_64-unknown-linux-gnu/release/nexus dist/stage/usr/bin/nexus
           cp assets/icons/nexus-app-icon.svg dist/stage/usr/share/icons/hicolor/scalable/apps/nexus.svg
+          cp assets/icons/nexus-app-icon-256.png dist/stage/usr/share/icons/hicolor/256x256/apps/nexus.png
           cat > dist/stage/usr/share/applications/nexus.desktop <<'DESKTOP'
           [Desktop Entry]
           Type=Application

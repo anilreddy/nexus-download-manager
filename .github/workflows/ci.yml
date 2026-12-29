@@ -81,7 +81,7 @@ jobs:
       - name: Install Windows C++ build tools and CMake
         if: runner.os == 'Windows'
         run: |
-          choco install cmake --no-progress -y
+          choco install cmake imagemagick --no-progress -y
         shell: pwsh
 
       - name: Select MSVC environment
