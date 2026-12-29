@@ -20,11 +20,6 @@ on:
         required: true
         default: v0.5.0-beta.1
         type: string
-      publish:
-        description: Publish only after manual install acceptance and signing are configured
-        required: true
-        default: false
-        type: boolean
 
 permissions:
   contents: read
@@ -38,9 +33,6 @@ env:
   CARGO_TERM_COLOR: always
   RUST_VERSION: "1.100.0"
   RELEASE_VERSION: ${{ github.event.inputs.version || (github.event_name == 'pull_request' && format('0.0.0-ci.{0}', github.run_number)) || github.ref_name }}
-  NEXUS_UPDATE_PUBLIC_KEY: ${{ vars.NEXUS_UPDATE_PUBLIC_KEY }}
-  NEXUS_UPDATE_KEY_ID: ${{ vars.NEXUS_UPDATE_KEY_ID }}
-  NEXUS_UPDATE_METADATA_URL: ${{ vars.NEXUS_UPDATE_METADATA_URL }}
 
 jobs:
   windows:
@@ -381,93 +373,3 @@ jobs:
           python3 scripts/validate_packages.py "${args[@]}"
           cd dist
           sha256sum -c SHA256SUMS.txt
-
-  publish:
-    name: Publish explicitly approved beta
-    if: github.event_name == 'workflow_dispatch' && inputs.publish
-    needs: [validate]
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-      actions: read
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          pattern: beta-*
-          path: dist
-          merge-multiple: true
-      - name: Restore AppImage executable bit after artifact download
-        run: chmod +x dist/NEXUS-*-linux-x64.AppImage
-      - name: Require manual install acceptance
-        env:
-          MANUAL_ACCEPTANCE: ${{ vars.NEXUS_MANUAL_INSTALL_ACCEPTED }}
-        run: |
-          if [[ "$MANUAL_ACCEPTANCE" != "true" ]]; then
-            echo "Set NEXUS_MANUAL_INSTALL_ACCEPTED=true only after every manual install test in docs/beta-release.md passes."
-            exit 1
-          fi
-      - name: Install RPM inspection tool for final validation
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends rpm
-      - name: Sign and verify update metadata
-        env:
-          RELEASE_VERSION: ${{ env.RELEASE_VERSION }}
-          NEXUS_UPDATE_PRIVATE_KEY: ${{ secrets.NEXUS_UPDATE_PRIVATE_KEY }}
-          NEXUS_UPDATE_PUBLIC_KEY: ${{ vars.NEXUS_UPDATE_PUBLIC_KEY }}
-          NEXUS_UPDATE_KEY_ID: ${{ vars.NEXUS_UPDATE_KEY_ID }}
-          NEXUS_UPDATE_METADATA_URL: ${{ vars.NEXUS_UPDATE_METADATA_URL }}
-        run: |
-          set -euo pipefail
-          if [[ -z "$NEXUS_UPDATE_PRIVATE_KEY" || -z "$NEXUS_UPDATE_PUBLIC_KEY" ]]; then
-            echo "Both the update private-key secret and matching public-key variable are required."
-            exit 1
-          fi
-          if [[ -z "$NEXUS_UPDATE_METADATA_URL" ]]; then
-            echo "NEXUS_UPDATE_METADATA_URL must point to this release's signed update.json."
-            exit 1
-          fi
-          printf '%s' "$NEXUS_UPDATE_PRIVATE_KEY" > "$RUNNER_TEMP/nexus-update-private.pem"
-          chmod 600 "$RUNNER_TEMP/nexus-update-private.pem"
-          python3 scripts/release_metadata.py \
-            --assets-dir dist --output dist/update.json \
-            --version "$RELEASE_VERSION" --channel beta \
-            --release-base-url "${{ github.server_url }}/${{ github.repository }}/releases" \
-            --private-key "$RUNNER_TEMP/nexus-update-private.pem" \
-            --public-key-hex "$NEXUS_UPDATE_PUBLIC_KEY" \
-            --public-key-out "$RUNNER_TEMP/nexus-update-public.pem" \
-            --key-id "${NEXUS_UPDATE_KEY_ID:-nexus-release-v1}"
-          python3 scripts/release_metadata.py \
-            --assets-dir dist --output dist/update.json --version "$RELEASE_VERSION" \
-            --release-base-url "${{ github.server_url }}/${{ github.repository }}/releases" \
-            --public-key "$RUNNER_TEMP/nexus-update-public.pem" \
-            --key-id "${NEXUS_UPDATE_KEY_ID:-nexus-release-v1}" --verify-only
-      - name: Generate final checksums and validate packages
-        env:
-          RELEASE_VERSION: ${{ env.RELEASE_VERSION }}
-        run: |
-          python3 scripts/validate_packages.py --dist dist --workspace-manifest Cargo.toml \
-            --expected-version "$RELEASE_VERSION" --checksums
-          cd dist && sha256sum -c SHA256SUMS.txt
-      - name: Create GitHub prerelease
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_VERSION: ${{ env.RELEASE_VERSION }}
-        run: |
-          set -euo pipefail
-          cat > "$RUNNER_TEMP/nexus-release-notes.md" <<'NOTES'
-          ## NEXUS Download Manager beta
-
-          Pre-release packages for manual testing. Back up important downloads first.
-
-          ### Packages
-          - Windows x64: installer EXE and portable ZIP
-          - macOS arm64 and x64: DMG and ZIP; ad-hoc signed only, not notarized
-          - Linux x64: AppImage, DEB, RPM and portable TAR.GZ
-
-          CI package checks do not prove installation. Complete the manual acceptance
-          checklist in `docs/beta-release.md` before reporting a production release.
-          NOTES
-          cd dist
-          gh release create "$RELEASE_VERSION" NEXUS-* SHA256SUMS.txt update.json \
-            --prerelease --target "$GITHUB_SHA" --title "NEXUS $RELEASE_VERSION" \
-            --notes-file "$RUNNER_TEMP/nexus-release-notes.md"
