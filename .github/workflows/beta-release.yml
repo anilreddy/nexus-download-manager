@@ -302,18 +302,20 @@ jobs:
           %description
           NEXUS HTTP/HTTPS and BitTorrent download manager.
           %install
-          mkdir -p %{buildroot}/usr/bin %{buildroot}/usr/share/applications %{buildroot}/usr/share/icons/hicolor/scalable/apps
+          mkdir -p %{buildroot}/usr/bin %{buildroot}/usr/share/applications %{buildroot}/usr/share/icons/hicolor/scalable/apps %{buildroot}/usr/share/icons/hicolor/256x256/apps
           install -m 0755 "$STAGE_DIR/usr/bin/nexus" %{buildroot}/usr/bin/nexus
           install -m 0644 "$STAGE_DIR/usr/share/applications/nexus.desktop" %{buildroot}/usr/share/applications/nexus.desktop
           install -m 0644 "$STAGE_DIR/usr/share/icons/hicolor/scalable/apps/nexus.svg" %{buildroot}/usr/share/icons/hicolor/scalable/apps/nexus.svg
+          install -m 0644 "$STAGE_DIR/usr/share/icons/hicolor/256x256/apps/nexus.png" %{buildroot}/usr/share/icons/hicolor/256x256/apps/nexus.png
           %files
           /usr/bin/nexus
           /usr/share/applications/nexus.desktop
           /usr/share/icons/hicolor/scalable/apps/nexus.svg
+          /usr/share/icons/hicolor/256x256/apps/nexus.png
           SPEC
           rpm_version="${version#v}"
-          rpm_version="${rpm_version//-/~}"
-          sed -i "s/__RPM_VERSION__/$rpm_version/" dist/nexus.rpm.spec
+          rpm_version="$(printf '%s' "$rpm_version" | tr '-' '~')"
+          sed -i "s|__RPM_VERSION__|$rpm_version|" dist/nexus.rpm.spec
           STAGE_DIR="$PWD/dist/stage" rpmbuild --define "_topdir $PWD/dist/rpm" -bb dist/nexus.rpm.spec
           cp dist/rpm/RPMS/x86_64/*.rpm "dist/NEXUS-${version}-linux-x64.rpm"
           dpkg-deb --info "dist/NEXUS-${version}-linux-x64.deb" >/dev/null
