@@ -11,7 +11,7 @@ use super::{
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
-    path::{Component, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 use thiserror::Error;
 use uuid::Uuid;
@@ -317,7 +317,7 @@ fn validate_policy_text(field: &str, value: &str, maximum: usize) -> Result<(), 
     Ok(())
 }
 
-fn is_safe_relative_path(path: &PathBuf) -> bool {
+fn is_safe_relative_path(path: &Path) -> bool {
     !path.as_os_str().is_empty()
         && !path.is_absolute()
         && path
@@ -604,13 +604,15 @@ mod tests {
             ],
         );
         low.priority = 1;
+        let high_id = high.id;
+        let low_id = low.id;
         let evaluation = evaluate_remote_rules(&task, &[low, high]).unwrap();
         assert_eq!(evaluation.destination, Some(PathBuf::from("documents")));
         assert_eq!(evaluation.bandwidth_limit_bps, Some(1_000));
         assert_eq!(evaluation.priority, Some(Priority::High));
         assert_eq!(evaluation.audit.len(), 3);
         assert!(evaluation.audit[2].conflict);
-        assert_eq!(evaluation.matched_rule_ids, vec![high.id, low.id]);
+        assert_eq!(evaluation.matched_rule_ids, vec![high_id, low_id]);
     }
 
     #[test]
