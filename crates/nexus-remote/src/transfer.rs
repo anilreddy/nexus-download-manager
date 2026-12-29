@@ -17,8 +17,6 @@ use tempfile::NamedTempFile;
 use thiserror::Error;
 use uuid::Uuid;
 
-pub const MAX_BACKUP_SOURCE_BYTES: usize = 8 * 1024;
-
 #[derive(Debug, Error)]
 pub enum TransferError {
     #[error("invalid remote backup: {0}")]
