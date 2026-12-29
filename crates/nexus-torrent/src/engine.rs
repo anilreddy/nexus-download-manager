@@ -673,9 +673,7 @@ impl TorrentEngine {
                     DownloadStatus::Initializing
                 }
             }
-            librqbit::TorrentStatsState::Paused
-                if previous_status == DownloadStatus::Queued =>
-            {
+            librqbit::TorrentStatsState::Paused if previous_status == DownloadStatus::Queued => {
                 DownloadStatus::Queued
             }
             librqbit::TorrentStatsState::Paused => DownloadStatus::Paused,
