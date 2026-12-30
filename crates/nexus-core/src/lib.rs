@@ -10,6 +10,7 @@ pub mod config;
 pub mod engine;
 pub mod events;
 pub mod models;
+pub mod network;
 pub mod phase4;
 pub mod phase4_schedule;
 pub mod phase5;
@@ -37,6 +38,7 @@ pub use models::{
     TorrentVersion, TrackerInfo, TrackerState, TrackerStatus, calculate_statistics,
     calculate_statistics_from, segment_boundaries,
 };
+pub use network::{is_local_hostname, is_public_address, is_public_http_url};
 pub use phase4::{
     Allocation, AllocationRequest, BandwidthProfile, BrowserDownloadRequest, Category,
     IntegrityAlgorithm, IntegrityState, IntegrityStatus, NotificationCategory,

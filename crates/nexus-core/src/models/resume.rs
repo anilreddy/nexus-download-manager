@@ -112,6 +112,10 @@ pub struct ResumeMetadata {
     pub last_modified: Option<String>,
     /// Whether the server advertised `Accept-Ranges: bytes`.
     pub accept_ranges: bool,
+    /// Whether browser/remote input requires public-only DNS and redirect
+    /// destinations. Legacy desktop records default to the explicit-local
+    /// compatibility policy.
+    pub strict_network: bool,
     /// Number of retry attempts already spent on the current run.
     pub retry_count: u32,
     /// Optional integrity hint from the server (`Content-MD5`), if any.
@@ -124,10 +128,11 @@ pub struct ResumeMetadata {
     /// Original response's final URL after redirects. `source_uri` on the
     /// task remains the original user-supplied URL.
     pub final_url: Option<String>,
-    /// Direct-write destination. A legacy temporary partial file instead
-    /// uses `temp_path`; having both is never considered resumable.
+    /// Intended final publication path. Legacy direct-write records have only
+    /// this field; staged records keep it while writing `temp_path`.
     pub final_path: Option<String>,
-    /// Absolute path of the temporary partial file, if one exists.
+    /// Absolute path of the task-owned temporary partial file, if one exists.
+    /// New staged transfers may have both this and `final_path` set.
     pub temp_path: Option<String>,
     /// Last server-imposed connection limit learned for this task's host.
     pub server_connection_limit: Option<u32>,
@@ -192,6 +197,20 @@ mod tests {
         assert!(segment_boundaries(10_000_000, 1, 1_048_576).is_empty());
         assert!(segment_boundaries(0, 4, 1_048_576).is_empty());
         assert_eq!(segment_boundaries(10_000_000, 64, 1_048_576).len(), 9);
+    }
+
+    #[test]
+    fn strict_network_defaults_to_legacy_compatibility_and_round_trips() {
+        let legacy: ResumeMetadata = serde_json::from_str("{}").unwrap();
+        assert!(!legacy.strict_network);
+
+        let strict = ResumeMetadata {
+            strict_network: true,
+            ..ResumeMetadata::default()
+        };
+        let encoded = serde_json::to_string(&strict).unwrap();
+        let decoded: ResumeMetadata = serde_json::from_str(&encoded).unwrap();
+        assert!(decoded.strict_network);
     }
 
     #[test]

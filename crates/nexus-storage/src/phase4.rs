@@ -1,4 +1,4 @@
-use super::{Database, StorageError};
+use super::{Database, StorageError, repository::normalize_browser_duplicate_key};
 use nexus_core::{
     BandwidthProfile, Category, IntegrityAlgorithm, IntegrityState, IntegrityStatus,
     Phase4Settings, Priority, Queue, QueueItem, QueueState, Schedule, ScheduleAction,
@@ -693,8 +693,10 @@ impl Phase4Repository {
         &self,
         profile: &BandwidthProfile,
     ) -> Result<(), StorageError> {
-        let mut row = BandwidthProfileRow::from_profile(profile)?;
-        row.updated_at = Timestamp::now().as_unix_millis();
+        // Preserve the caller's timestamp: this method takes an immutable
+        // profile, so generating a different database timestamp would make a
+        // subsequent round trip disagree with the supplied value.
+        let row = BandwidthProfileRow::from_profile(profile)?;
         sqlx::query(
             "INSERT INTO bandwidth_profiles (id, name, global_download_bps, per_download_bps, torrent_upload_bps, starts_at, ends_at, timezone, enabled, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET name = excluded.name, global_download_bps = excluded.global_download_bps, per_download_bps = excluded.per_download_bps, torrent_upload_bps = excluded.torrent_upload_bps, starts_at = excluded.starts_at, ends_at = excluded.ends_at, timezone = excluded.timezone, enabled = excluded.enabled, updated_at = excluded.updated_at",
         )
@@ -726,10 +728,11 @@ impl Phase4Repository {
         &self,
         duplicate_key: &str,
     ) -> Result<Option<Uuid>, StorageError> {
+        let key = normalize_browser_duplicate_key(duplicate_key);
         let row = sqlx::query_as::<_, (String,)>(
             "SELECT task_id FROM browser_submissions WHERE duplicate_key = ?",
         )
-        .bind(duplicate_key)
+        .bind(&key)
         .fetch_optional(self.database.pool())
         .await?;
         row.map(|(task_id,)| parse_uuid(&task_id)).transpose()
@@ -748,13 +751,16 @@ impl Phase4Repository {
                 "invalid browser duplicate key".to_owned(),
             ));
         }
+        // Normalize URL-shaped legacy keys just like the application does.
+        // Opaque caller-supplied keys retain their existing representation.
+        let key = normalize_browser_duplicate_key(duplicate_key);
         // The unique key is the concurrency boundary. Inserting with
         // ON CONFLICT DO NOTHING avoids a check-then-insert race between
         // desktop processes; the subsequent read returns the winning owner.
         sqlx::query(
             "INSERT INTO browser_submissions (duplicate_key, task_id, created_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
         )
-        .bind(duplicate_key)
+        .bind(&key)
         .bind(task_id.to_string())
         .bind(Timestamp::now().as_unix_millis())
         .execute(self.database.pool())
@@ -762,7 +768,7 @@ impl Phase4Repository {
         let row = sqlx::query_as::<_, (String,)>(
             "SELECT task_id FROM browser_submissions WHERE duplicate_key = ?",
         )
-        .bind(duplicate_key)
+        .bind(&key)
         .fetch_optional(self.database.pool())
         .await?;
         match row {

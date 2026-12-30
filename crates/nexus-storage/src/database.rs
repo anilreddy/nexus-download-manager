@@ -106,6 +106,7 @@ impl Database {
             .connect_with(options)
             .await?;
         MIGRATOR.run(&pool).await?;
+        super::repository::scrub_stored_secrets(&pool).await?;
         tracing::info!("SQLite initialized");
         Ok(Self { pool })
     }

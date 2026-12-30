@@ -256,56 +256,70 @@ fn detail_value(
 }
 
 fn download_table_header(palette: NexusPalette) -> impl IntoElement + use<> {
-    h_flex()
+    v_flex()
         .w_full()
         .p_2()
-        .items_center()
         .gap_2()
         .rounded(px(4.))
         .border_1()
         .border_color(palette.border)
         .bg(crate::theme::material_panel(palette.sidebar))
-        .child(div().size_6())
         .child(
-            div()
-                .flex_1()
-                .text_xs()
-                .text_color(palette.text_muted)
-                .child("Name"),
+            h_flex()
+                .w_full()
+                .items_center()
+                .gap_2()
+                .child(div().size_6())
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_xs()
+                        .text_color(palette.text_muted)
+                        .child("Name"),
+                )
+                .child(
+                    div()
+                        .w(px(56.))
+                        .text_xs()
+                        .text_color(palette.text_muted)
+                        .child("Protocol"),
+                )
+                .child(
+                    div()
+                        .w(px(80.))
+                        .text_xs()
+                        .text_color(palette.text_muted)
+                        .child("Status"),
+                ),
         )
         .child(
-            div()
-                .w(px(64.))
-                .text_xs()
-                .text_color(palette.text_muted)
-                .child("Protocol"),
-        )
-        .child(
-            div()
-                .w(px(88.))
-                .text_xs()
-                .text_color(palette.text_muted)
-                .child("Status"),
-        )
-        .child(
-            div()
-                .w(px(96.))
-                .text_xs()
-                .text_color(palette.text_muted)
-                .child("Size"),
-        )
-        .child(
-            div()
-                .w(px(150.))
-                .text_xs()
-                .text_color(palette.text_muted)
-                .child("Progress / speed"),
-        )
-        .child(
-            div()
-                .w(px(120.))
-                .text_xs()
-                .text_color(palette.text_muted)
-                .child("Actions"),
+            h_flex()
+                .w_full()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .w(px(88.))
+                        .text_xs()
+                        .text_color(palette.text_muted)
+                        .child("Size"),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(100.))
+                        .text_xs()
+                        .text_color(palette.text_muted)
+                        .child("Progress / speed"),
+                )
+                .child(
+                    h_flex().flex_1().min_w_0().justify_end().child(
+                        div()
+                            .text_xs()
+                            .text_color(palette.text_muted)
+                            .child("Actions"),
+                    ),
+                ),
         )
 }

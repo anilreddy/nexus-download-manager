@@ -83,86 +83,102 @@ impl crate::state::NexusView {
             }))
             .context_menu(|menu, _, _| menu.menu("Remove metadata", Box::new(RemoveDownload)))
             .child(
-                h_flex()
+                v_flex()
                     .w_full()
-                    .items_center()
                     .gap_2()
                     .child(
-                        div()
-                            .size_6()
+                        h_flex()
+                            .w_full()
                             .items_center()
-                            .justify_center()
-                            .rounded(px(3.))
-                            .bg(palette.accent.alpha(0.14))
-                            .text_color(palette.accent)
-                            .child(protocol_icon),
-                    )
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
+                            .gap_2()
                             .child(
                                 div()
-                                    .text_sm()
-                                    .font_bold()
-                                    .truncate()
-                                    .child(filename.clone()),
+                                    .size_6()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(px(3.))
+                                    .bg(palette.accent.alpha(0.14))
+                                    .text_color(palette.accent)
+                                    .child(protocol_icon),
+                            )
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_bold()
+                                            .truncate()
+                                            .child(filename.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(palette.text_muted)
+                                            .truncate()
+                                            .child(format!(
+                                                "{} · {file_type} · {destination}",
+                                                origin.label()
+                                            )),
+                                    ),
                             )
                             .child(
                                 div()
+                                    .w(px(56.))
                                     .text_xs()
                                     .text_color(palette.text_muted)
                                     .truncate()
-                                    .child(format!(
-                                        "{} · {file_type} · {destination}",
-                                        origin.label()
-                                    )),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .w(px(64.))
-                            .text_xs()
-                            .text_color(palette.text_muted)
-                            .child(protocol),
-                    )
-                    .child(
-                        div()
-                            .w(px(88.))
-                            .text_xs()
-                            .text_color(status_color)
-                            .child(status),
-                    )
-                    .child(
-                        div()
-                            .w(px(96.))
-                            .text_xs()
-                            .text_color(palette.text_muted)
-                            .truncate()
-                            .child(format!("{downloaded} / {size}")),
-                    )
-                    .child(
-                        v_flex()
-                            .w(px(150.))
-                            .gap_1()
-                            .child(
-                                Progress::new(format!("progress-{id}"))
-                                    .value(progress_value)
-                                    .accessibility_label(format!("{filename} progress")),
+                                    .child(protocol),
                             )
                             .child(
                                 div()
+                                    .w(px(80.))
                                     .text_xs()
-                                    .text_color(palette.text_muted)
+                                    .text_color(status_color)
                                     .truncate()
-                                    .child(progress_detail),
+                                    .child(status),
                             ),
                     )
                     .child(
                         h_flex()
-                            .w(px(120.))
-                            .justify_end()
-                            .child(self.task_actions(task, origin, cx)),
+                            .w_full()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .w(px(88.))
+                                    .text_xs()
+                                    .text_color(palette.text_muted)
+                                    .truncate()
+                                    .child(format!("{downloaded} / {size}")),
+                            )
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w(px(100.))
+                                    .gap_1()
+                                    .child(
+                                        Progress::new(format!("progress-{id}"))
+                                            .value(progress_value)
+                                            .accessibility_label(format!("{filename} progress")),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(palette.text_muted)
+                                            .truncate()
+                                            .child(progress_detail),
+                                    ),
+                            )
+                            .child(
+                                h_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex_wrap()
+                                    .justify_end()
+                                    .child(self.task_actions(task, origin, cx)),
+                            ),
                     ),
             )
     }
@@ -204,16 +220,31 @@ impl crate::state::NexusView {
     ) -> impl IntoElement + use<> {
         let id = task.id;
         let status = task.status;
-        let mut row = h_flex().gap_1();
+        let mut row = h_flex().gap_1().flex_wrap().justify_end();
+        row = row.child(
+            Button::new(format!("select-{id}"))
+                .small()
+                .label("Select")
+                .accessibility_label(format!("Select {}", task.filename))
+                .tooltip("Select this download")
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.selected_task = Some(id);
+                    cx.notify();
+                })),
+        );
         if origin == TaskOrigin::Persisted {
             if matches!(
                 status,
-                DownloadStatus::Downloading | DownloadStatus::Initializing
+                DownloadStatus::Pending
+                    | DownloadStatus::Queued
+                    | DownloadStatus::Downloading
+                    | DownloadStatus::Initializing
             ) {
                 row = row.child(
                     Button::new(format!("pause-{id}"))
                         .small()
                         .label("Pause")
+                        .tooltip("Pause selected download · Alt+P")
                         .on_click(cx.listener(move |this, _, _, cx| this.pause_task(id, cx))),
                 );
             }
@@ -222,6 +253,7 @@ impl crate::state::NexusView {
                     Button::new(format!("resume-{id}"))
                         .small()
                         .label("Resume")
+                        .tooltip("Resume selected download · Alt+R")
                         .on_click(cx.listener(move |this, _, _, cx| this.resume_task(id, cx))),
                 );
             }
@@ -230,6 +262,7 @@ impl crate::state::NexusView {
                     Button::new(format!("retry-{id}"))
                         .small()
                         .label("Retry")
+                        .tooltip("Retry selected download · Alt+T")
                         .on_click(cx.listener(move |this, _, _, cx| this.retry_task(id, cx))),
                 );
             }

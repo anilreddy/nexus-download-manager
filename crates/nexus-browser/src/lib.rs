@@ -23,7 +23,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use std::io::Write as _;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fmt,
     net::{Ipv4Addr, SocketAddr},
     path::{Component, PathBuf},
@@ -298,13 +298,21 @@ impl DownloadPayload {
         if !url.username().is_empty() || url.password().is_some() {
             return Err(invalid("URL credentials are not supported"));
         }
+        if !nexus_core::is_public_http_url(&url) {
+            return Err(invalid(
+                "private, local, or ambiguous download URLs are not allowed",
+            ));
+        }
         let core_request = nexus_core::BrowserDownloadRequest {
             url: self.url.clone(),
             filename: self.filename.clone(),
             queue_id: self.queue_id,
             category_id: self.category_id,
             tags: self.tags.clone(),
-            duplicate_key: self.duplicate_key.clone(),
+            // The native application derives a non-reversible deduplication
+            // key. A browser caller must never choose a persisted identifier
+            // that could contain a signed URL or another secret.
+            duplicate_key: None,
         };
         core_request
             .validate()
@@ -318,7 +326,7 @@ impl DownloadPayload {
             category_id: self.category_id,
             destination: self.destination,
             tags: self.tags,
-            duplicate_key: self.duplicate_key,
+            duplicate_key: None,
             headers,
         })
     }
@@ -365,11 +373,12 @@ fn validate_destination(destination: Option<&std::path::Path>) -> Result<(), Bri
         return Ok(());
     };
     if destination.as_os_str().is_empty()
+        || destination.is_absolute()
         || destination
             .components()
-            .any(|component| matches!(component, Component::ParentDir))
+            .any(|component| !matches!(component, Component::Normal(_) | Component::CurDir))
     {
-        return Err(invalid("destination contains an unsafe path"));
+        return Err(invalid("destination must be a safe relative path"));
     }
     Ok(())
 }
@@ -418,6 +427,7 @@ fn validate_headers(
 struct BridgeState {
     handler: Arc<dyn BrowserHandler>,
     token: Arc<str>,
+    allowed_extension_origins: Arc<BTreeSet<String>>,
 }
 
 /// Configures a bridge. Port zero asks the OS for an available loopback port.
@@ -425,6 +435,7 @@ pub struct BrowserBridge {
     handler: Arc<dyn BrowserHandler>,
     token: String,
     port: u16,
+    allowed_extension_origins: BTreeSet<String>,
 }
 
 impl BrowserBridge {
@@ -447,7 +458,39 @@ impl BrowserBridge {
             handler,
             token,
             port,
+            // Fail closed: an installation must explicitly approve each
+            // extension origin before browser CORS access is enabled.
+            allowed_extension_origins: BTreeSet::new(),
         })
+    }
+
+    /// Restrict browser CORS to exact, validated extension origins. The token
+    /// remains necessary for non-CORS clients; this allowlist only controls
+    /// which browser origins can read responses.
+    pub fn with_allowed_extension_origins<I, S>(mut self, origins: I) -> Result<Self, BridgeError>
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        let mut allowed = BTreeSet::new();
+        for origin in origins {
+            let origin = origin.into();
+            let parsed = Url::parse(&origin).map_err(|_| invalid("invalid extension origin"))?;
+            if !matches!(parsed.scheme(), "chrome-extension" | "moz-extension")
+                || parsed.host_str().is_none_or(str::is_empty)
+                || !parsed.username().is_empty()
+                || parsed.password().is_some()
+                || parsed.query().is_some()
+                || parsed.fragment().is_some()
+                || !matches!(parsed.path(), "" | "/")
+            {
+                return Err(invalid("invalid extension origin"));
+            }
+            let normalized = format!("{}://{}", parsed.scheme(), parsed.host_str().unwrap());
+            allowed.insert(normalized);
+        }
+        self.allowed_extension_origins = allowed;
+        Ok(self)
     }
 
     /// Generate a high-entropy token for a new bridge. The token is returned
@@ -460,13 +503,14 @@ impl BrowserBridge {
         let state = Arc::new(BridgeState {
             handler: self.handler.clone(),
             token: Arc::from(self.token.clone()),
+            allowed_extension_origins: Arc::new(self.allowed_extension_origins.clone()),
         });
         Router::new()
             .route("/v1/health", get(health).options(preflight))
             .route("/v1/capture", post(capture).options(preflight))
             .route("/v1/download", post(download).options(preflight))
             .layer(axum::extract::DefaultBodyLimit::max(MAX_BODY_BYTES))
-            .layer(middleware::from_fn(cors))
+            .layer(middleware::from_fn_with_state(state.clone(), cors))
             .layer(middleware::from_fn_with_state(state.clone(), authenticate))
             .with_state(state)
     }
@@ -524,15 +568,20 @@ async fn authenticate(
     next.run(request).await
 }
 
-async fn cors(request: axum::extract::Request, next: Next) -> Response {
+async fn cors(
+    State(state): State<Arc<BridgeState>>,
+    request: axum::extract::Request,
+    next: Next,
+) -> Response {
     let origin = request
         .headers()
         .get(ORIGIN)
         .and_then(|value| value.to_str().ok())
         .map(str::to_owned);
     let mut response = next.run(request).await;
-    if let Some(origin) = origin.filter(|origin| is_extension_origin(origin))
-        && let Ok(value) = HeaderValue::from_bytes(origin.as_bytes())
+    if let Some(origin) = origin.filter(|origin| {
+        is_extension_origin(origin) && state.allowed_extension_origins.contains(origin)
+    }) && let Ok(value) = HeaderValue::from_bytes(origin.as_bytes())
     {
         response
             .headers_mut()
@@ -696,6 +745,28 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn bracketed_private_ip_literals_are_rejected() {
+        for source in [
+            "http://[::1]:8080/file",
+            "http://[::ffff:127.0.0.1]:8080/file",
+            "http://[2001:db8::1]/file",
+        ] {
+            let mut value: serde_json::Value = serde_json::from_str(&payload()).unwrap();
+            value["url"] = serde_json::Value::String(source.to_owned());
+            let response = bridge()
+                .router()
+                .oneshot(request(&value.to_string(), true))
+                .await
+                .unwrap();
+            assert_eq!(
+                response.status(),
+                StatusCode::BAD_REQUEST,
+                "accepted {source}"
+            );
+        }
     }
 
     #[tokio::test]

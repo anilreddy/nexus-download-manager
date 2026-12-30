@@ -4,7 +4,10 @@
 //! and lifecycle operations. `librqbit` owns tracker/DHT discovery, peer wire
 //! protocol, piece verification/scheduling, and upload traffic.
 
-use crate::source::{SourceError, TorrentSource, parse_metainfo, parse_source, read_source_bytes};
+use crate::source::{
+    SourceError, TorrentSource, parse_metainfo_with_policy, parse_source_with_policy,
+    read_source_bytes_with_policy,
+};
 use crate::storage::NexusStorageFactory;
 use async_trait::async_trait;
 use librqbit::dht::DhtPersistenceConfig;
@@ -14,9 +17,11 @@ use librqbit::{
     limits::LimitsConfig, storage::StorageFactoryExt as _,
 };
 use nexus_core::{
-    DownloadEngine, DownloadProtocol, DownloadStatus, DownloadTask, EngineError, EngineEvent,
-    EngineEventKind, EventBus, InfoHash, TorrentConfig, TorrentMetadata, TorrentStatistics,
+    DownloadEngine, DownloadProtocol, DownloadStatus, DownloadTask, DownloadsConfig, EngineError,
+    EngineEvent, EngineEventKind, EventBus, InfoHash, TorrentConfig, TorrentMetadata,
+    TorrentStatistics,
 };
+use nexus_http::HttpClient;
 use nexus_storage::DownloadRepository;
 use std::{
     collections::{HashMap, HashSet},
@@ -57,7 +62,7 @@ pub struct TorrentEngine {
     config: RwLock<TorrentConfig>,
     repository: Option<Arc<DownloadRepository>>,
     events: EventBus,
-    client: reqwest::Client,
+    client: HttpClient,
     handles: RwLock<HashMap<Uuid, Arc<ManagedTorrent>>>,
     add_lock: Mutex<()>,
     tasks: RwLock<HashMap<Uuid, DownloadTask>>,
@@ -97,11 +102,12 @@ impl TorrentEngine {
         config
             .validate()
             .map_err(|error| TorrentEngineError::Start(error.to_string()))?;
-        let client = reqwest::Client::builder()
-            .user_agent("NEXUS/0.1")
-            .timeout(Duration::from_secs(30))
-            .build()
-            .map_err(|error| TorrentEngineError::Start(error.to_string()))?;
+        let client = nexus_http::build_client(&DownloadsConfig {
+            connect_timeout_secs: 30,
+            request_timeout_secs: 30,
+            ..DownloadsConfig::default()
+        })
+        .map_err(|error| TorrentEngineError::Start(error.to_string()))?;
         let storage = NexusStorageFactory::new(output_directory.clone());
         if let Some(directory) = persistence_directory.as_ref() {
             let tasks = if let Some(repository) = repository.as_ref() {
@@ -278,7 +284,8 @@ impl TorrentEngine {
             {
                 continue;
             }
-            let source = parse_source(&task.source_uri).map_err(engine_error)?;
+            let source = parse_source_with_policy(&task.source_uri, task.resume.strict_network)
+                .map_err(engine_error)?;
             let source_info_hash = match &source {
                 TorrentSource::Magnet(magnet) => Some(magnet.info_hash),
                 _ => None,
@@ -297,7 +304,8 @@ impl TorrentEngine {
                     ));
                 }
                 if let Some(bytes) = &stored.metainfo {
-                    let parsed = parse_metainfo(bytes).map_err(engine_error)?;
+                    let parsed = parse_metainfo_with_policy(bytes, task.resume.strict_network)
+                        .map_err(engine_error)?;
                     if parsed.info_hash != stored.metadata.info_hash {
                         return Err(EngineError::Internal(
                             "saved metainfo does not match the torrent metadata".to_owned(),
@@ -314,7 +322,13 @@ impl TorrentEngine {
             } else if let Some(hash) = source_info_hash {
                 hash
             } else {
-                let bytes = match read_source_bytes(&source, &self.client).await {
+                let bytes = match read_source_bytes_with_policy(
+                    &source,
+                    &self.client,
+                    task.resume.strict_network,
+                )
+                .await
+                {
                     Ok(Some(bytes)) => bytes,
                     Ok(None) => {
                         return Err(EngineError::Internal("missing metainfo".to_owned()));
@@ -328,7 +342,9 @@ impl TorrentEngine {
                     }
                     Err(error) => return Err(engine_error(error)),
                 };
-                parse_metainfo(&bytes).map_err(engine_error)?.info_hash
+                parse_metainfo_with_policy(&bytes, task.resume.strict_network)
+                    .map_err(engine_error)?
+                    .info_hash
             };
             let existing = self.session_handle(info_hash);
             if let Some(handle) = existing {
@@ -338,7 +354,8 @@ impl TorrentEngine {
                     let bytes = handle
                         .with_metadata(|metadata| metadata.torrent_bytes.clone().to_vec())
                         .map_err(engine_error)?;
-                    let parsed = parse_metainfo(&bytes).map_err(engine_error)?;
+                    let parsed = parse_metainfo_with_policy(&bytes, task.resume.strict_network)
+                        .map_err(engine_error)?;
                     if parsed.info_hash != info_hash {
                         return Err(EngineError::Internal(
                             "restored handle has unexpected torrent metadata".to_owned(),
@@ -450,7 +467,8 @@ impl TorrentEngine {
             self.ensure_active_slot(config.max_concurrent_torrents)
                 .await?;
         }
-        let source = parse_source(&task.source_uri).map_err(engine_error)?;
+        let source = parse_source_with_policy(&task.source_uri, task.resume.strict_network)
+            .map_err(engine_error)?;
         let destination = task
             .destination
             .to_str()
@@ -515,15 +533,20 @@ impl TorrentEngine {
             other => {
                 let bytes = match recovered_metainfo {
                     Some(bytes) => bytes,
-                    None => read_source_bytes(&other, &self.client)
-                        .await
-                        .map_err(engine_error)?
-                        .ok_or_else(|| EngineError::Internal("missing metainfo".to_owned()))?,
+                    None => read_source_bytes_with_policy(
+                        &other,
+                        &self.client,
+                        task.resume.strict_network,
+                    )
+                    .await
+                    .map_err(engine_error)?
+                    .ok_or_else(|| EngineError::Internal("missing metainfo".to_owned()))?,
                 };
                 (bytes, None, None, None)
             }
         };
-        let parsed = parse_metainfo(&bytes).map_err(engine_error)?;
+        let parsed =
+            parse_metainfo_with_policy(&bytes, task.resume.strict_network).map_err(engine_error)?;
         if expected_info_hash.is_some_and(|expected| expected != parsed.info_hash) {
             return Err(EngineError::Internal(
                 "resolved magnet metadata has a different info hash".to_owned(),
@@ -1112,7 +1135,7 @@ impl DownloadEngine for TorrentEngine {
 async fn saved_task_info_hash(
     task: &DownloadTask,
     repository: Option<&Arc<DownloadRepository>>,
-    client: &reqwest::Client,
+    client: &HttpClient,
 ) -> Option<InfoHash> {
     if let Some(repository) = repository {
         match repository.load_torrent_metadata(task.id).await {
@@ -1124,23 +1147,27 @@ async fn saved_task_info_hash(
             }
         }
     }
-    let source = parse_source(&task.source_uri).ok()?;
+    let source = parse_source_with_policy(&task.source_uri, task.resume.strict_network).ok()?;
     match &source {
         TorrentSource::Magnet(magnet) => Some(magnet.info_hash),
         TorrentSource::TorrentBytes(bytes) => {
-            parse_metainfo(bytes).ok().map(|parsed| parsed.info_hash)
+            parse_metainfo_with_policy(bytes, task.resume.strict_network)
+                .ok()
+                .map(|parsed| parsed.info_hash)
         }
         TorrentSource::TorrentFile(_) | TorrentSource::TorrentUrl(_) => {
             let bytes = match tokio::time::timeout(
                 Duration::from_secs(5),
-                read_source_bytes(&source, client),
+                read_source_bytes_with_policy(&source, client, task.resume.strict_network),
             )
             .await
             {
                 Ok(Ok(Some(bytes))) => bytes,
                 _ => return None,
             };
-            parse_metainfo(&bytes).ok().map(|parsed| parsed.info_hash)
+            parse_metainfo_with_policy(&bytes, task.resume.strict_network)
+                .ok()
+                .map(|parsed| parsed.info_hash)
         }
     }
 }
@@ -1344,7 +1371,7 @@ async fn write_sanitized_session(
         let _ = tokio::fs::remove_file(&temporary).await;
         return Err(TorrentEngineError::Start(error));
     }
-    if let Err(error) = nexus_platform::atomic_finalize(&temporary, session_path) {
+    if let Err(error) = nexus_platform::atomic_replace(&temporary, session_path) {
         let _ = tokio::fs::remove_file(&temporary).await;
         return Err(TorrentEngineError::Start(format!(
             "could not replace persisted session: {error}"

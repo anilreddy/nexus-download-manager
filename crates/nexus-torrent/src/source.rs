@@ -102,6 +102,56 @@ pub fn parse_source(source: &str) -> Result<TorrentSource, SourceError> {
     }
 }
 
+/// Parse a torrent source and apply the trust policy used by persisted tasks.
+/// Compatibility parsing remains available for explicit desktop file and
+/// tracker sources; strict tasks reject those network/filesystem boundaries.
+pub fn parse_source_with_policy(source: &str, strict: bool) -> Result<TorrentSource, SourceError> {
+    let parsed = parse_source(source)?;
+    validate_source_policy(&parsed, strict)?;
+    Ok(parsed)
+}
+
+/// Validate the source-level network boundary before any engine starts I/O.
+pub fn validate_source_policy(source: &TorrentSource, strict: bool) -> Result<(), SourceError> {
+    if !strict {
+        return Ok(());
+    }
+    match source {
+        TorrentSource::TorrentFile(_) => Err(SourceError::InvalidSource(
+            "filesystem torrent sources are not allowed for strict downloads".to_owned(),
+        )),
+        TorrentSource::TorrentUrl(url) if !nexus_core::is_public_http_url(url) => {
+            Err(SourceError::InvalidSource(
+                "torrent URL is not allowed for a strict download".to_owned(),
+            ))
+        }
+        TorrentSource::Magnet(magnet) if !magnet.trackers.is_empty() => {
+            // The pinned tracker client does not use NEXUS's validated DNS or
+            // redirect transport. Reject tracker-bearing strict sources rather
+            // than silently falling back to that compatibility network path.
+            Err(SourceError::InvalidSource(
+                "tracker-bearing torrent sources are not allowed for strict downloads".to_owned(),
+            ))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Parse metainfo and reject trackers before a strict task can pass them to
+/// the upstream tracker client, which has a separate network stack.
+pub fn parse_metainfo_with_policy(
+    bytes: &[u8],
+    strict: bool,
+) -> Result<ParsedMetainfo, SourceError> {
+    let parsed = parse_metainfo(bytes)?;
+    if strict && !parsed.metadata.trackers.is_empty() {
+        return Err(SourceError::InvalidMetainfo(
+            "tracker-bearing torrent metadata is not allowed for strict downloads".to_owned(),
+        ));
+    }
+    Ok(parsed)
+}
+
 fn parse_magnet(uri: &str) -> Result<MagnetSource, SourceError> {
     let magnet =
         Magnet::parse(uri).map_err(|error| SourceError::InvalidSource(error.to_string()))?;
@@ -155,11 +205,50 @@ fn validate_tracker_url(url: &Url) -> Result<(), SourceError> {
     Ok(())
 }
 
-/// Fetch or read a non-magnet source with a hard byte limit. The limit is
-/// checked both from Content-Length and while accumulating response chunks.
+/// Fetch or read a non-magnet source with a hard byte limit. This is the
+/// explicit desktop compatibility entry point; untrusted tasks must use
+/// [`read_source_bytes_with_policy`] so DNS and redirects are enforced too.
+/// The limit is checked both from Content-Length and while accumulating
+/// response chunks.
 pub async fn read_source_bytes(
     source: &TorrentSource,
     client: &reqwest::Client,
+) -> Result<Option<Vec<u8>>, SourceError> {
+    if let TorrentSource::TorrentUrl(url) = source {
+        validate_http_url(url)?;
+        let response = client
+            .get(url.clone())
+            .send()
+            .await
+            .map_err(|error| SourceError::Fetch(error.to_string()))?;
+        return read_url_source_bytes(response).await.map(Some);
+    }
+    read_non_http_source_bytes(source).await
+}
+
+/// Fetch or read a source using the HTTP engine's destination policy. Strict
+/// tasks reject credentials, non-public literals, local hostnames, unsafe DNS
+/// answers and unsafe redirects before the metadata bytes are consumed.
+pub async fn read_source_bytes_with_policy(
+    source: &TorrentSource,
+    client: &nexus_http::HttpClient,
+    strict: bool,
+) -> Result<Option<Vec<u8>>, SourceError> {
+    validate_source_policy(source, strict)?;
+    if let TorrentSource::TorrentUrl(url) = source {
+        validate_http_url(url)?;
+        let response = client
+            .get_with_policy(url.clone(), strict)
+            .send()
+            .await
+            .map_err(|error| SourceError::Fetch(error.to_string()))?;
+        return read_url_source_bytes(response).await.map(Some);
+    }
+    read_non_http_source_bytes(source).await
+}
+
+async fn read_non_http_source_bytes(
+    source: &TorrentSource,
 ) -> Result<Option<Vec<u8>>, SourceError> {
     match source {
         TorrentSource::Magnet(_) => Ok(None),
@@ -194,39 +283,37 @@ pub async fn read_source_bytes(
             }
             Ok(Some(bytes))
         }
-        TorrentSource::TorrentUrl(url) => {
-            validate_http_url(url)?;
-            let mut response = client
-                .get(url.clone())
-                .send()
-                .await
-                .map_err(|error| SourceError::Fetch(error.to_string()))?;
-            if !response.status().is_success() {
-                return Err(SourceError::Fetch(format!(
-                    "metainfo server returned {}",
-                    response.status()
-                )));
-            }
-            if response
-                .content_length()
-                .is_some_and(|length| length > MAX_METAINFO_BYTES as u64)
-            {
-                return Err(SourceError::MetainfoTooLarge(MAX_METAINFO_BYTES));
-            }
-            let mut bytes = Vec::new();
-            while let Some(chunk) = response
-                .chunk()
-                .await
-                .map_err(|error| SourceError::Fetch(error.to_string()))?
-            {
-                if bytes.len().saturating_add(chunk.len()) > MAX_METAINFO_BYTES {
-                    return Err(SourceError::MetainfoTooLarge(MAX_METAINFO_BYTES));
-                }
-                bytes.extend_from_slice(&chunk);
-            }
-            Ok(Some(bytes))
-        }
+        TorrentSource::TorrentUrl(_) => Err(SourceError::InvalidSource(
+            "HTTP torrent sources require a policy-aware client".to_owned(),
+        )),
     }
+}
+
+async fn read_url_source_bytes(mut response: reqwest::Response) -> Result<Vec<u8>, SourceError> {
+    if !response.status().is_success() {
+        return Err(SourceError::Fetch(format!(
+            "metainfo server returned {}",
+            response.status()
+        )));
+    }
+    if response
+        .content_length()
+        .is_some_and(|length| length > MAX_METAINFO_BYTES as u64)
+    {
+        return Err(SourceError::MetainfoTooLarge(MAX_METAINFO_BYTES));
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| SourceError::Fetch(error.to_string()))?
+    {
+        if bytes.len().saturating_add(chunk.len()) > MAX_METAINFO_BYTES {
+            return Err(SourceError::MetainfoTooLarge(MAX_METAINFO_BYTES));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
 }
 
 /// Parse and validate v1 metainfo, including the exact info dictionary hash
@@ -639,6 +726,43 @@ mod tests {
         let error = parse_source("magnet:?xt=urn:btih:cfe1119f124881ca70f7306f32e292194c88c195&tr=ftp://example.com/announce")
             .unwrap_err();
         assert!(matches!(error, SourceError::InvalidSource(_)));
+    }
+
+    #[test]
+    fn strict_source_policy_rejects_files_private_urls_and_trackers() {
+        for source in [
+            "FILE:///C:/tmp/file.torrent".to_owned(),
+            "http://127.0.0.1/file.torrent".to_owned(),
+            "http://[::1]/file.torrent".to_owned(),
+            format!("magnet:?xt=urn:btih:{HEX}&tr=http://127.0.0.1/announce"),
+        ] {
+            assert!(
+                parse_source_with_policy(&source, true).is_err(),
+                "accepted {source}"
+            );
+        }
+        assert!(parse_source_with_policy("FILE:///C:/tmp/file.torrent", false).is_ok());
+        assert!(parse_source_with_policy("https://example.com/file.torrent", true).is_ok());
+        assert!(parse_source_with_policy(&format!("magnet:?xt=urn:btih:{HEX}"), true).is_ok());
+    }
+
+    #[test]
+    fn strict_metainfo_policy_rejects_trackers_without_changing_desktop_mode() {
+        let info = dictionary(&[
+            (b"length".as_slice(), integer(4)),
+            (b"name".as_slice(), byte_string(b"file.bin")),
+            (b"piece length".as_slice(), integer(4)),
+            (b"pieces".as_slice(), byte_string(b"01234567890123456789")),
+        ]);
+        let bytes = dictionary(&[
+            (
+                b"announce".as_slice(),
+                byte_string(b"http://127.0.0.1/announce"),
+            ),
+            (b"info".as_slice(), info),
+        ]);
+        assert!(parse_metainfo_with_policy(&bytes, true).is_err());
+        assert!(parse_metainfo_with_policy(&bytes, false).is_ok());
     }
 
     fn byte_string(value: &[u8]) -> Vec<u8> {

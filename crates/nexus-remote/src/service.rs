@@ -72,9 +72,9 @@ impl RemoteService {
         api_router(state)
     }
 
-    /// Validate and bind the configured interface. The default configuration
-    /// is disabled and loopback-only; non-loopback binding requires both an
-    /// enabled service and `allow_non_loopback = true`.
+    /// Validate and bind the configured loopback interface. The transport is
+    /// plaintext HTTP, so non-loopback binding is rejected even when the
+    /// legacy `allow_non_loopback` setting is present.
     pub async fn bind(self) -> Result<RunningRemoteService, RemoteError> {
         if !self.settings.enabled {
             return Err(RemoteError::Disabled);
@@ -189,7 +189,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn non_loopback_requires_explicit_approval() {
+    async fn non_loopback_is_rejected_without_tls() {
         let directory = tempfile::tempdir().unwrap();
         let settings = RemoteManagementSettings {
             enabled: true,
