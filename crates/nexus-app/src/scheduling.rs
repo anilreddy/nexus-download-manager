@@ -515,7 +515,7 @@ mod tests {
         let mut task = DownloadTask::new(
             "file.bin",
             "https://example.com/file.bin",
-            DownloadProtocol::Http,
+            DownloadProtocol::Https,
             "/downloads",
         )
         .unwrap();
