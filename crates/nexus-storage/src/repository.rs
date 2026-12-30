@@ -319,7 +319,7 @@ impl DownloadRepository {
     pub async fn insert_task(&self, task: &DownloadTask) -> Result<(), StorageError> {
         let row = TaskRow::from_task(task)?;
         sqlx::query(
-            "INSERT INTO download_tasks (id, filename, source_uri, protocol, destination, total_size, downloaded_bytes, status, error_code, error_message, created_at, updated_at, etag, last_modified, accept_ranges, retry_count, content_md5, temp_path, final_url, final_path, expected_sha256, server_connection_limit) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO download_tasks (id, filename, source_uri, protocol, destination, total_size, downloaded_bytes, status, error_code, error_message, created_at, updated_at, etag, last_modified, accept_ranges, retry_count, content_md5, temp_path, final_url, final_path, expected_sha256, server_connection_limit) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(row.id)
         .bind(row.filename)
@@ -366,7 +366,7 @@ impl DownloadRepository {
         let mut transaction = self.database.pool().begin().await?;
         for row in rows {
             sqlx::query(
-                "INSERT INTO download_tasks (id, filename, source_uri, protocol, destination, total_size, downloaded_bytes, status, error_code, error_message, created_at, updated_at, etag, last_modified, accept_ranges, retry_count, content_md5, temp_path, final_url, final_path, expected_sha256, server_connection_limit) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO download_tasks (id, filename, source_uri, protocol, destination, total_size, downloaded_bytes, status, error_code, error_message, created_at, updated_at, etag, last_modified, accept_ranges, retry_count, content_md5, temp_path, final_url, final_path, expected_sha256, server_connection_limit) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             )
             .bind(row.id)
             .bind(row.filename)
