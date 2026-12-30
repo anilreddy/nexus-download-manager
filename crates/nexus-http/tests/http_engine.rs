@@ -781,7 +781,7 @@ async fn shutdown_checkpoints_active_partial_file_for_restart() {
         let deadline = Instant::now() + Duration::from_secs(5);
         let final_path = loop {
             let inspected = engine.inspect(task.id).await.unwrap();
-            if let Some(path) = inspected.resume.final_path.clone() {
+            if let Some(path) = inspected.resume.temp_path.clone() {
                 let path = PathBuf::from(path);
                 let len = tokio::fs::metadata(&path)
                     .await

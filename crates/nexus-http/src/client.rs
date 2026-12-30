@@ -43,6 +43,8 @@ pub enum HttpError {
     SizeMismatch { downloaded: u64, expected: u64 },
     #[error("download integrity check failed: {0}")]
     Integrity(String),
+    #[error("invalid download state: {0}")]
+    InvalidState(String),
 }
 
 impl HttpError {
@@ -74,6 +76,7 @@ impl HttpError {
             Self::ResourceChanged => "resource_changed",
             Self::SizeMismatch { .. } => "size_mismatch",
             Self::Integrity(_) => "integrity_mismatch",
+            Self::InvalidState(_) => "invalid_state",
         };
         nexus_core::TaskError::new(code, self.to_string())
     }
@@ -114,6 +117,23 @@ impl Default for Probe {
     }
 }
 
+/// Convert a reqwest error into a deliberately non-sensitive diagnostic.
+/// Reqwest's display text can contain the complete request URL, including a
+/// signed query string, so it must not be persisted or rendered verbatim.
+pub(crate) fn network_error(error: &reqwest::Error) -> String {
+    if error.is_timeout() {
+        "request timed out".to_owned()
+    } else if error.is_connect() {
+        "connection failed".to_owned()
+    } else if error.is_redirect() {
+        "redirect failed".to_owned()
+    } else if error.is_body() {
+        "response body failed".to_owned()
+    } else {
+        "network request failed".to_owned()
+    }
+}
+
 pub fn build_client(config: &DownloadsConfig) -> Result<Client, HttpError> {
     let max_redirects = usize::from(config.max_redirects);
     let builder = Client::builder()
@@ -134,7 +154,7 @@ pub fn build_client(config: &DownloadsConfig) -> Result<Client, HttpError> {
         }));
     builder
         .build()
-        .map_err(|error| HttpError::Network(error.to_string()))
+        .map_err(|error| HttpError::Network(network_error(&error)))
 }
 
 /// Probe a URL with HEAD, falling back to a ranged GET when HEAD is not
@@ -145,7 +165,7 @@ pub async fn probe(client: &Client, raw_url: &str) -> Result<Probe, HttpError> {
         .request(Method::HEAD, url.clone())
         .send()
         .await
-        .map_err(|error| HttpError::Network(error.to_string()))?;
+        .map_err(|error| HttpError::Network(network_error(&error)))?;
     let status = response.status();
     if status.is_success() {
         return Ok(probe_from_response(response));
@@ -171,7 +191,7 @@ async fn probe_with_ranged_get(client: &Client, url: &Url) -> Result<Probe, Http
         .header("Range", "bytes=0-0")
         .send()
         .await
-        .map_err(|error| HttpError::Network(error.to_string()))?;
+        .map_err(|error| HttpError::Network(network_error(&error)))?;
     let status = response.status();
     if status.is_success() || status.as_u16() == 206 {
         return Ok(probe_from_response(response));

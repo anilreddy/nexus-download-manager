@@ -772,6 +772,10 @@ pub struct Phase4Settings {
     pub browser_integration_enabled: bool,
     /// Zero asks the operating system to select an available loopback port.
     pub browser_bridge_port: u16,
+    /// Exact Chrome/Firefox extension origins allowed to use browser CORS.
+    /// Empty disables browser CORS until the user approves an installation.
+    #[serde(default)]
+    pub browser_extension_origins: Vec<String>,
 }
 
 impl NotificationPreferences {
@@ -1056,12 +1060,26 @@ fn active_counts(
     counts
 }
 
-/// Normalize only safe, non-sensitive URL components for duplicate detection.
-/// Credentials, cookies, and query values are never logged or forwarded by the
-/// Phase 4 browser bridge.
+/// Derive a non-reversible duplicate key from safe URL components only.
+/// Userinfo, query values, and fragments are credentials or signed data and
+/// are excluded before hashing. Query variants therefore identify the same
+/// resource without persisting the signed URL itself.
 pub fn duplicate_key(url: &str) -> String {
-    let without_fragment = url.split('#').next().unwrap_or(url);
-    without_fragment.trim().to_ascii_lowercase()
+    use sha2::{Digest as _, Sha256};
+
+    let canonical = url::Url::parse(url.trim())
+        .ok()
+        .filter(|parsed| matches!(parsed.scheme(), "http" | "https"))
+        .map(|mut parsed| {
+            let _ = parsed.set_username("");
+            let _ = parsed.set_password(None);
+            parsed.set_query(None);
+            parsed.set_fragment(None);
+            parsed.to_string()
+        })
+        .unwrap_or_default();
+    let digest = Sha256::digest(canonical.as_bytes());
+    format!("sha256:{}", hex::encode(digest))
 }
 
 #[cfg(test)]

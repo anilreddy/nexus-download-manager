@@ -124,10 +124,11 @@ pub struct ResumeMetadata {
     /// Original response's final URL after redirects. `source_uri` on the
     /// task remains the original user-supplied URL.
     pub final_url: Option<String>,
-    /// Direct-write destination. A legacy temporary partial file instead
-    /// uses `temp_path`; having both is never considered resumable.
+    /// Intended final publication path. Legacy direct-write records have only
+    /// this field; staged records keep it while writing `temp_path`.
     pub final_path: Option<String>,
-    /// Absolute path of the temporary partial file, if one exists.
+    /// Absolute path of the task-owned temporary partial file, if one exists.
+    /// New staged transfers may have both this and `final_path` set.
     pub temp_path: Option<String>,
     /// Last server-imposed connection limit learned for this task's host.
     pub server_connection_limit: Option<u32>,

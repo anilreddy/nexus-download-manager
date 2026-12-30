@@ -23,7 +23,9 @@ pub const SECURE_PROTOCOL: DownloadProtocol = DownloadProtocol::Https;
 pub use client::{HttpError, Probe, build_client, probe};
 pub use engine::{HttpEngine, HttpEngineConfig};
 pub use limiter::{SharedLimiter, TokenBucket};
-pub use url::{redacted_url, redirect_is_safe, validate_url};
+pub use url::{
+    is_public_address, redacted_url, redirect_is_safe, validate_url, validate_url_strict,
+};
 
 pub fn identifies(source_uri: &str) -> bool {
     matches!(

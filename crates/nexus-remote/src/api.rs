@@ -303,17 +303,14 @@ async fn list_downloads(
             "limit must be between 1 and {MAX_DOWNLOADS_PER_PAGE}"
         )));
     }
-    let offset = usize::try_from(query.offset.unwrap_or(0)).unwrap_or(usize::MAX);
-    let mut tasks = state.handler.list_downloads().await?;
-    if let Some(status) = query.status {
-        tasks.retain(|task| task.status == status);
-    }
-    let total = tasks.len();
+    let offset = query.offset.unwrap_or(0);
+    let (tasks, total) = state
+        .handler
+        .list_downloads_page(query.status, limit, offset)
+        .await?;
     let speeds = state.handler.download_speeds().await?;
     let downloads = tasks
         .iter()
-        .skip(offset)
-        .take(usize::from(limit))
         .map(|task| {
             let (download, upload) = speeds.get(&task.id).copied().unwrap_or((0, 0));
             DownloadView::from_task(task).with_speeds(download, upload)
@@ -323,7 +320,7 @@ async fn list_downloads(
         downloads,
         total,
         limit: usize::from(limit),
-        offset,
+        offset: usize::try_from(offset).unwrap_or(usize::MAX),
     }))
 }
 

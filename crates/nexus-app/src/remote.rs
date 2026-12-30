@@ -168,6 +168,18 @@ impl ManagementHandler for DesktopRemoteHandler {
             .map_err(|_| ManagementError::Failed)
     }
 
+    async fn list_downloads_page(
+        &self,
+        status: Option<DownloadStatus>,
+        limit: u16,
+        offset: u32,
+    ) -> Result<(Vec<DownloadTask>, usize), ManagementError> {
+        self.downloads
+            .list_tasks_page(status, limit, offset)
+            .await
+            .map_err(|_| ManagementError::Failed)
+    }
+
     async fn get_download(&self, id: Uuid) -> Result<DownloadTask, ManagementError> {
         self.downloads
             .get_task(id)

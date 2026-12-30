@@ -13,7 +13,7 @@ use crate::adaptive::{
     AdaptiveController, GlobalConnectionBudget, GlobalConnectionPermit, HostLimits, HostPermit,
     SegmentTable, WorkerBudget,
 };
-use crate::client::{HttpError, Probe, build_client, probe as probe_url};
+use crate::client::{HttpError, Probe, build_client, network_error, probe as probe_url};
 use crate::limiter::SharedLimiter;
 use crate::range::{parse_content_length, parse_content_range, validate_content_range};
 use crate::url::{redacted_url, validate_url};
@@ -159,6 +159,11 @@ struct TaskHandle {
     control: Arc<Control>,
     running: AtomicBool,
     join: Mutex<Option<JoinHandle<()>>>,
+    /// Serializes user operations with terminal persistence. A run remains
+    /// `running` while holding this gate through its final checkpoint/event.
+    operation: Mutex<()>,
+    /// Serializes spawn attempts and replacement of completed join handles.
+    run_start: Mutex<()>,
     per_download_limiter: Arc<SharedLimiter>,
     queue_limiter: Arc<SharedLimiter>,
     queue_rate_bps: AtomicU64,
@@ -167,11 +172,36 @@ struct TaskHandle {
     checkpoint: Mutex<()>,
 }
 
+struct RunningGuard(Arc<TaskHandle>);
+
+impl Drop for RunningGuard {
+    fn drop(&mut self) {
+        // Also releases the flag on an unexpected task panic. Normal terminal
+        // persistence happens before this guard is dropped.
+        self.0.running.store(false, Ordering::SeqCst);
+    }
+}
+
 enum RunOutcome {
     Completed,
     Paused,
     Cancelled,
     Failed(HttpError),
+}
+
+/// Legacy records with only `final_path` wrote directly to the final name.
+/// New staged records have both paths: `temp_path` is the writable file and
+/// `final_path` is the intended publication name.
+fn is_direct_task(task: &DownloadTask) -> bool {
+    task.resume.final_path.is_some() && task.resume.temp_path.is_none()
+}
+
+fn transfer_path(task: &DownloadTask) -> PathBuf {
+    if let Some(path) = task.resume.temp_path.as_ref().or(task.resume.final_path.as_ref()) {
+        PathBuf::from(path)
+    } else {
+        temp_path_for(&task.destination, &task.filename, &task.id.to_string())
+    }
 }
 
 struct AdaptiveShared {
@@ -390,7 +420,9 @@ impl HttpEngine {
     pub async fn recover(&self, tasks: Vec<DownloadTask>) -> Result<Vec<DownloadTask>, HttpError> {
         let mut recovered = Vec::with_capacity(tasks.len());
         for mut task in tasks {
-            if task.resume.final_path.is_some() {
+            if task.resume.temp_path.is_some() {
+                self.recover_staged_task(&mut task).await?;
+            } else if task.resume.final_path.is_some() {
                 self.recover_direct_task(&mut task).await?;
             } else {
                 self.recover_legacy_task(&mut task).await?;
@@ -413,8 +445,65 @@ impl HttpEngine {
         Ok(recovered)
     }
 
+    async fn recover_staged_task(&self, task: &mut DownloadTask) -> Result<(), HttpError> {
+        let final_path = task.resume.final_path.clone().map(PathBuf::from);
+        if let Some(final_path) = final_path.as_ref()
+            && self
+                .final_file_is_complete(task, final_path)
+                .await
+        {
+            if tokio::fs::remove_file(transfer_path(task)).await.is_ok() {
+                // The complete final file and staging name referred to the same
+                // publication; the staging link is no longer needed.
+            }
+            task.downloaded_bytes = task.total_size;
+            if !task.resume.segments.is_empty() {
+                for segment in &mut task.resume.segments {
+                    segment.downloaded_bytes = segment.len();
+                    segment.worker_id = None;
+                    segment.speed_bps = 0;
+                }
+            }
+            task.resume.temp_path = None;
+            return Ok(());
+        }
+
+        self.recover_legacy_task(task).await?;
+        if task.resume.temp_path.is_none() && final_path.is_some() {
+            // The intended final name was not proven complete. Leave any
+            // unrelated file untouched and select a fresh name next run.
+            task.resume.final_path = None;
+        }
+        Ok(())
+    }
+
+    async fn final_file_is_complete(
+        &self,
+        task: &DownloadTask,
+        path: &Path,
+    ) -> bool {
+        if task.total_size == 0 || task.downloaded_bytes != task.total_size {
+            return false;
+        }
+        if !task.resume.segments.is_empty()
+            && (!task.resume.segments_complete()
+                || task.resume.total_segment_bytes() != task.total_size)
+        {
+            return false;
+        }
+        let Ok(metadata) = tokio::fs::metadata(path).await else {
+            return false;
+        };
+        if metadata.len() != task.total_size {
+            return false;
+        }
+        self.verify_checksum(path, task.resume.expected_sha256.as_deref())
+            .await
+            .is_ok()
+    }
+
     async fn recover_legacy_task(&self, task: &mut DownloadTask) -> Result<(), HttpError> {
-        let temp = temp_path_for(&task.destination, &task.filename, &task.id.to_string());
+        let temp = transfer_path(task);
         match tokio::fs::metadata(&temp).await {
             Ok(metadata) => {
                 let len = metadata.len();
@@ -521,6 +610,8 @@ impl HttpEngine {
                     control: Arc::new(Control::default()),
                     running: AtomicBool::new(false),
                     join: Mutex::new(None),
+                    operation: Mutex::new(()),
+                    run_start: Mutex::new(()),
                     per_download_limiter: Arc::new(SharedLimiter::new(
                         self.dynamic
                             .per_download_speed_limit_bps
@@ -535,10 +626,23 @@ impl HttpEngine {
     }
 
     async fn spawn_run(&self, handle: Arc<TaskHandle>) {
-        if self.shutting_down.load(Ordering::SeqCst) {
+        let _start = handle.run_start.lock().await;
+        if self.shutting_down.load(Ordering::SeqCst)
+            || handle.running.load(Ordering::SeqCst)
+        {
             return;
         }
-        if handle.running.swap(true, Ordering::SeqCst) {
+        // A completed run can leave its join slot behind. Reap it before
+        // replacing the slot; never overwrite a still-active run's handle.
+        let previous = handle.join.lock().await.take();
+        if let Some(previous) = previous
+            && !previous.is_finished()
+        {
+            let _ = previous.await;
+        }
+        if self.shutting_down.load(Ordering::SeqCst)
+            || handle.running.swap(true, Ordering::SeqCst)
+        {
             return;
         }
         handle.control.reset();
@@ -554,51 +658,97 @@ impl HttpEngine {
     }
 
     async fn run_task(&self, handle: Arc<TaskHandle>) {
-        // Acquire a global concurrency slot; queued tasks wait here.
+        // The flag stays set through terminal persistence and event delivery.
+        // The guard is a panic-safe backstop, not a substitute for that order.
+        let _running = RunningGuard(handle.clone());
         let permit = match self.semaphore.clone().acquire_owned().await {
-            Ok(permit) => permit,
-            Err(_) => {
-                handle.running.store(false, Ordering::SeqCst);
-                return;
-            }
+            Ok(permit) => Some(permit),
+            Err(_) => None,
         };
-        let outcome = self.run_with_retries(&handle).await;
-        drop(permit);
-        handle.running.store(false, Ordering::SeqCst);
-        let cancelled = matches!(&outcome, RunOutcome::Cancelled);
-        {
-            let mut task = handle.task.lock().await;
-            match outcome {
-                RunOutcome::Completed => {
-                    let _ = task.transition_to(DownloadStatus::Completed);
-                    self.emit(&task, EngineEventKind::Completed).await;
-                }
-                RunOutcome::Paused => {
-                    task.status = DownloadStatus::Paused;
-                    task.updated_at = nexus_core::Timestamp::now();
-                    self.emit_status(&task).await;
-                }
-                RunOutcome::Cancelled => {
-                    task.status = DownloadStatus::Cancelled;
-                    task.updated_at = nexus_core::Timestamp::now();
-                    self.emit_status(&task).await;
-                }
-                RunOutcome::Failed(error) => {
-                    let task_error = error.to_task_error();
-                    task.fail(task_error.clone());
-                    self.emit(&task, EngineEventKind::Error { error: task_error })
-                        .await;
-                }
-            }
-        }
-        if cancelled {
+        let outcome = if let Some(permit) = permit {
+            let outcome = self.run_with_retries(&handle).await;
+            drop(permit);
+            outcome
+        } else {
+            RunOutcome::Failed(HttpError::Network(
+                "engine is shutting down".to_owned(),
+            ))
+        };
+        self.finish_run(handle, outcome).await;
+    }
+
+    async fn finish_run(&self, handle: Arc<TaskHandle>, outcome: RunOutcome) {
+        let _operation = handle.operation.lock().await;
+        if matches!(&outcome, RunOutcome::Cancelled) {
             self.cleanup_temp(&handle).await;
         }
-        let task = handle.task.lock().await;
-        self.speeds.write().await.remove(&task.id);
-        if let Some(repository) = &self.repository {
-            let _ = repository.save_resume_metadata(&task).await;
+        let task_id = handle.task.lock().await.id;
+        {
+            let mut task = handle.task.lock().await;
+            let (transition, mut event_kind) = match outcome {
+                RunOutcome::Completed => (
+                    task.transition_to(DownloadStatus::Completed),
+                    EngineEventKind::Completed,
+                ),
+                RunOutcome::Paused => (
+                    task.transition_to(DownloadStatus::Paused),
+                    EngineEventKind::StatusChanged {
+                        status: DownloadStatus::Paused,
+                    },
+                ),
+                RunOutcome::Cancelled => (
+                    task.transition_to(DownloadStatus::Cancelled),
+                    EngineEventKind::StatusChanged {
+                        status: DownloadStatus::Cancelled,
+                    },
+                ),
+                RunOutcome::Failed(error) => {
+                    let task_error = error.to_task_error();
+                    let transition = task.transition_to(DownloadStatus::Failed);
+                    if transition.is_ok() {
+                        task.error = Some(task_error.clone());
+                    }
+                    (
+                        transition,
+                        EngineEventKind::Error { error: task_error },
+                    )
+                }
+            };
+            if transition.is_err() {
+                let error = nexus_core::TaskError::new(
+                    "invalid_transition",
+                    "could not apply the terminal download state",
+                );
+                task.fail(error.clone());
+                event_kind = EngineEventKind::Error { error };
+            }
+
+            let mut persistence_failed = false;
+            if let Some(repository) = &self.repository
+                && let Err(error) = repository.save_resume_metadata(&task).await
+            {
+                persistence_failed = true;
+                tracing::warn!(task_id = %task.id, "could not persist terminal download state: {error}");
+            }
+            if persistence_failed {
+                let error = nexus_core::TaskError::new(
+                    "persistence",
+                    "could not persist the terminal download state",
+                );
+                task.fail(error.clone());
+                event_kind = EngineEventKind::Error { error };
+                if let Some(repository) = &self.repository {
+                    let _ = repository.save_resume_metadata(&task).await;
+                }
+            }
         }
+        self.speeds.write().await.remove(&task_id);
+        // Unlike progress best-effort delivery, terminal events are awaited so
+        // a full bounded channel cannot silently discard the final state.
+        let _ = self
+            .events
+            .emit(EngineEvent::new(task_id, event_kind))
+            .await;
     }
 
     async fn run_with_retries(&self, handle: &Arc<TaskHandle>) -> RunOutcome {
@@ -666,7 +816,7 @@ impl HttpEngine {
             let task = handle.task.lock().await;
             (task.source_uri.clone(), task.destination.clone())
         };
-        self.set_status(handle, DownloadStatus::Initializing).await;
+        self.set_status(handle, DownloadStatus::Initializing).await?;
         let probe = tokio::select! {
             result = probe_url(&self.client, &url) => result?,
             _ = handle.control.stopped() => return Ok(stopped_run_outcome(handle)),
@@ -725,20 +875,24 @@ impl HttpEngine {
                 task.filename = name;
             }
             if let Some(repository) = &self.repository {
-                let _ = repository.save_resume_metadata(&task).await;
+                repository
+                    .save_resume_metadata(&task)
+                    .await
+                    .map_err(|error| HttpError::Io(error.to_string()))?;
             }
         }
         if changed_resource {
             self.reset_direct_file(handle).await?;
         }
         let direct = self.prepare_transfer(handle, &destination).await?;
-        self.set_status(handle, DownloadStatus::Downloading).await;
+        self.set_status(handle, DownloadStatus::Downloading).await?;
         let max_connections = self
             .dynamic
             .max_segments_per_download
             .load(Ordering::SeqCst)
             .min(32);
         let segmented = probe.accept_ranges
+            && strong_probe_validator(probe).is_some()
             && probe
                 .total_size
                 .is_some_and(|total| total >= self.config.min_segment_size_bytes.saturating_mul(2))
@@ -772,54 +926,28 @@ impl HttpEngine {
         Ok(outcome)
     }
 
-    /// Select a durable destination without ever overwriting an unrelated
-    /// existing file. Legacy temporary files remain a recovery input, but all
-    /// newly created tasks use `final_path` and direct positioned writes.
+    /// Prepare a task-owned staging file and record its intended final name
+    /// before any bytes are written. The final name is never created here.
+    /// Legacy direct records remain supported for recovery only.
     async fn prepare_transfer(
         &self,
         handle: &Arc<TaskHandle>,
         destination: &Path,
     ) -> Result<bool, HttpError> {
         let mut task = handle.task.lock().await;
-        if task.resume.final_path.is_some() {
-            task.resume.temp_path = None;
+        if is_direct_task(&task) {
             return Ok(true);
         }
-        let legacy = task.resume.temp_path.is_some()
-            || (task.downloaded_bytes > 0 || !task.resume.segments.is_empty());
-        if legacy {
-            let temp = temp_path_for(&task.destination, &task.filename, &task.id.to_string());
-            task.resume.temp_path = Some(temp.to_string_lossy().into_owned());
-            if let Some(repository) = &self.repository {
-                let _ = repository.save_resume_metadata(&task).await;
-            }
+        if task.resume.temp_path.is_some() {
             return Ok(false);
         }
 
+        let temp = temp_path_for(destination, &task.filename, &task.id.to_string());
         let joined = safe_join(destination, &task.filename)
             .unwrap_or_else(|| destination.join(sanitize_filename(&task.filename)));
-        // Reserve the name atomically. Checking Path::exists alone is racy:
-        // two tasks can otherwise select the same destination and write it
-        // concurrently. create_new leaves an empty owned file for recovery.
-        let final_path = loop {
-            let candidate = unique_final_path(&joined);
-            match OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .open(&candidate)
-                .await
-            {
-                Ok(file) => {
-                    file.sync_all()
-                        .await
-                        .map_err(|error| HttpError::Io(error.to_string()))?;
-                    drop(file);
-                    break candidate;
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(error) => return Err(HttpError::Io(error.to_string())),
-            }
-        };
+        // This is only a candidate. atomic_finalize performs the actual
+        // no-replace publication later, after the complete file is synced.
+        let final_path = unique_final_path(&joined);
         task.destination = final_path
             .parent()
             .map(Path::to_path_buf)
@@ -829,24 +957,21 @@ impl HttpEngine {
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or(task.filename.clone());
         task.resume.final_path = Some(final_path.to_string_lossy().into_owned());
-        task.resume.temp_path = None;
+        task.resume.temp_path = Some(temp.to_string_lossy().into_owned());
+        task.updated_at = nexus_core::Timestamp::now();
         if let Some(repository) = &self.repository {
-            let _ = repository.save_resume_metadata(&task).await;
+            repository
+                .save_resume_metadata(&task)
+                .await
+                .map_err(|error| HttpError::Io(error.to_string()))?;
         }
-        Ok(true)
+        Ok(false)
     }
 
     async fn reset_direct_file(&self, handle: &Arc<TaskHandle>) -> Result<(), HttpError> {
         let (path, direct) = {
             let task = handle.task.lock().await;
-            if let Some(path) = task.resume.final_path.as_ref() {
-                (PathBuf::from(path), true)
-            } else {
-                (
-                    temp_path_for(&task.destination, &task.filename, &task.id.to_string()),
-                    false,
-                )
-            }
+            (transfer_path(&task), is_direct_task(&task))
         };
         if direct {
             let file = open_owned_file(&path).await?;
@@ -875,17 +1000,22 @@ impl HttpEngine {
         }
         task.updated_at = nexus_core::Timestamp::now();
         if let Some(repository) = &self.repository {
-            let _ = repository.save_resume_metadata(&task).await;
+            repository
+                .save_resume_metadata(&task)
+                .await
+                .map_err(|error| HttpError::Io(error.to_string()))?;
         }
         Ok(())
     }
 
     async fn finalize(&self, handle: &Arc<TaskHandle>) -> Result<(), HttpError> {
-        self.set_status(handle, DownloadStatus::Initializing).await;
+        // Keep the task in Downloading while the file is verified and published.
+        // Initializing is only the pre-transfer state; Downloading -> Completed
+        // is the legal terminal transition in the domain model.
         let (temp, final_path, total, downloaded, direct, expected_sha256) = {
             let task = handle.task.lock().await;
-            let temp = temp_path_for(&task.destination, &task.filename, &task.id.to_string());
-            let direct = task.resume.final_path.is_some();
+            let direct = is_direct_task(&task);
+            let temp = transfer_path(&task);
             let final_path = if let Some(path) = task.resume.final_path.as_ref() {
                 PathBuf::from(path)
             } else {
@@ -909,11 +1039,7 @@ impl HttpEngine {
             });
         }
         let sync_path = if direct { &final_path } else { &temp };
-        // Open for writing, not reading: on Windows `sync_all` maps to
-        // `FlushFileBuffers`, which requires a handle with GENERIC_WRITE
-        // access. A read-only handle fails here with "Access is denied"
-        // (os error 5) even though the same call succeeds on Linux/macOS,
-        // where fsync works on a read-only descriptor.
+        // A writable handle is required by FlushFileBuffers on Windows.
         let file = OpenOptions::new()
             .write(true)
             .open(sync_path)
@@ -949,8 +1075,13 @@ impl HttpEngine {
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or(task.filename.clone());
         task.resume.temp_path = None;
-        if direct {
-            task.resume.final_path = Some(final_path.to_string_lossy().into_owned());
+        task.resume.final_path = Some(final_path.to_string_lossy().into_owned());
+        task.updated_at = nexus_core::Timestamp::now();
+        if let Some(repository) = &self.repository {
+            repository
+                .save_resume_metadata(&task)
+                .await
+                .map_err(|error| HttpError::Io(error.to_string()))?;
         }
         Ok(())
     }
@@ -1011,17 +1142,8 @@ impl HttpEngine {
     ) -> Result<RunOutcome, HttpError> {
         let (url, path, resume_from, total, direct, if_range, saved_downloaded) = {
             let task = handle.task.lock().await;
-            let direct = task.resume.final_path.is_some();
-            let path = if let Some(path) = task.resume.final_path.as_ref() {
-                PathBuf::from(path)
-            } else {
-                temp_path_for(&task.destination, &task.filename, &task.id.to_string())
-            };
-            let resume_from = if probe.accept_ranges {
-                task.downloaded_bytes
-            } else {
-                0
-            };
+            let direct = is_direct_task(&task);
+            let path = transfer_path(&task);
             let if_range = if probe.accept_ranges {
                 task.resume
                     .strong_etag()
@@ -1029,6 +1151,13 @@ impl HttpEngine {
                     .or_else(|| task.resume.last_modified.clone())
             } else {
                 None
+            };
+            // A range without If-Range cannot authenticate the existing
+            // prefix. Start at zero and replace the partial file instead.
+            let resume_from = if probe.accept_ranges && if_range.is_some() {
+                task.downloaded_bytes
+            } else {
+                0
             };
             let url = task
                 .resume
@@ -1073,7 +1202,11 @@ impl HttpEngine {
         // A paused task can already have a complete file when the process
         // stopped between the final write and finalization. Do not issue a
         // range request at EOF (which would trigger a destructive 416 reset).
-        if total > 0 && saved_downloaded == total && existing == Some(total) {
+        if total > 0
+            && saved_downloaded == total
+            && existing == Some(total)
+            && if_range.is_some()
+        {
             let file = OpenOptions::new()
                 .write(true)
                 .open(&path)
@@ -1083,7 +1216,7 @@ impl HttpEngine {
                 .await
                 .map_err(|error| HttpError::Io(error.to_string()))?;
             drop(file);
-            self.persist_progress(handle, total, total).await;
+            self.persist_progress(handle, total, total).await?;
             return Ok(RunOutcome::Completed);
         }
 
@@ -1122,7 +1255,7 @@ impl HttpEngine {
             _ = handle.control.stopped() => return Ok(stopped_run_outcome(handle)),
         };
         let mut response =
-            response_result.map_err(|error| HttpError::Network(error.to_string()))?;
+            response_result.map_err(|error| HttpError::Network(network_error(&error)))?;
         let status = response.status();
         if status.as_u16() == 416 && downloaded > 0 {
             reset_partial_file(&path, direct).await?;
@@ -1236,7 +1369,7 @@ impl HttpEngine {
             task.total_size = total;
             task.downloaded_bytes = downloaded;
         }
-        self.stream_into_file(handle, &mut response, &path, downloaded, total, direct)
+        self.stream_into_file(handle, &mut response, &path, downloaded, total)
             .await
     }
 
@@ -1263,19 +1396,11 @@ impl HttpEngine {
         temp: &Path,
         start: u64,
         total: u64,
-        direct: bool,
     ) -> Result<RunOutcome, HttpError> {
-        let mut file = if direct {
-            open_owned_file(temp).await?
-        } else {
-            OpenOptions::new()
-                .create(true)
-                .write(true)
-                .truncate(false)
-                .open(temp)
-                .await
-                .map_err(|error| HttpError::Io(error.to_string()))?
-        };
+        // Both legacy staging files and new task-owned staging files use
+        // create_new when absent; never follow a caller-created symlink at the
+        // staging pathname.
+        let mut file = open_owned_file(temp).await?;
         let length = file
             .metadata()
             .await
@@ -1315,14 +1440,14 @@ impl HttpEngine {
                 file.sync_all()
                     .await
                     .map_err(|error| HttpError::Io(error.to_string()))?;
-                self.persist_progress(handle, downloaded, total).await;
+                self.persist_progress(handle, downloaded, total).await?;
                 return Ok(RunOutcome::Paused);
             }
             let chunk_result = tokio::select! {
                 result = response.chunk() => result,
                 _ = handle.control.stopped() => {
                     let _ = file.sync_all().await;
-                    self.persist_progress(handle, downloaded, total).await;
+                    self.persist_progress(handle, downloaded, total).await?;
                     return Ok(stopped_run_outcome(handle));
                 }
             };
@@ -1331,8 +1456,8 @@ impl HttpEngine {
                 Ok(None) => break,
                 Err(error) => {
                     let _ = file.sync_all().await;
-                    self.persist_progress(handle, downloaded, total).await;
-                    return Err(HttpError::Network(error.to_string()));
+                    self.persist_progress(handle, downloaded, total).await?;
+                    return Err(HttpError::Network(network_error(&error)));
                 }
             };
             if chunk.is_empty() {
@@ -1349,7 +1474,7 @@ impl HttpEngine {
                 file.sync_all()
                     .await
                     .map_err(|error| HttpError::Io(error.to_string()))?;
-                self.persist_progress(handle, downloaded, total).await;
+                self.persist_progress(handle, downloaded, total).await?;
                 return Err(HttpError::SizeMismatch {
                     downloaded,
                     expected: total,
@@ -1358,7 +1483,7 @@ impl HttpEngine {
             self.acquire_chunk_limits(handle, allowed as u64).await;
             if let Err(error) = file.write_all(&chunk[..allowed]).await {
                 let _ = file.sync_all().await;
-                self.persist_progress(handle, downloaded, total).await;
+                self.persist_progress(handle, downloaded, total).await?;
                 return Err(HttpError::Io(error.to_string()));
             }
             downloaded = downloaded.saturating_add(allowed as u64);
@@ -1373,7 +1498,7 @@ impl HttpEngine {
                 file.sync_all()
                     .await
                     .map_err(|error| HttpError::Io(error.to_string()))?;
-                self.persist_progress(handle, downloaded, total).await;
+                self.persist_progress(handle, downloaded, total).await?;
                 return Err(HttpError::SizeMismatch {
                     downloaded,
                     expected: total,
@@ -1394,7 +1519,7 @@ impl HttpEngine {
                 file.sync_all()
                     .await
                     .map_err(|error| HttpError::Io(error.to_string()))?;
-                self.persist_progress(handle, downloaded, total).await;
+                self.persist_progress(handle, downloaded, total).await?;
                 last_persist = Instant::now();
             }
         }
@@ -1402,7 +1527,7 @@ impl HttpEngine {
             .await
             .map_err(|error| HttpError::Io(error.to_string()))?;
         drop(file);
-        self.persist_progress(handle, downloaded, total).await;
+        self.persist_progress(handle, downloaded, total).await?;
         self.emit_progress(handle, downloaded, total, &tracker)
             .await;
         if total != 0 && downloaded < total {
@@ -1428,15 +1553,8 @@ impl HttpEngine {
         let (url, path, total, mut segments, saved_limit) = {
             let task = handle.task.lock().await;
             let total = probe.total_size.unwrap_or(task.total_size);
-            let path = if direct {
-                task.resume
-                    .final_path
-                    .as_ref()
-                    .map(PathBuf::from)
-                    .ok_or(HttpError::RangeNotSupported)?
-            } else {
-                temp_path_for(&task.destination, &task.filename, &task.id.to_string())
-            };
+            debug_assert_eq!(direct, is_direct_task(&task));
+            let path = transfer_path(&task);
             let url = task
                 .resume
                 .final_url
@@ -1747,12 +1865,11 @@ impl HttpEngine {
     ) -> Result<AdaptiveAssignmentOutcome, HttpError> {
         let start = assignment.next_offset();
         let end = assignment.end;
-        let validator = probe
-            .etag
-            .as_deref()
-            .filter(|etag| !etag.trim_start().starts_with("W/"))
-            .or(probe.last_modified.as_deref())
-            .map(str::to_owned);
+        let validator = Some(
+            strong_probe_validator(probe)
+                .ok_or(HttpError::ResourceChanged)?
+                .to_owned(),
+        );
         let mut request = self
             .client
             .get(url)
@@ -1790,7 +1907,7 @@ impl HttpEngine {
                     let limit = self.host_limits.reject(host, None);
                     shared.set_host_limit(limit);
                 }
-                return Err(HttpError::Network(error.to_string()));
+                return Err(HttpError::Network(network_error(&error)));
             }
         };
         let status = response.status();
@@ -1899,7 +2016,7 @@ impl HttpEngine {
                 Err(error) => {
                     let _ = file.sync_all().await;
                     let _ = self.persist_adaptive(handle, shared).await;
-                    return Err(HttpError::Network(error.to_string()));
+                    return Err(HttpError::Network(network_error(&error)));
                 }
             };
             if chunk.is_empty() {
@@ -2020,12 +2137,7 @@ impl HttpEngine {
     ) -> Result<(), HttpError> {
         let (path, expected_total) = {
             let task = handle.task.lock().await;
-            let path = if let Some(path) = task.resume.final_path.as_ref() {
-                PathBuf::from(path)
-            } else {
-                temp_path_for(&task.destination, &task.filename, &task.id.to_string())
-            };
-            (path, task.total_size)
+            (transfer_path(&task), task.total_size)
         };
         let _checkpoint = handle.checkpoint.lock().await;
         let _write_gate = shared.write_gate.lock().await;
@@ -2078,29 +2190,42 @@ impl HttpEngine {
             .expect("HttpEngine is always constructed inside an Arc")
     }
 
-    async fn persist_progress(&self, handle: &Arc<TaskHandle>, downloaded: u64, total: u64) {
+    async fn persist_progress(
+        &self,
+        handle: &Arc<TaskHandle>,
+        downloaded: u64,
+        total: u64,
+    ) -> Result<(), HttpError> {
         let mut task = handle.task.lock().await;
         task.downloaded_bytes = downloaded;
         task.total_size = total;
         task.updated_at = nexus_core::Timestamp::now();
         if let Some(repository) = &self.repository {
-            let _ = repository.save_resume_metadata(&task).await;
+            repository
+                .save_resume_metadata(&task)
+                .await
+                .map_err(|error| HttpError::Io(error.to_string()))?;
         }
+        Ok(())
     }
 
     async fn cleanup_temp(&self, handle: &Arc<TaskHandle>) {
         if !self.dynamic.delete_temp_on_cancel.load(Ordering::SeqCst) {
             return;
         }
-        let path = {
+        let (path, direct) = {
             let task = handle.task.lock().await;
-            if let Some(path) = task.resume.final_path.as_ref() {
-                PathBuf::from(path)
-            } else {
-                temp_path_for(&task.destination, &task.filename, &task.id.to_string())
-            }
+            (transfer_path(&task), is_direct_task(&task))
         };
         let _ = tokio::fs::remove_file(path).await;
+        let mut task = handle.task.lock().await;
+        task.resume.temp_path = None;
+        task.resume.final_path = None;
+        task.downloaded_bytes = 0;
+        task.resume.segments.clear();
+        if direct {
+            task.updated_at = nexus_core::Timestamp::now();
+        }
     }
 
     async fn emit_progress(
@@ -2129,7 +2254,9 @@ impl HttpEngine {
     }
 
     async fn emit(&self, task: &DownloadTask, kind: EngineEventKind) {
-        let _ = self.events.try_emit(EngineEvent::new(task.id, kind));
+        if self.events.emit(EngineEvent::new(task.id, kind)).await.is_err() {
+            tracing::warn!(task_id = %task.id, "engine event receiver is closed");
+        }
     }
 
     async fn emit_status(&self, task: &DownloadTask) {
@@ -2142,52 +2269,31 @@ impl HttpEngine {
         .await;
     }
 
-    async fn set_status(&self, handle: &Arc<TaskHandle>, status: DownloadStatus) {
-        let mut task = handle.task.lock().await;
-        // Initializing/Downloading transitions are always legal from the
-        // states the engine drives; ignore a redundant transition error
-        // when the task is already in the target state.
-        if task.status != status {
-            let _ = task.transition_to(status);
-        }
-        task.updated_at = nexus_core::Timestamp::now();
-        let status = task.status;
-        drop(task);
-        let task = handle.task.lock().await;
+    async fn set_status(
+        &self,
+        handle: &Arc<TaskHandle>,
+        status: DownloadStatus,
+    ) -> Result<(), HttpError> {
+        let task = {
+            let mut task = handle.task.lock().await;
+            if task.status != status {
+                task.transition_to(status)
+                    .map_err(|error| HttpError::InvalidState(error.to_string()))?;
+            }
+            task.updated_at = nexus_core::Timestamp::now();
+            task.clone()
+        };
         self.emit(&task, EngineEventKind::StatusChanged { status })
             .await;
+        Ok(())
     }
     async fn checkpoint_for_shutdown(&self, task: &mut DownloadTask) -> Result<(), EngineError> {
-        if let Some(path) = task.resume.final_path.clone() {
-            let path = PathBuf::from(path);
-            match tokio::fs::metadata(&path).await {
-                Ok(_) => {
-                    let file = OpenOptions::new()
-                        .write(true)
-                        .open(&path)
-                        .await
-                        .map_err(|error| EngineError::Internal(error.to_string()))?;
-                    file.sync_all()
-                        .await
-                        .map_err(|error| EngineError::Internal(error.to_string()))?;
-                    drop(file);
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(EngineError::Internal(error.to_string())),
-            }
-            self.recover_direct_task(task)
-                .await
-                .map_err(|error| EngineError::Internal(error.to_string()))?;
-            task.updated_at = nexus_core::Timestamp::now();
-            return Ok(());
-        }
-        let temp = temp_path_for(&task.destination, &task.filename, &task.id.to_string());
-        match tokio::fs::metadata(&temp).await {
+        let path = transfer_path(task);
+        match tokio::fs::metadata(&path).await {
             Ok(_) => {
-                // A write handle is required by FlushFileBuffers on Windows.
                 let file = OpenOptions::new()
                     .write(true)
-                    .open(&temp)
+                    .open(&path)
                     .await
                     .map_err(|error| EngineError::Internal(error.to_string()))?;
                 file.sync_all()
@@ -2198,9 +2304,14 @@ impl HttpEngine {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(EngineError::Internal(error.to_string())),
         }
-        self.recover_legacy_task(task)
-            .await
-            .map_err(|error| EngineError::Internal(error.to_string()))?;
+        if task.resume.temp_path.is_some() {
+            self.recover_staged_task(task).await
+        } else if is_direct_task(task) {
+            self.recover_direct_task(task).await
+        } else {
+            self.recover_legacy_task(task).await
+        }
+        .map_err(|error| EngineError::Internal(error.to_string()))?;
         task.updated_at = nexus_core::Timestamp::now();
         Ok(())
     }
@@ -2294,6 +2405,14 @@ fn retry_after(response: &reqwest::Response) -> Option<Duration> {
     )
 }
 
+fn strong_probe_validator(probe: &Probe) -> Option<&str> {
+    probe
+        .etag
+        .as_deref()
+        .filter(|etag| !etag.trim_start().starts_with("W/"))
+        .or(probe.last_modified.as_deref())
+}
+
 fn host_key(raw_url: &str) -> Result<String, HttpError> {
     let url = validate_url(raw_url).map_err(|error| HttpError::InvalidUrl(error.to_string()))?;
     let host = url
@@ -2305,7 +2424,9 @@ fn host_key(raw_url: &str) -> Result<String, HttpError> {
 
 fn response_validators_match(response: &reqwest::Response, expected: Option<&str>) -> bool {
     let Some(expected) = expected else {
-        return true;
+        // A missing expected validator cannot authenticate a resumed or
+        // segmented representation. Never fail open for range requests.
+        return false;
     };
     let etag = response
         .headers()
@@ -2350,6 +2471,7 @@ impl DownloadEngine for HttpEngine {
         }
         let should_start = !matches!(task.status, DownloadStatus::Paused | DownloadStatus::Queued);
         let handle = self.handle_for(task).await;
+        let _operation = handle.operation.lock().await;
         if should_start {
             self.spawn_run(handle).await;
         }
@@ -2373,6 +2495,7 @@ impl DownloadEngine for HttpEngine {
 
     async fn pause(&self, task_id: Uuid) -> Result<(), EngineError> {
         let handle = self.ensure_handle(task_id).await?;
+        let _operation = handle.operation.lock().await;
         handle.control.request_pause();
         if !handle.running.load(Ordering::SeqCst) {
             let paused_task = {
@@ -2408,37 +2531,44 @@ impl DownloadEngine for HttpEngine {
 
     async fn resume(&self, task_id: Uuid) -> Result<(), EngineError> {
         let handle = self.ensure_handle(task_id).await?;
+        let _operation = handle.operation.lock().await;
         // An active adaptive worker owns the authoritative in-memory range
-        // table. Saving the handle's older snapshot here could overwrite a
-        // newer checkpoint; an active resume is intentionally idempotent.
+        // table. An active resume is idempotent and cannot overlap finalization.
         if handle.running.load(Ordering::SeqCst) {
             return Ok(());
         }
-        {
+        let task = {
             let mut task = handle.task.lock().await;
-            if matches!(
-                task.status,
-                DownloadStatus::Completed | DownloadStatus::Cancelled
-            ) {
-                return Err(EngineError::InvalidState);
+            match task.status {
+                DownloadStatus::Pending | DownloadStatus::Queued => {
+                    task.transition_to(DownloadStatus::Initializing)
+                        .map_err(|error| EngineError::Internal(error.to_string()))?;
+                }
+                DownloadStatus::Paused => {
+                    task.transition_to(DownloadStatus::Queued)
+                        .and_then(|()| task.transition_to(DownloadStatus::Initializing))
+                        .map_err(|error| EngineError::Internal(error.to_string()))?;
+                }
+                DownloadStatus::Failed => {
+                    // Failed is terminal for ordinary transitions. This is an
+                    // explicit user/engine retry operation, not a status edit.
+                    task.status = DownloadStatus::Initializing;
+                }
+                DownloadStatus::Initializing => {}
+                DownloadStatus::Downloading
+                | DownloadStatus::Completed
+                | DownloadStatus::Cancelled => return Err(EngineError::InvalidState),
             }
-            // Recovery from Failed/Paused and scheduler-selected queued work
-            // becomes active immediately. Active resumes remain idempotent so
-            // the next scheduler tick cannot start or regress a running task.
-            task.status = match task.status {
-                DownloadStatus::Pending
-                | DownloadStatus::Queued
-                | DownloadStatus::Paused
-                | DownloadStatus::Failed => DownloadStatus::Initializing,
-                other => other,
-            };
             task.error = None;
             task.resume.retry_count = 0;
             task.updated_at = nexus_core::Timestamp::now();
-        }
+            task.clone()
+        };
         if let Some(repository) = &self.repository {
-            let task = handle.task.lock().await;
-            let _ = repository.save_resume_metadata(&task).await;
+            repository
+                .save_resume_metadata(&task)
+                .await
+                .map_err(|error| EngineError::Internal(error.to_string()))?;
         }
         self.spawn_run(handle).await;
         Ok(())
@@ -2461,17 +2591,28 @@ impl DownloadEngine for HttpEngine {
 
     async fn cancel(&self, task_id: Uuid) -> Result<(), EngineError> {
         let handle = self.ensure_handle(task_id).await?;
+        let _operation = handle.operation.lock().await;
         handle.control.request_cancel();
         if !handle.running.load(Ordering::SeqCst) {
-            let mut task = handle.task.lock().await;
-            task.status = DownloadStatus::Cancelled;
-            task.updated_at = nexus_core::Timestamp::now();
-            drop(task);
+            let task = {
+                let mut task = handle.task.lock().await;
+                if task.status == DownloadStatus::Cancelled {
+                    return Ok(());
+                }
+                task.transition_to(DownloadStatus::Cancelled)
+                    .map_err(|error| EngineError::Internal(error.to_string()))?;
+                task.updated_at = nexus_core::Timestamp::now();
+                task.clone()
+            };
             self.cleanup_temp(&handle).await;
+            let task = handle.task.lock().await.clone();
             if let Some(repository) = &self.repository {
-                let task = handle.task.lock().await;
-                let _ = repository.save_resume_metadata(&task).await;
+                repository
+                    .save_resume_metadata(&task)
+                    .await
+                    .map_err(|error| EngineError::Internal(error.to_string()))?;
             }
+            self.emit_status(&task).await;
         }
         Ok(())
     }
@@ -2487,6 +2628,11 @@ impl DownloadEngine for HttpEngine {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         let mut errors = Vec::new();
         for handle in handles {
+            // Wait for any in-flight spawn to publish its join slot before
+            // taking it for shutdown. spawn_run rechecks shutting_down.
+            {
+                let _start = handle.run_start.lock().await;
+            }
             let mut slot = handle.join.lock().await;
             if let Some(mut join) = slot.take() {
                 match tokio::time::timeout_at(deadline, &mut join).await {
@@ -2502,6 +2648,7 @@ impl DownloadEngine for HttpEngine {
                 }
             }
             drop(slot);
+            let _operation = handle.operation.lock().await;
             let mut task = handle.task.lock().await;
             let checkpoint = matches!(
                 task.status,
@@ -2514,8 +2661,11 @@ impl DownloadEngine for HttpEngine {
                 task.status,
                 DownloadStatus::Queued | DownloadStatus::Initializing | DownloadStatus::Downloading
             ) {
-                task.status = DownloadStatus::Paused;
-                task.updated_at = nexus_core::Timestamp::now();
+                if let Err(error) = task.transition_to(DownloadStatus::Paused) {
+                    errors.push(error.to_string());
+                } else {
+                    task.updated_at = nexus_core::Timestamp::now();
+                }
             }
             if checkpoint && let Err(error) = self.checkpoint_for_shutdown(&mut task).await {
                 errors.push(error.to_string());

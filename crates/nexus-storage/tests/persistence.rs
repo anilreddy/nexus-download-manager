@@ -124,7 +124,18 @@ async fn adaptive_resume_metadata_round_trips() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(stored.resume.final_url, task.resume.final_url);
+    assert_eq!(
+        stored.resume.final_url.as_deref(),
+        Some("https://cdn.example.com/example.iso")
+    );
+    assert!(
+        !stored
+            .resume
+            .final_url
+            .as_deref()
+            .unwrap()
+            .contains("signature")
+    );
     assert_eq!(stored.resume.final_path, task.resume.final_path);
     assert_eq!(stored.resume.expected_sha256, task.resume.expected_sha256);
     assert_eq!(stored.resume.server_connection_limit, Some(3));

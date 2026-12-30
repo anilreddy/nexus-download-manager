@@ -281,6 +281,29 @@ pub struct ExtensionListResponse {
 pub trait ManagementHandler: Send + Sync + 'static {
     async fn list_downloads(&self) -> Result<Vec<DownloadTask>, ManagementError>;
 
+    /// Bounded listing hook. The default preserves compatibility for small
+    /// embedders; the desktop repository implementation overrides it with SQL
+    /// pagination so large histories are never fully materialized per request.
+    async fn list_downloads_page(
+        &self,
+        status: Option<DownloadStatus>,
+        limit: u16,
+        offset: u32,
+    ) -> Result<(Vec<DownloadTask>, usize), ManagementError> {
+        let mut tasks = self.list_downloads().await?;
+        if let Some(status) = status {
+            tasks.retain(|task| task.status == status);
+        }
+        let total = tasks.len();
+        let start = usize::try_from(offset).unwrap_or(usize::MAX);
+        let tasks = tasks
+            .into_iter()
+            .skip(start)
+            .take(usize::from(limit))
+            .collect();
+        Ok((tasks, total))
+    }
+
     async fn get_download(&self, id: Uuid) -> Result<DownloadTask, ManagementError>;
 
     async fn create_download(

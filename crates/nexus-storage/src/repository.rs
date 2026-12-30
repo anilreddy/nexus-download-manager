@@ -5,8 +5,52 @@ use nexus_core::{
     TrackerInfo, UserSettings,
 };
 use sqlx::FromRow;
-use std::{path::PathBuf, str::FromStr};
+use std::{collections::HashSet, path::PathBuf, str::FromStr};
 use uuid::Uuid;
+
+/// Persist only a non-secret HTTP(S) URL. The live engine retains its own URL
+/// in memory; a database reload deliberately cannot resurrect a signed URL.
+fn persisted_url(value: &str) -> String {
+    let Ok(mut parsed) = url::Url::parse(value) else {
+        return value.to_owned();
+    };
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return value.to_owned();
+    }
+    let _ = parsed.set_username("");
+    let _ = parsed.set_password(None);
+    parsed.set_query(None);
+    parsed.set_fragment(None);
+    parsed.to_string()
+}
+
+fn persisted_error(error: &Option<TaskError>) -> (Option<String>, Option<String>) {
+    let Some(error) = error else {
+        return (None, None);
+    };
+    let code = if error
+        .code
+        .bytes()
+        .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'_' | b'.' | b'-'))
+    {
+        error.code.clone()
+    } else {
+        "download_error".to_owned()
+    };
+    let lowercase = error.message.to_ascii_lowercase();
+    let sensitive = error.message.contains(['?', '#'])
+        || error.message.contains("http://")
+        || error.message.contains("https://")
+        || ["token", "secret", "signature", "authorization", "cookie", "password"]
+            .iter()
+            .any(|needle| lowercase.contains(needle));
+    let message = if sensitive {
+        "download failed; sensitive details were redacted".to_owned()
+    } else {
+        error.message.clone()
+    };
+    (Some(code), Some(message))
+}
 
 #[derive(Debug, FromRow)]
 struct TaskRow {
@@ -141,10 +185,7 @@ impl TaskRow {
             i64::try_from(task.downloaded_bytes).map_err(|_| StorageError::ValueOutOfRange {
                 field: "downloaded_bytes",
             })?;
-        let (error_code, error_message) = match &task.error {
-            Some(error) => (Some(error.code.clone()), Some(error.message.clone())),
-            None => (None, None),
-        };
+        let (error_code, error_message) = persisted_error(&task.error);
         let server_connection_limit = task
             .resume
             .server_connection_limit
@@ -153,7 +194,7 @@ impl TaskRow {
         Ok(Self {
             id: task.id.to_string(),
             filename: task.filename.clone(),
-            source_uri: task.source_uri.clone(),
+            source_uri: persisted_url(&task.source_uri),
             protocol: task.protocol.as_str().to_owned(),
             destination: destination.to_owned(),
             total_size,
@@ -169,7 +210,7 @@ impl TaskRow {
             retry_count: i64::from(task.resume.retry_count),
             content_md5: task.resume.content_md5.clone(),
             temp_path: task.resume.temp_path.clone(),
-            final_url: task.resume.final_url.clone(),
+            final_url: task.resume.final_url.as_deref().map(persisted_url),
             final_path: task.resume.final_path.clone(),
             expected_sha256: task.resume.expected_sha256.clone(),
             server_connection_limit,
@@ -279,6 +320,74 @@ fn parse_sqlite_flag(value: i64, field: &str) -> Result<bool, StorageError> {
     }
 }
 
+/// Remove secrets that were written by older versions. This runs after all
+/// migrations and before the repository is exposed to the application.
+pub(crate) async fn scrub_stored_secrets(
+    pool: &sqlx::SqlitePool,
+) -> Result<(), StorageError> {
+    let rows = sqlx::query_as::<_, (String, String, Option<String>, Option<String>, Option<String>)>(
+        "SELECT id, source_uri, final_url, error_code, error_message FROM download_tasks",
+    )
+    .fetch_all(pool)
+    .await?;
+    let mut transaction = pool.begin().await?;
+    for (id, source, final_url, error_code, error_message) in rows {
+        let source = persisted_url(&source);
+        let final_url = final_url.as_deref().map(persisted_url);
+        let error = match (error_code, error_message) {
+            (Some(code), Some(message)) => Some(TaskError::new(code, message)),
+            _ => None,
+        };
+        let (error_code, error_message) = persisted_error(&error);
+        sqlx::query(
+            "UPDATE download_tasks SET source_uri = ?, final_url = ?, error_code = ?, error_message = ? WHERE id = ?",
+        )
+        .bind(source)
+        .bind(final_url)
+        .bind(error_code)
+        .bind(error_message)
+        .bind(id)
+        .execute(&mut *transaction)
+        .await?;
+    }
+
+    // Older browser keys could be a caller-supplied value or a full URL. Re
+    // derive every key from the task's now-redacted source. If two old keys
+    // collapse to one canonical resource, retain one owner and remove the
+    // duplicate rather than choosing a secret-bearing key.
+    let submissions = sqlx::query_as::<_, (String, String, String)>(
+        "SELECT b.duplicate_key, b.task_id, t.source_uri FROM browser_submissions b JOIN download_tasks t ON t.id = b.task_id",
+    )
+    .fetch_all(&mut *transaction)
+    .await?;
+    for (old_key, task_id, source) in submissions {
+        let new_key = nexus_core::duplicate_key(&source);
+        if old_key == new_key {
+            continue;
+        }
+        let owner = sqlx::query_scalar::<_, String>(
+            "SELECT task_id FROM browser_submissions WHERE duplicate_key = ?",
+        )
+        .bind(&new_key)
+        .fetch_optional(&mut *transaction)
+        .await?;
+        if owner.as_deref().is_some_and(|owner| owner != task_id) {
+            sqlx::query("DELETE FROM browser_submissions WHERE duplicate_key = ?")
+                .bind(old_key)
+                .execute(&mut *transaction)
+                .await?;
+        } else {
+            sqlx::query("UPDATE browser_submissions SET duplicate_key = ? WHERE duplicate_key = ?")
+                .bind(new_key)
+                .bind(old_key)
+                .execute(&mut *transaction)
+                .await?;
+        }
+    }
+    transaction.commit().await?;
+    Ok(())
+}
+
 #[derive(Clone, Debug)]
 pub struct DownloadRepository {
     database: Database,
@@ -304,6 +413,57 @@ impl DownloadRepository {
             tasks.push(task);
         }
         Ok(tasks)
+    }
+
+    /// Load one bounded page without materializing the full task history or
+    /// loading segments for rows outside the page. `total` is computed before
+    /// pagination so callers can render correct result counts.
+    pub async fn list_tasks_page(
+        &self,
+        status: Option<DownloadStatus>,
+        limit: u16,
+        offset: u32,
+    ) -> Result<(Vec<DownloadTask>, usize), StorageError> {
+        let limit = i64::from(limit).max(1);
+        let offset = i64::from(offset);
+        let total = if let Some(status) = status {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT COUNT(*) FROM download_tasks WHERE status = ?",
+            )
+            .bind(status.as_str())
+            .fetch_one(self.database.pool())
+            .await?
+        } else {
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM download_tasks")
+                .fetch_one(self.database.pool())
+                .await?
+        };
+        let total = sqlite_usize(total, "task count")?;
+        let rows = if let Some(status) = status {
+            sqlx::query_as::<_, TaskRow>(
+                "SELECT id, filename, source_uri, protocol, destination, total_size, downloaded_bytes, status, error_code, error_message, created_at, updated_at, etag, last_modified, accept_ranges, retry_count, content_md5, temp_path, final_url, final_path, expected_sha256, server_connection_limit FROM download_tasks WHERE status = ? ORDER BY created_at DESC, id ASC LIMIT ? OFFSET ?",
+            )
+            .bind(status.as_str())
+            .bind(limit)
+            .bind(offset)
+            .fetch_all(self.database.pool())
+            .await?
+        } else {
+            sqlx::query_as::<_, TaskRow>(
+                "SELECT id, filename, source_uri, protocol, destination, total_size, downloaded_bytes, status, error_code, error_message, created_at, updated_at, etag, last_modified, accept_ranges, retry_count, content_md5, temp_path, final_url, final_path, expected_sha256, server_connection_limit FROM download_tasks ORDER BY created_at DESC, id ASC LIMIT ? OFFSET ?",
+            )
+            .bind(limit)
+            .bind(offset)
+            .fetch_all(self.database.pool())
+            .await?
+        };
+        let mut tasks = Vec::with_capacity(rows.len());
+        for row in rows {
+            let mut task = row.into_task()?;
+            task.resume.segments = self.load_segments(task.id).await?;
+            tasks.push(task);
+        }
+        Ok((tasks, total))
     }
 
     pub async fn get_task(&self, id: Uuid) -> Result<Option<DownloadTask>, StorageError> {
@@ -509,13 +669,32 @@ impl DownloadRepository {
         .bind(row.id.clone())
         .execute(&mut *transaction)
         .await?;
-        sqlx::query("DELETE FROM download_segments WHERE task_id = ?")
+        let existing_indices = sqlx::query_scalar::<_, i64>(
+            "SELECT segment_index FROM download_segments WHERE task_id = ?",
+        )
+        .bind(row.id.clone())
+        .fetch_all(&mut *transaction)
+        .await?
+        .into_iter()
+        .collect::<HashSet<_>>();
+        let desired_indices = task
+            .resume
+            .segments
+            .iter()
+            .map(|segment| i64::from(segment.index))
+            .collect::<HashSet<_>>();
+        for index in existing_indices.difference(&desired_indices) {
+            sqlx::query(
+                "DELETE FROM download_segments WHERE task_id = ? AND segment_index = ?",
+            )
             .bind(row.id.clone())
+            .bind(index)
             .execute(&mut *transaction)
             .await?;
+        }
         for segment in &task.resume.segments {
             sqlx::query(
-                "INSERT INTO download_segments (task_id, segment_index, start_byte, end_byte, downloaded_bytes, retry_count) VALUES (?, ?, ?, ?, ?, ?)",
+                "INSERT INTO download_segments (task_id, segment_index, start_byte, end_byte, downloaded_bytes, retry_count) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(task_id, segment_index) DO UPDATE SET start_byte = excluded.start_byte, end_byte = excluded.end_byte, downloaded_bytes = excluded.downloaded_bytes, retry_count = excluded.retry_count",
             )
             .bind(row.id.clone())
             .bind(i64::from(segment.index))

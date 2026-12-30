@@ -106,20 +106,11 @@ impl BrowserHandler for DesktopBrowserHandler {
                 "desktop browser header forwarding is not supported".to_owned(),
             ));
         }
-        if duplicate_key
-            .as_ref()
-            .is_some_and(|key| key.is_empty() || key.len() > 8_192)
-        {
-            return Err(BridgeError::InvalidPayload(
-                "duplicate key is empty or too long".to_owned(),
-            ));
-        }
-        let key = duplicate_key.unwrap_or_else(|| normalized_duplicate_key(url.as_str()));
-        if key.is_empty() {
-            return Err(BridgeError::InvalidPayload(
-                "duplicate key cannot be empty".to_owned(),
-            ));
-        }
+        // A validated browser request never carries a caller-selected key;
+        // ignore one if another embedder constructs the type directly. The
+        // core helper derives a non-reversible key from safe URL components.
+        let _ = duplicate_key;
+        let key = normalized_duplicate_key(url.as_str());
         if let Some(task_id) = self
             .phase4
             .get_browser_submission(&key)
@@ -173,15 +164,26 @@ impl BrowserHandler for DesktopBrowserHandler {
             None => None,
         };
         let default_directory = self.default_directory.read().await.clone();
-        let destination = destination
-            .or_else(|| {
-                category
-                    .as_ref()
-                    .map(|category| category.destination.clone())
-            })
-            .unwrap_or_else(|| default_directory.clone());
-        let destination = validate_destination(&destination)
-            .map_err(|_| BridgeError::InvalidPayload("invalid destination".to_owned()))?;
+        let destination = if let Some(relative) = destination {
+            // Browser-supplied destinations are relative to the approved
+            // download root. Configured category/default directories remain
+            // explicit desktop settings and are handled separately below.
+            let root = validate_destination(&default_directory)
+                .map_err(|_| BridgeError::InvalidPayload("invalid download root".to_owned()))?;
+            let root = tokio::fs::canonicalize(root)
+                .await
+                .map_err(|_| BridgeError::InvalidPayload("invalid download root".to_owned()))?;
+            resolve_destination(&root, Some(relative))
+                .await
+                .map_err(|_| BridgeError::InvalidPayload("invalid destination".to_owned()))?
+        } else {
+            let destination = category
+                .as_ref()
+                .map(|category| category.destination.clone())
+                .unwrap_or_else(|| default_directory.clone());
+            validate_destination(&destination)
+                .map_err(|_| BridgeError::InvalidPayload("invalid destination".to_owned()))?
+        };
         let protocol = match url.scheme() {
             "http" => DownloadProtocol::Http,
             "https" => DownloadProtocol::Https,
@@ -347,7 +349,8 @@ impl BrowserRuntime {
         self.stop();
 
         let token = load_or_create_browser_token(&self.token_path).map_err(BridgeError::Io)?;
-        let bridge = BrowserBridge::new(handler, token.clone(), settings.browser_bridge_port)?;
+        let bridge = BrowserBridge::new(handler, token.clone(), settings.browser_bridge_port)?
+            .with_allowed_extension_origins(settings.browser_extension_origins.clone())?;
         let running = bridge.bind().await?;
         let connection = BrowserConnection::new(token, running.address.port())?;
         connection
