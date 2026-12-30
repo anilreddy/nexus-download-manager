@@ -28,11 +28,9 @@ fn persisted_error(error: &Option<TaskError>) -> (Option<String>, Option<String>
     let Some(error) = error else {
         return (None, None);
     };
-    let code = if error
-        .code
-        .bytes()
-        .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'_' | b'.' | b'-'))
-    {
+    let code = if error.code.bytes().all(|byte| {
+        byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'_' | b'.' | b'-')
+    }) {
         error.code.clone()
     } else {
         "download_error".to_owned()
@@ -41,9 +39,16 @@ fn persisted_error(error: &Option<TaskError>) -> (Option<String>, Option<String>
     let sensitive = error.message.contains(['?', '#'])
         || error.message.contains("http://")
         || error.message.contains("https://")
-        || ["token", "secret", "signature", "authorization", "cookie", "password"]
-            .iter()
-            .any(|needle| lowercase.contains(needle));
+        || [
+            "token",
+            "secret",
+            "signature",
+            "authorization",
+            "cookie",
+            "password",
+        ]
+        .iter()
+        .any(|needle| lowercase.contains(needle));
     let message = if sensitive {
         "download failed; sensitive details were redacted".to_owned()
     } else {
@@ -322,14 +327,20 @@ fn parse_sqlite_flag(value: i64, field: &str) -> Result<bool, StorageError> {
 
 /// Remove secrets that were written by older versions. This runs after all
 /// migrations and before the repository is exposed to the application.
-pub(crate) async fn scrub_stored_secrets(
-    pool: &sqlx::SqlitePool,
-) -> Result<(), StorageError> {
-    let rows = sqlx::query_as::<_, (String, String, Option<String>, Option<String>, Option<String>)>(
-        "SELECT id, source_uri, final_url, error_code, error_message FROM download_tasks",
-    )
-    .fetch_all(pool)
-    .await?;
+pub(crate) async fn scrub_stored_secrets(pool: &sqlx::SqlitePool) -> Result<(), StorageError> {
+    let rows =
+        sqlx::query_as::<
+            _,
+            (
+                String,
+                String,
+                Option<String>,
+                Option<String>,
+                Option<String>,
+            ),
+        >("SELECT id, source_uri, final_url, error_code, error_message FROM download_tasks")
+        .fetch_all(pool)
+        .await?;
     let mut transaction = pool.begin().await?;
     for (id, source, final_url, error_code, error_message) in rows {
         let source = persisted_url(&source);
@@ -427,12 +438,10 @@ impl DownloadRepository {
         let limit = i64::from(limit).max(1);
         let offset = i64::from(offset);
         let total = if let Some(status) = status {
-            sqlx::query_scalar::<_, i64>(
-                "SELECT COUNT(*) FROM download_tasks WHERE status = ?",
-            )
-            .bind(status.as_str())
-            .fetch_one(self.database.pool())
-            .await?
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM download_tasks WHERE status = ?")
+                .bind(status.as_str())
+                .fetch_one(self.database.pool())
+                .await?
         } else {
             sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM download_tasks")
                 .fetch_one(self.database.pool())
@@ -684,13 +693,11 @@ impl DownloadRepository {
             .map(|segment| i64::from(segment.index))
             .collect::<HashSet<_>>();
         for index in existing_indices.difference(&desired_indices) {
-            sqlx::query(
-                "DELETE FROM download_segments WHERE task_id = ? AND segment_index = ?",
-            )
-            .bind(row.id.clone())
-            .bind(index)
-            .execute(&mut *transaction)
-            .await?;
+            sqlx::query("DELETE FROM download_segments WHERE task_id = ? AND segment_index = ?")
+                .bind(row.id.clone())
+                .bind(index)
+                .execute(&mut *transaction)
+                .await?;
         }
         for segment in &task.resume.segments {
             sqlx::query(

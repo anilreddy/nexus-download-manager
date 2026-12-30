@@ -108,9 +108,9 @@ pub fn resolve_destination_within(root: &Path, relative: &Path) -> Result<PathBu
     let root = validate_destination(root)?;
     if relative.as_os_str().is_empty()
         || relative.is_absolute()
-        || relative.components().any(|component| {
-            !matches!(component, Component::Normal(_) | Component::CurDir)
-        })
+        || relative
+            .components()
+            .any(|component| !matches!(component, Component::Normal(_) | Component::CurDir))
     {
         return Err("destination must be a safe relative path".to_owned());
     }
@@ -128,9 +128,8 @@ pub fn resolve_destination_within(root: &Path, relative: &Path) -> Result<PathBu
             }
             Ok(_) => return Err("destination component is not a directory".to_owned()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                std::fs::create_dir(&current).map_err(|error| {
-                    format!("could not create destination component: {error}")
-                })?;
+                std::fs::create_dir(&current)
+                    .map_err(|error| format!("could not create destination component: {error}"))?;
                 current = std::fs::canonicalize(&current).map_err(|error| {
                     format!("could not canonicalize destination component: {error}")
                 })?;

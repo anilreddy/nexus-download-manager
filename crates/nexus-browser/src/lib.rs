@@ -298,10 +298,7 @@ impl DownloadPayload {
         if !url.username().is_empty() || url.password().is_some() {
             return Err(invalid("URL credentials are not supported"));
         }
-        if let Some(address) = url
-            .host_str()
-            .and_then(|host| host.parse::<IpAddr>().ok())
-        {
+        if let Some(address) = url.host_str().and_then(|host| host.parse::<IpAddr>().ok()) {
             if !is_public_ip(address) {
                 return Err(invalid("private and local download URLs are not allowed"));
             }
@@ -406,9 +403,9 @@ fn validate_destination(destination: Option<&std::path::Path>) -> Result<(), Bri
     };
     if destination.as_os_str().is_empty()
         || destination.is_absolute()
-        || destination.components().any(|component| {
-            !matches!(component, Component::Normal(_) | Component::CurDir)
-        })
+        || destination
+            .components()
+            .any(|component| !matches!(component, Component::Normal(_) | Component::CurDir))
     {
         return Err(invalid("destination must be a safe relative path"));
     }

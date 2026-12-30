@@ -197,7 +197,12 @@ fn is_direct_task(task: &DownloadTask) -> bool {
 }
 
 fn transfer_path(task: &DownloadTask) -> PathBuf {
-    if let Some(path) = task.resume.temp_path.as_ref().or(task.resume.final_path.as_ref()) {
+    if let Some(path) = task
+        .resume
+        .temp_path
+        .as_ref()
+        .or(task.resume.final_path.as_ref())
+    {
         PathBuf::from(path)
     } else {
         temp_path_for(&task.destination, &task.filename, &task.id.to_string())
@@ -448,9 +453,7 @@ impl HttpEngine {
     async fn recover_staged_task(&self, task: &mut DownloadTask) -> Result<(), HttpError> {
         let final_path = task.resume.final_path.clone().map(PathBuf::from);
         if let Some(final_path) = final_path.as_ref()
-            && self
-                .final_file_is_complete(task, final_path)
-                .await
+            && self.final_file_is_complete(task, final_path).await
         {
             if tokio::fs::remove_file(transfer_path(task)).await.is_ok() {
                 // The complete final file and staging name referred to the same
@@ -477,11 +480,7 @@ impl HttpEngine {
         Ok(())
     }
 
-    async fn final_file_is_complete(
-        &self,
-        task: &DownloadTask,
-        path: &Path,
-    ) -> bool {
+    async fn final_file_is_complete(&self, task: &DownloadTask, path: &Path) -> bool {
         if task.total_size == 0 || task.downloaded_bytes != task.total_size {
             return false;
         }
@@ -627,9 +626,7 @@ impl HttpEngine {
 
     async fn spawn_run(&self, handle: Arc<TaskHandle>) {
         let _start = handle.run_start.lock().await;
-        if self.shutting_down.load(Ordering::SeqCst)
-            || handle.running.load(Ordering::SeqCst)
-        {
+        if self.shutting_down.load(Ordering::SeqCst) || handle.running.load(Ordering::SeqCst) {
             return;
         }
         // A completed run can leave its join slot behind. Reap it before
@@ -640,8 +637,7 @@ impl HttpEngine {
         {
             let _ = previous.await;
         }
-        if self.shutting_down.load(Ordering::SeqCst)
-            || handle.running.swap(true, Ordering::SeqCst)
+        if self.shutting_down.load(Ordering::SeqCst) || handle.running.swap(true, Ordering::SeqCst)
         {
             return;
         }
@@ -670,9 +666,7 @@ impl HttpEngine {
             drop(permit);
             outcome
         } else {
-            RunOutcome::Failed(HttpError::Network(
-                "engine is shutting down".to_owned(),
-            ))
+            RunOutcome::Failed(HttpError::Network("engine is shutting down".to_owned()))
         };
         self.finish_run(handle, outcome).await;
     }
@@ -708,10 +702,7 @@ impl HttpEngine {
                     if transition.is_ok() {
                         task.error = Some(task_error.clone());
                     }
-                    (
-                        transition,
-                        EngineEventKind::Error { error: task_error },
-                    )
+                    (transition, EngineEventKind::Error { error: task_error })
                 }
             };
             if transition.is_err() {
@@ -816,7 +807,8 @@ impl HttpEngine {
             let task = handle.task.lock().await;
             (task.source_uri.clone(), task.destination.clone())
         };
-        self.set_status(handle, DownloadStatus::Initializing).await?;
+        self.set_status(handle, DownloadStatus::Initializing)
+            .await?;
         let probe = tokio::select! {
             result = probe_url(&self.client, &url) => result?,
             _ = handle.control.stopped() => return Ok(stopped_run_outcome(handle)),
@@ -1202,11 +1194,7 @@ impl HttpEngine {
         // A paused task can already have a complete file when the process
         // stopped between the final write and finalization. Do not issue a
         // range request at EOF (which would trigger a destructive 416 reset).
-        if total > 0
-            && saved_downloaded == total
-            && existing == Some(total)
-            && if_range.is_some()
-        {
+        if total > 0 && saved_downloaded == total && existing == Some(total) && if_range.is_some() {
             let file = OpenOptions::new()
                 .write(true)
                 .open(&path)
@@ -2254,7 +2242,12 @@ impl HttpEngine {
     }
 
     async fn emit(&self, task: &DownloadTask, kind: EngineEventKind) {
-        if self.events.emit(EngineEvent::new(task.id, kind)).await.is_err() {
+        if self
+            .events
+            .emit(EngineEvent::new(task.id, kind))
+            .await
+            .is_err()
+        {
             tracing::warn!(task_id = %task.id, "engine event receiver is closed");
         }
     }

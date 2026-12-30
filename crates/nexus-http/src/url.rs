@@ -203,8 +203,9 @@ mod tests {
 
     #[test]
     fn credentials_and_signed_query_values_are_never_in_the_redacted_form() {
-        let url = validate_url("https://user:secret@example.com/file?token=signed-secret&x=1#private")
-            .unwrap();
+        let url =
+            validate_url("https://user:secret@example.com/file?token=signed-secret&x=1#private")
+                .unwrap();
         let redacted = redacted_url(&url);
         assert!(!redacted.contains("secret"));
         assert!(!redacted.contains("signed-secret"));
