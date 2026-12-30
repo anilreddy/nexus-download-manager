@@ -263,19 +263,24 @@ pub fn plan_import(
 }
 
 fn import_source_is_allowed(download: &RemoteBackupDownload) -> bool {
-    if !matches!(
-        download.protocol,
-        DownloadProtocol::Http | DownloadProtocol::Https
-    ) {
-        return true;
-    }
-    let Ok(url) = url::Url::parse(&download.source_uri) else {
+    let Ok(url) = url::Url::parse(download.source_uri.trim()) else {
         return false;
     };
-    if !url.username().is_empty()
-        || url.password().is_some()
-        || !nexus_core::is_public_http_url(&url)
+    if url.scheme() == "file" {
+        return false;
+    }
+    if matches!(url.scheme(), "http" | "https")
+        && (!url.username().is_empty()
+            || url.password().is_some()
+            || !nexus_core::is_public_http_url(&url))
     {
+        return false;
+    }
+    if download.protocol == DownloadProtocol::BitTorrent
+        && url.scheme() == "magnet"
+        && url.query_pairs().any(|(key, _)| key == "tr")
+    {
+        // Strict torrent tasks do not use the upstream tracker network stack.
         return false;
     }
     // A crafted backup can clear `source_redacted`; never trust that flag as
@@ -418,6 +423,7 @@ mod tests {
     fn crafted_backup_cannot_bypass_source_redaction_or_public_policy() {
         for source in [
             "http://127.0.0.1/file.zip",
+            "http://127.0.0.1/file.torrent",
             "http://[::1]/file.zip",
             "https://user:secret@example.com/file.zip",
             "https://example.com/file.zip?token=secret",
@@ -440,6 +446,39 @@ mod tests {
             assert!(plan.tasks.is_empty());
             assert!(!plan.preview.warnings.join(" ").contains("secret"));
         }
+    }
+
+    #[test]
+    fn crafted_torrent_sources_cannot_bypass_import_policy() {
+        let mut file_task = task();
+        file_task.protocol = DownloadProtocol::BitTorrent;
+        file_task.source_uri = "FILE:///tmp/secret.torrent".to_owned();
+        let file_backup = create_backup(
+            &[file_task],
+            &UserSettings::default(),
+            None,
+            true,
+        );
+        assert!(file_backup.validate().is_err());
+
+        let mut magnet_task = task();
+        magnet_task.protocol = DownloadProtocol::BitTorrent;
+        magnet_task.source_uri = "magnet:?xt=urn:btih:cfe1119f124881ca70f7306f32e292194c88c195&tr=http://127.0.0.1/announce".to_owned();
+        let magnet_backup = create_backup(
+            &[magnet_task],
+            &UserSettings::default(),
+            None,
+            true,
+        );
+        let plan = plan_import(
+            &magnet_backup,
+            &[],
+            Path::new("/downloads"),
+            &UserSettings::default(),
+        )
+        .unwrap();
+        assert!(plan.tasks.is_empty());
+        assert_eq!(plan.preview.skipped_count, 1);
     }
 
     #[test]

@@ -525,6 +525,8 @@ impl RemoteBackup {
             if !ids.insert(download.id) {
                 return Err(Phase6Error::DuplicateId(download.id.to_string()));
             }
+            let source_is_file = url::Url::parse(download.source_uri.trim())
+                .is_ok_and(|url| url.scheme() == "file");
             if download.filename.is_empty()
                 || download.filename.len() > 200
                 || download.filename.contains(['/', '\\'])
@@ -538,7 +540,7 @@ impl RemoteBackup {
             if download.source_uri.is_empty()
                 || download.source_uri.len() > 8 * 1024
                 || download.source_uri.chars().any(char::is_control)
-                || download.source_uri.starts_with("file:")
+                || source_is_file
                 || !download.protocol.accepts_source(&download.source_uri)
             {
                 return Err(Phase6Error::Invalid(

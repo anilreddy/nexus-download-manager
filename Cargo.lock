@@ -5532,6 +5532,7 @@ dependencies = [
  "librqbit-bencode",
  "librqbit-core",
  "nexus-core",
+ "nexus-http",
  "nexus-platform",
  "nexus-storage",
  "reqwest 0.12.28",

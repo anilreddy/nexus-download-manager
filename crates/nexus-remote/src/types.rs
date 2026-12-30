@@ -51,7 +51,11 @@ impl CreateDownloadRequest {
                 "source is empty, too long, or contains controls",
             ));
         }
-        if self.source.starts_with("file:") {
+        let source_url = url::Url::parse(self.source.trim()).ok();
+        if source_url
+            .as_ref()
+            .is_some_and(|url| url.scheme() == "file")
+        {
             return Err(ManagementError::invalid(
                 "filesystem sources are not accepted by the management API",
             ));
@@ -66,20 +70,27 @@ impl CreateDownloadRequest {
                 "protocol does not match the source",
             ));
         }
-        if matches!(inferred, DownloadProtocol::Http | DownloadProtocol::Https) {
-            let url = url::Url::parse(&self.source)
-                .map_err(|_| ManagementError::invalid("source URL is invalid"))?;
-            if url.host_str().is_none_or(str::is_empty) {
-                return Err(ManagementError::invalid("source URL has no host"));
-            }
-            if !url.username().is_empty() || url.password().is_some() {
+        if let Some(url) = source_url {
+            if matches!(url.scheme(), "http" | "https") {
+                if url.host_str().is_none_or(str::is_empty) {
+                    return Err(ManagementError::invalid("source URL has no host"));
+                }
+                if !url.username().is_empty() || url.password().is_some() {
+                    return Err(ManagementError::invalid(
+                        "credentials in source URLs are not supported",
+                    ));
+                }
+                if !nexus_core::is_public_http_url(&url) {
+                    return Err(ManagementError::invalid(
+                        "private, local, or ambiguous download URLs are not allowed",
+                    ));
+                }
+            } else if inferred == DownloadProtocol::BitTorrent
+                && url.scheme() == "magnet"
+                && url.query_pairs().any(|(key, _)| key == "tr")
+            {
                 return Err(ManagementError::invalid(
-                    "credentials in source URLs are not supported",
-                ));
-            }
-            if !nexus_core::is_public_http_url(&url) {
-                return Err(ManagementError::invalid(
-                    "private, local, or ambiguous download URLs are not allowed",
+                    "tracker-bearing torrent sources are not allowed for strict downloads",
                 ));
             }
         }
@@ -483,6 +494,39 @@ mod tests {
                 matches!(request.validate(), Err(ManagementError::Invalid(_))),
                 "accepted {source}"
             );
+        }
+    }
+
+    #[test]
+    fn torrent_sources_use_the_untrusted_network_policy() {
+        for source in [
+            "http://127.0.0.1/file.torrent",
+            "http://[::1]/file.torrent",
+            "FILE:///tmp/secret.torrent",
+            "magnet:?xt=urn:btih:abcdef&tr=http://127.0.0.1/announce",
+        ] {
+            let request = CreateDownloadRequest {
+                source: source.to_owned(),
+                filename: None,
+                destination: None,
+                protocol: None,
+            };
+            assert!(
+                matches!(request.validate(), Err(ManagementError::Invalid(_))),
+                "accepted {source}"
+            );
+        }
+        for source in [
+            "https://example.com/file.torrent",
+            "magnet:?xt=urn:btih:abcdef",
+        ] {
+            let request = CreateDownloadRequest {
+                source: source.to_owned(),
+                filename: None,
+                destination: None,
+                protocol: None,
+            };
+            assert!(request.validate().is_ok(), "rejected {source}");
         }
     }
 

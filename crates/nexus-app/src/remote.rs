@@ -57,17 +57,27 @@ fn prepare_imported_tasks(tasks: &mut [DownloadTask]) -> Result<(), ManagementEr
                 "import contains a mismatched source and protocol",
             ));
         }
-        if matches!(
-            task.protocol,
-            nexus_core::DownloadProtocol::Http | nexus_core::DownloadProtocol::Https
-        ) {
-            let source = url::Url::parse(&task.source_uri)
-                .map_err(|_| ManagementError::invalid("import contains an invalid source"))?;
-            if !nexus_core::is_public_http_url(&source) {
-                return Err(ManagementError::invalid(
-                    "import contains an unsafe download source",
-                ));
-            }
+        let source = url::Url::parse(&task.source_uri)
+            .map_err(|_| ManagementError::invalid("import contains an invalid source"))?;
+        if source.scheme() == "file" {
+            return Err(ManagementError::invalid(
+                "import contains a filesystem source",
+            ));
+        }
+        if matches!(source.scheme(), "http" | "https")
+            && !nexus_core::is_public_http_url(&source)
+        {
+            return Err(ManagementError::invalid(
+                "import contains an unsafe download source",
+            ));
+        }
+        if task.protocol == nexus_core::DownloadProtocol::BitTorrent
+            && source.scheme() == "magnet"
+            && source.query_pairs().any(|(key, _)| key == "tr")
+        {
+            return Err(ManagementError::invalid(
+                "import contains a tracker-bearing strict torrent source",
+            ));
         }
         if nexus_remote::redact_source(&task.source_uri).1 {
             return Err(ManagementError::invalid(
@@ -685,7 +695,9 @@ mod tests {
             "/tmp",
         )
         .unwrap();
-        assert!(ensure_import_is_new(std::slice::from_ref(&task), &[task.clone()]).is_err());
+        assert!(
+            ensure_import_is_new(std::slice::from_ref(&task), std::slice::from_ref(&task)).is_err()
+        );
         assert!(ensure_import_is_new(&[task.clone(), task], &[]).is_err());
     }
 
@@ -725,6 +737,28 @@ mod tests {
             )
             .unwrap();
             task.resume.strict_network = false;
+            let mut tasks = vec![task];
+            assert!(
+                prepare_imported_tasks(&mut tasks).is_err(),
+                "accepted {source}"
+            );
+        }
+    }
+
+    #[test]
+    fn imported_torrent_sources_cannot_bypass_strict_policy() {
+        for source in [
+            "http://127.0.0.1/file.torrent",
+            "FILE:///tmp/secret.torrent",
+            "magnet:?xt=urn:btih:cfe1119f124881ca70f7306f32e292194c88c195&tr=http://127.0.0.1/announce",
+        ] {
+            let task = DownloadTask::new(
+                "file.torrent",
+                source,
+                nexus_core::DownloadProtocol::BitTorrent,
+                "/tmp",
+            )
+            .unwrap();
             let mut tasks = vec![task];
             assert!(
                 prepare_imported_tasks(&mut tasks).is_err(),
