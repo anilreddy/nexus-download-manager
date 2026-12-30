@@ -141,7 +141,12 @@ impl SegmentTable {
                     && segment.is_valid()
                     && !deferred(segment)
             })
-            .max_by_key(|(_, segment)| segment.remaining())
+            // Equal ranges are claimed from the lowest offset first, making
+            // scheduling deterministic without changing the largest-range
+            // priority.
+            .max_by_key(|(_, segment)| {
+                (segment.remaining(), std::cmp::Reverse(segment.start))
+            })
             .map(|(index, _)| index);
         if let Some(index) = unassigned {
             self.segments[index].worker_id = Some(worker_id);
