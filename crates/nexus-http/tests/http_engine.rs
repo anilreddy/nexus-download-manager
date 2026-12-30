@@ -408,7 +408,10 @@ async fn pause_interrupts_a_tiny_queue_rate_wait_without_losing_bytes() {
     engine.resume(task.id).await.unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
     while engine.inspect(task.id).await.unwrap().downloaded_bytes == 0 {
-        assert!(Instant::now() < deadline, "download made no initial progress");
+        assert!(
+            Instant::now() < deadline,
+            "download made no initial progress"
+        );
         sleep(Duration::from_millis(25)).await;
     }
     // Start with real on-disk progress, then throttle the next chunk to one
@@ -494,7 +497,10 @@ async fn active_resume_is_idempotent_without_rewriting_checkpoint() {
         if current.downloaded_bytes >= 64 * 1024 {
             break;
         }
-        assert!(Instant::now() < deadline, "stalled response made no progress");
+        assert!(
+            Instant::now() < deadline,
+            "stalled response made no progress"
+        );
         sleep(Duration::from_millis(25)).await;
     }
     let before = engine.inspect(task.id).await.unwrap();
