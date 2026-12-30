@@ -98,50 +98,94 @@ jobs:
           fi
           blood --version
 
-      - name: Load the pinned workspace and standard library
+      - name: Run the Blood checks
         working-directory: ${{ env.WORKSPACE_DIR }}
-        # The compiler release ships a precompiled std-store separately from the binary.
-        # The install step exposes its extracted path through BLOOD_STD_STORE.
-        run: blood load .
-
-      - name: Type-check the workspace
-        working-directory: ${{ env.WORKSPACE_DIR }}
-        run: blood check
-
-      - name: Lint the workspace
-        working-directory: ${{ env.WORKSPACE_DIR }}
-        run: blood lint
-
-      - name: Run the foundation test suites
-        working-directory: ${{ env.WORKSPACE_DIR }}
-        run: blood test
-
-      - name: Run the foundation bootstrap
-        working-directory: ${{ env.WORKSPACE_DIR }}
-        # Phase 1 ships no transfer provider, so `main` must report that state and exit 0.
+        # One step, one helper: every Blood command keeps its own captured log, and a failure
+        # becomes an annotation carrying the head and tail of that log. Annotations are readable
+        # from the API, so a red job explains itself even when the raw job log cannot be fetched.
+        # The first failure also attaches the CLI's own help output, so a wrong subcommand or a
+        # missing standard library is diagnosed from the run instead of guessed at.
         run: |
-          set -euo pipefail
-          blood run nexus.app 2> bootstrap.log
-          cat bootstrap.log
-          grep -q "provider=none" bootstrap.log
-          grep -q "nexus: stopped" bootstrap.log
+          set -uo pipefail
+          failures=0
+          diagnosed=0
 
-      - name: Run the conformance program twice and compare
-        working-directory: ${{ env.WORKSPACE_DIR }}
-        # The clock is fixed, ids come from a counter and the provider is in memory, so the same
-        # command must print the same bytes. A difference means non-determinism crept in.
-        run: |
-          set -euo pipefail
-          blood run nexus.app.conformance_main 2> conformance-1.log
-          blood run nexus.app.conformance_main 2> conformance-2.log
-          cat conformance-1.log
-          diff -u conformance-1.log conformance-2.log
-          grep -q "events=6 dropped=0 coalesced=0" conformance-1.log
-          grep -q "step=complete applied state=completed" conformance-1.log
+          annotate() {
+            local title="$1"
+            local body="$2"
+            local escaped
+            escaped="$(printf '%s' "$body" | sed -e 's/%/%25/g' | awk 'BEGIN { ORS = "%0A" } { print }')"
+            printf '::error title=%s::%s\n' "$title" "$escaped"
+          }
 
-      - name: Build the bootstrap program
-        working-directory: ${{ env.WORKSPACE_DIR }}
-        run: blood build nexus.app
+          # Runs one Blood command, mirrors its output to the job log, and annotates a failure.
+          blood_step() {
+            local name="$1"
+            shift
+            printf '\n== blood %s\n' "$*"
+            : > "$name.log"
+            blood "$@" >> "$name.log" 2>&1
+            local rc=$?
+            cat "$name.log"
+            if [ "$rc" -ne 0 ]; then
+              printf '   FAILED (exit %s): %s\n' "$rc" "$name"
+              annotate "blood $* failed: head" "$(head -c 4000 "$name.log")"
+              annotate "blood $* failed: tail" "$(tail -c 4000 "$name.log")"
+              failures=$((failures + 1))
+              if [ "$diagnosed" -eq 0 ]; then
+                diagnosed=1
+                annotate "blood --help" "$(blood --help 2>&1 | head -c 6000)"
+                annotate "blood load --help" "$(blood load --help 2>&1 | head -c 6000)"
+                annotate "checks environment" "pwd=$(pwd) BLOOD_STD_STORE=${BLOOD_STD_STORE:-<unset>} entries=$(ls -A | tr '\n' ' ')"
+              fi
+            else
+              printf '   ok: %s\n' "$name"
+            fi
+            return 0
+          }
+
+          # Load the pinned workspace and the release's precompiled standard library store, then
+          # run every check the phase documents.
+          blood_step load load .
+          blood_step check check
+          blood_step lint lint
+          blood_step test test
+          blood_step bootstrap run nexus.app
+
+          # Phase 1 ships no transfer provider, so `main` must say so and exit 0.
+          if ! grep -q "provider=none" bootstrap.log; then
+            annotate "bootstrap did not report provider=none" "$(head -c 6000 bootstrap.log)"
+            failures=$((failures + 1))
+          fi
+          if ! grep -q "nexus: stopped" bootstrap.log; then
+            annotate "bootstrap did not finish its shutdown" "$(head -c 6000 bootstrap.log)"
+            failures=$((failures + 1))
+          fi
+
+          # The clock is fixed, ids come from a counter and the provider is in memory, so the same
+          # command must print the same bytes twice. A difference means non-determinism crept in.
+          blood_step conformance_1 run nexus.app.conformance_main
+          blood_step conformance_2 run nexus.app.conformance_main
+          if ! diff -u conformance_1.log conformance_2.log > conformance.diff; then
+            annotate "conformance output is not deterministic" "$(head -c 6000 conformance.diff)"
+            failures=$((failures + 1))
+          fi
+          if ! grep -q "events=6 dropped=0 coalesced=0" conformance_1.log; then
+            annotate "conformance event counters" "$(head -c 6000 conformance_1.log)"
+            failures=$((failures + 1))
+          fi
+          if ! grep -q "step=complete applied state=completed" conformance_1.log; then
+            annotate "conformance did not complete its fixture download" "$(head -c 6000 conformance_1.log)"
+            failures=$((failures + 1))
+          fi
+
+          blood_step build build nexus.app
+
+          if [ "$failures" -ne 0 ]; then
+            printf '::error title=Blood foundation::%s Blood check(s) failed. This job is red on purpose: passing checks are not claimed to cover the failing ones.\n' "$failures"
+            exit 1
+          fi
+          printf '::notice::Blood: load, check, lint, test, bootstrap, deterministic conformance and build all passed on ubuntu-24.04.\n'
 
       - name: Report the outcome
         if: always()
