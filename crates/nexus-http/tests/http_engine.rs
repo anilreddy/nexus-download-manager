@@ -397,16 +397,23 @@ async fn pause_interrupts_a_tiny_queue_rate_wait_without_losing_bytes() {
     })
     .await;
     let mut task = DownloadTask::new(
-        "file",
-        format!("{}/file", server.base_url),
+        "slow",
+        format!("{}/slow", server.base_url),
         DownloadProtocol::Http,
         dir.path(),
     )
     .unwrap();
     task.status = DownloadStatus::Queued;
     engine.create_task(task.clone()).await.unwrap();
-    engine.set_task_rate_limit(task.id, 1).await.unwrap();
     engine.resume(task.id).await.unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while engine.inspect(task.id).await.unwrap().downloaded_bytes == 0 {
+        assert!(Instant::now() < deadline, "download made no initial progress");
+        sleep(Duration::from_millis(25)).await;
+    }
+    // Start with real on-disk progress, then throttle the next chunk to one
+    // byte per second. Pausing must interrupt that wait without losing bytes.
+    engine.set_task_rate_limit(task.id, 1).await.unwrap();
     sleep(Duration::from_millis(100)).await;
 
     engine.pause(task.id).await.unwrap();
@@ -429,7 +436,7 @@ async fn pause_interrupts_a_tiny_queue_rate_wait_without_losing_bytes() {
         .await,
         DownloadStatus::Completed
     );
-    assert_eq!(read_final(dir.path(), "file"), expected_bytes(256 * 1024));
+    assert_eq!(read_final(dir.path(), "slow"), expected_bytes(512 * 1024));
 }
 
 #[tokio::test]
@@ -465,6 +472,58 @@ async fn pause_and_resume_single_stream() {
         DownloadStatus::Completed
     );
     assert_eq!(read_final(dir.path(), "slow"), expected_bytes(512 * 1024));
+}
+
+#[tokio::test]
+async fn active_resume_is_idempotent_without_rewriting_checkpoint() {
+    let server = start_server().await;
+    let (engine, repository, dir, _bus) = engine_with_repo({
+        let mut config = test_config();
+        config.max_segments_per_download = 1;
+        config
+    })
+    .await;
+    let task = engine
+        .start_url(&format!("{}/stall", server.base_url), dir.path(), None)
+        .await
+        .unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let current = engine.inspect(task.id).await.unwrap();
+        if current.downloaded_bytes >= 64 * 1024 {
+            break;
+        }
+        assert!(Instant::now() < deadline, "stalled response made no progress");
+        sleep(Duration::from_millis(25)).await;
+    }
+    let before = engine.inspect(task.id).await.unwrap();
+    let persisted_before = repository.get_task(task.id).await.unwrap().unwrap();
+    assert_eq!(
+        persisted_before.downloaded_bytes, before.downloaded_bytes,
+        "the active checkpoint must be persisted before resuming"
+    );
+
+    sleep(Duration::from_millis(25)).await;
+    engine.resume(task.id).await.unwrap();
+
+    let after = engine.inspect(task.id).await.unwrap();
+    let persisted_after = repository.get_task(task.id).await.unwrap().unwrap();
+    assert_eq!(after.updated_at, before.updated_at);
+    assert_eq!(persisted_after.updated_at, persisted_before.updated_at);
+    assert_eq!(
+        persisted_after.downloaded_bytes, persisted_before.downloaded_bytes,
+        "an active resume must not overwrite newer progress with a stale snapshot"
+    );
+
+    engine.pause(task.id).await.unwrap();
+    assert_eq!(
+        wait_for(&engine, task.id, Duration::from_secs(10), |status| {
+            status == DownloadStatus::Paused
+        })
+        .await,
+        DownloadStatus::Paused
+    );
 }
 
 #[tokio::test]
