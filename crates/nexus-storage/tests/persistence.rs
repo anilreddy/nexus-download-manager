@@ -178,9 +178,9 @@ async fn phase2_resume_metadata_and_segments_round_trip() {
                 downloaded_bytes: 0,
                 ..Segment::default()
             },
-            ],
-            ..ResumeMetadata::default()
-        };
+        ],
+        ..ResumeMetadata::default()
+    };
     task.downloaded_bytes = 499_999;
     repository.insert_task(&task).await.unwrap();
     repository.save_resume_metadata(&task).await.unwrap();

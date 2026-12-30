@@ -183,13 +183,7 @@ impl NexusView {
                     } else {
                         palette.border
                     };
-                    map = map.child(
-                        div()
-                            .flex_1()
-                            .h_full()
-                            .rounded(px(2.))
-                            .bg(color),
-                    );
+                    map = map.child(div().flex_1().h_full().rounded(px(2.)).bg(color));
                 }
                 panel = panel.child(map);
                 for segment in &task.resume.segments {

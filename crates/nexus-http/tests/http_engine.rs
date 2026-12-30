@@ -675,10 +675,7 @@ async fn shutdown_checkpoints_active_partial_file_for_restart() {
             assert!(Instant::now() < deadline, "partial file was not created");
             sleep(Duration::from_millis(50)).await;
         };
-        let partial_len = tokio::fs::metadata(&final_path)
-            .await
-            .unwrap()
-            .len();
+        let partial_len = tokio::fs::metadata(&final_path).await.unwrap().len();
         // Do not pause explicitly: shutdown must checkpoint the stalled
         // direct-to-disk response and leave a resumable final-path file.
         engine.shutdown().await.unwrap();

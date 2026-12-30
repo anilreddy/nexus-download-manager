@@ -26,6 +26,7 @@ use nexus_platform::{
     atomic_finalize, safe_join, sanitize_filename, temp_path_for, unique_final_path,
 };
 use nexus_storage::DownloadRepository;
+use sha2::{Digest as _, Sha256};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -33,7 +34,6 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 use tokio::fs::OpenOptions;
 use tokio::io::{AsyncReadExt as _, AsyncSeekExt, AsyncWriteExt, SeekFrom};
-use sha2::{Digest as _, Sha256};
 use tokio::sync::{Mutex, Notify, RwLock, Semaphore};
 use tokio::task::JoinHandle;
 use url::Url;
@@ -188,11 +188,7 @@ struct AdaptiveShared {
 }
 
 impl AdaptiveShared {
-    fn new(
-        table: SegmentTable,
-        controller: AdaptiveController,
-        server_limit: Option<u32>,
-    ) -> Self {
+    fn new(table: SegmentTable, controller: AdaptiveController, server_limit: Option<u32>) -> Self {
         let downloaded = table.total_downloaded();
         let target = controller.target();
         Self {
@@ -468,7 +464,8 @@ impl HttpEngine {
                 let segmented = !task.resume.segments.is_empty();
                 let valid_partition = segmented
                     && SegmentTable::new(task.resume.segments.clone()).covers(task.total_size);
-                let invalid_preallocation = segmented && task.total_size != 0 && len != task.total_size;
+                let invalid_preallocation =
+                    segmented && task.total_size != 0 && len != task.total_size;
                 if invalid_size || (segmented && (!valid_partition || invalid_preallocation)) {
                     task.downloaded_bytes = 0;
                     task.resume.segments.clear();
@@ -689,11 +686,13 @@ impl HttpEngine {
                 ..Default::default()
             };
             let identity_known = current.etag.is_some() || current.last_modified.is_some();
-            let identity_changed = has_progress
-                && (!identity_known || !task.resume.matches(&current));
+            let identity_changed =
+                has_progress && (!identity_known || !task.resume.matches(&current));
             let size_changed = has_progress
                 && task.total_size != 0
-                && probe.total_size.is_some_and(|total| total != task.total_size);
+                && probe
+                    .total_size
+                    .is_some_and(|total| total != task.total_size);
             let checksum_changed = has_progress
                 && match (&task.resume.expected_sha256, &probe.expected_sha256) {
                     (Some(saved), Some(current)) => !saved.eq_ignore_ascii_case(current),
@@ -744,9 +743,9 @@ impl HttpEngine {
             .load(Ordering::SeqCst)
             .min(32);
         let segmented = probe.accept_ranges
-            && probe.total_size.is_some_and(|total| {
-                total >= self.config.min_segment_size_bytes.saturating_mul(2)
-            })
+            && probe
+                .total_size
+                .is_some_and(|total| total >= self.config.min_segment_size_bytes.saturating_mul(2))
             && max_connections > 1;
         let outcome = if segmented {
             match self.run_adaptive(handle, &probe, direct).await {
@@ -1040,14 +1039,7 @@ impl HttpEngine {
                 .final_url
                 .clone()
                 .unwrap_or_else(|| task.source_uri.clone());
-            (
-                url,
-                path,
-                resume_from,
-                task.total_size,
-                direct,
-                if_range,
-            )
+            (url, path, resume_from, task.total_size, direct, if_range)
         };
         let global_permit = tokio::select! {
             permit = self.worker_slots.clone().acquire() => permit,
@@ -1097,8 +1089,8 @@ impl HttpEngine {
             result = request.send() => result,
             _ = handle.control.stopped() => return Ok(stopped_run_outcome(handle)),
         };
-        let mut response = response_result
-            .map_err(|error| HttpError::Network(error.to_string()))?;
+        let mut response =
+            response_result.map_err(|error| HttpError::Network(error.to_string()))?;
         let status = response.status();
         if status.as_u16() == 416 && downloaded > 0 {
             reset_partial_file(&path, direct).await?;
@@ -1177,12 +1169,7 @@ impl HttpEngine {
                     "206 response to an un-ranged request is not the complete representation"
                 )));
             }
-            validate_content_range(
-                range,
-                0,
-                response_total - 1,
-                Some(response_total),
-            )?;
+            validate_content_range(range, 0, response_total - 1, Some(response_total))?;
         }
         let content_length = parse_content_length(
             response
@@ -1406,8 +1393,7 @@ impl HttpEngine {
             let task = handle.task.lock().await;
             let total = probe.total_size.unwrap_or(task.total_size);
             let path = if direct {
-                task
-                    .resume
+                task.resume
                     .final_path
                     .as_ref()
                     .map(PathBuf::from)
@@ -1438,11 +1424,8 @@ impl HttpEngine {
             .min(32)
             .max(1);
         if segments.is_empty() || !SegmentTable::new(segments.clone()).covers(total) {
-            segments = segment_boundaries(
-                total,
-                max_connections,
-                self.config.min_segment_size_bytes,
-            );
+            segments =
+                segment_boundaries(total, max_connections, self.config.min_segment_size_bytes);
         }
         if segments.is_empty() {
             return self.run_single(handle, probe).await;
@@ -1774,9 +1757,7 @@ impl HttpEngine {
         };
         let status = response.status();
         if matches!(status.as_u16(), 403 | 429 | 503) && worker_id != 0 {
-            let limit = self
-                .host_limits
-                .reject(host, retry_after(&response));
+            let limit = self.host_limits.reject(host, retry_after(&response));
             shared.set_host_limit(limit);
         }
         if status.as_u16() == 200 || status.as_u16() == 416 {
@@ -2188,7 +2169,12 @@ impl HttpEngine {
 }
 
 async fn open_owned_file(path: &Path) -> Result<tokio::fs::File, HttpError> {
-    match OpenOptions::new().write(true).truncate(false).open(path).await {
+    match OpenOptions::new()
+        .write(true)
+        .truncate(false)
+        .open(path)
+        .await
+    {
         Ok(file) => Ok(file),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => OpenOptions::new()
             .create_new(true)
@@ -2214,7 +2200,12 @@ async fn reset_partial_file(path: &Path, direct: bool) -> Result<(), HttpError> 
     // rather than unlinking it and accidentally making its name available to
     // another task. If it disappeared externally, recreate it atomically and
     // fail if somebody else claimed the name first.
-    match OpenOptions::new().write(true).truncate(true).open(path).await {
+    match OpenOptions::new()
+        .write(true)
+        .truncate(true)
+        .open(path)
+        .await
+    {
         Ok(file) => {
             file.sync_all()
                 .await
@@ -2259,7 +2250,10 @@ fn retry_after(response: &reqwest::Response) -> Option<Duration> {
         return Some(Duration::from_secs(seconds));
     }
     let date = httpdate::parse_http_date(value).ok()?;
-    Some(date.duration_since(SystemTime::now()).unwrap_or(Duration::ZERO))
+    Some(
+        date.duration_since(SystemTime::now())
+            .unwrap_or(Duration::ZERO),
+    )
 }
 
 fn host_key(raw_url: &str) -> Result<String, HttpError> {

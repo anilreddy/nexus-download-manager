@@ -14,7 +14,9 @@ use std::{
 use tokio::sync::Notify;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// Shared, synchronized range ownership for one download.
@@ -114,14 +116,15 @@ impl SegmentTable {
     pub fn claim(&mut self, worker_id: u32, min_split: u64) -> Option<Segment> {
         // A worker has one assignment at a time. This also makes accidental
         // double-claims by a stale worker harmless.
-        if self.segments.iter().any(|segment| {
-            segment.worker_id == Some(worker_id) && !segment.is_complete()
-        }) {
+        if self
+            .segments
+            .iter()
+            .any(|segment| segment.worker_id == Some(worker_id) && !segment.is_complete())
+        {
             return None;
         }
         let now = Instant::now();
-        self.retry_not_before
-            .retain(|_, retry_at| *retry_at > now);
+        self.retry_not_before.retain(|_, retry_at| *retry_at > now);
         let deferred = |segment: &Segment| {
             self.retry_not_before
                 .get(&segment.index)
@@ -239,12 +242,7 @@ impl SegmentTable {
     /// Mark a write as in flight and return the current end offset. The
     /// expected absolute position must still match; otherwise the range was
     /// split while the response was arriving and the chunk must be discarded.
-    pub fn begin_write(
-        &mut self,
-        index: u32,
-        worker_id: u32,
-        position: u64,
-    ) -> Option<u64> {
+    pub fn begin_write(&mut self, index: u32, worker_id: u32, position: u64) -> Option<u64> {
         let segment = self
             .segments
             .iter_mut()
@@ -697,9 +695,7 @@ mod tests {
     fn small_tail_is_not_split_and_retry_is_deferred() {
         let mut table = SegmentTable::new(vec![Segment::new(0, 0, 199)]);
         let assignment = table.claim(0, 100).unwrap();
-        table
-            .record_progress(assignment.index, 0, 150, 10)
-            .unwrap();
+        table.record_progress(assignment.index, 0, 150, 10).unwrap();
         assert!(table.claim(1, 100).is_none());
         table.release(0);
         table.record_retry(assignment.index).unwrap();
@@ -762,10 +758,7 @@ mod tests {
         assert!(!table.covers(101));
         assert!(table.covers(100));
 
-        let duplicate = SegmentTable::new(vec![
-            Segment::new(0, 0, 49),
-            Segment::new(0, 50, 99),
-        ]);
+        let duplicate = SegmentTable::new(vec![Segment::new(0, 0, 49), Segment::new(0, 50, 99)]);
         assert!(!duplicate.covers(100));
 
         let invalid_progress = SegmentTable::new(vec![Segment {
