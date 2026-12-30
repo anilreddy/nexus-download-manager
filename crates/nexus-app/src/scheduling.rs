@@ -527,7 +527,17 @@ async fn execute_queue(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nexus_core::{DownloadProtocol, Priority};
+    use nexus_core::{
+        DownloadEngine, DownloadProtocol, DownloadsConfig, EventBusReceiver, Priority,
+        bounded_event_channel,
+    };
+    use nexus_http::HttpEngine;
+    use nexus_storage::Database;
+    use std::{
+        io::{Read as _, Write as _},
+        sync::Arc,
+        time::{Duration, Instant},
+    };
 
     fn task(id: Uuid, status: DownloadStatus) -> DownloadTask {
         let mut task = DownloadTask::new(
@@ -540,6 +550,136 @@ mod tests {
         task.id = id;
         task.status = status;
         task
+    }
+
+    struct SchedulerHarness {
+        _directory: tempfile::TempDir,
+        _database: Database,
+        downloads: DownloadRepository,
+        phase4: Phase4Repository,
+        task: DownloadTask,
+        http: Arc<HttpEngine>,
+        worker: Arc<WorkerEngines>,
+        _events: EventBusReceiver,
+    }
+
+    fn start_scheduler_server() -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else {
+                    continue;
+                };
+                let mut request = Vec::new();
+                let mut buffer = [0_u8; 2_048];
+                loop {
+                    match stream.read(&mut buffer) {
+                        Ok(0) | Err(_) => break,
+                        Ok(read) => {
+                            request.extend_from_slice(&buffer[..read]);
+                            if request.windows(4).any(|window| window == b"\r\n\r\n")
+                                || request.len() > 16_384
+                            {
+                                break;
+                            }
+                        }
+                    }
+                }
+                let is_head = request.starts_with(b"HEAD ");
+                let body = vec![7_u8; 1_024];
+                let headers = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\nETag: \"scheduler-v1\"\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                if stream.write_all(headers.as_bytes()).is_err() {
+                    continue;
+                }
+                if !is_head {
+                    let _ = stream.write_all(&body);
+                }
+            }
+        });
+        format!("http://{address}")
+    }
+
+    async fn scheduler_harness(
+        source: String,
+        with_active_task: bool,
+        bandwidth_limit_bps: u64,
+    ) -> SchedulerHarness {
+        let directory = tempfile::tempdir().unwrap();
+        let database = Database::connect(":memory:").await.unwrap();
+        let downloads = DownloadRepository::new(database.clone());
+        let phase4 = Phase4Repository::new(database.clone());
+        let mut queue = Queue::new("Scheduler integration").unwrap();
+        queue.max_concurrent = Some(1);
+        queue.bandwidth_limit_bps = bandwidth_limit_bps;
+        phase4.create_queue(&queue).await.unwrap();
+
+        let mut failed = DownloadTask::new(
+            "file",
+            source.clone(),
+            DownloadProtocol::Http,
+            directory.path(),
+        )
+        .unwrap();
+        failed.status = DownloadStatus::Failed;
+        downloads.insert_task(&failed).await.unwrap();
+        let failed_position = if with_active_task { 1 } else { 0 };
+        phase4
+            .put_queue_item(&QueueItem::new(
+                failed.id,
+                queue.id,
+                failed_position,
+            ))
+            .await
+            .unwrap();
+
+        if with_active_task {
+            let mut active = DownloadTask::new(
+                "active",
+                source,
+                DownloadProtocol::Http,
+                directory.path(),
+            )
+            .unwrap();
+            active.status = DownloadStatus::Downloading;
+            downloads.insert_task(&active).await.unwrap();
+            phase4
+                .put_queue_item(&QueueItem::new(active.id, queue.id, 0))
+                .await
+                .unwrap();
+        }
+
+        let (bus, events) = bounded_event_channel(256);
+        let http = HttpEngine::with_defaults(DownloadsConfig::default(), None, bus).unwrap();
+        let mut queued = failed.clone();
+        queued.status = DownloadStatus::Queued;
+        http.create_task(queued).await.unwrap();
+        if with_active_task {
+            let active = downloads
+                .list_tasks()
+                .await
+                .unwrap()
+                .into_iter()
+                .find(|task| task.id != failed.id && task.status.is_active())
+                .unwrap();
+            let mut queued = active;
+            queued.status = DownloadStatus::Queued;
+            http.create_task(queued).await.unwrap();
+        }
+        let worker = Arc::new(WorkerEngines::new(http.clone(), None).unwrap());
+        SchedulerHarness {
+            _directory: directory,
+            _database: database,
+            downloads,
+            phase4,
+            task: failed,
+            http,
+            worker,
+            _events: events,
+        }
     }
 
     #[test]
@@ -646,5 +786,75 @@ mod tests {
         assert!(!plan.starts.contains(&waiting));
         assert!(plan.starts.contains(&independent_start));
         assert!(plan.rates[&independent_start] > 0);
+    }
+
+    #[tokio::test]
+    async fn failed_retry_respects_queue_concurrency_before_engine_resume() {
+        let harness = scheduler_harness("http://127.0.0.1:9/file".to_owned(), true, 0)
+            .await;
+        let error = resume_task(
+            &harness.worker,
+            harness.task.id,
+            &[],
+            &harness.downloads,
+            &harness.phase4,
+            2,
+        )
+        .await
+        .unwrap_err();
+        assert!(error.contains("concurrency"), "{error}");
+        assert_eq!(
+            harness.http.inspect(harness.task.id).await.unwrap().status,
+            DownloadStatus::Queued
+        );
+    }
+
+    #[tokio::test]
+    async fn scheduled_failed_resume_runs_through_queue_aware_engine_path() {
+        let mut harness = scheduler_harness(start_scheduler_server(), false, 1_000_000).await;
+        let schedule = Schedule::new(
+            ScheduleTarget::Task(harness.task.id),
+            ScheduleAction::Resume,
+            Timestamp::from_unix_millis(1),
+            "UTC",
+        )
+        .unwrap();
+        harness.phase4.create_schedule(&schedule).await.unwrap();
+        let mut schedules = vec![schedule];
+
+        run_due_schedules(
+            &mut schedules,
+            Timestamp::now(),
+            &harness.worker,
+            &[],
+            &harness.downloads,
+            &harness.phase4,
+            2,
+        )
+        .await
+        .unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let current = harness.http.inspect(harness.task.id).await.unwrap();
+            if current.status == DownloadStatus::Completed {
+                break;
+            }
+            assert_ne!(current.status, DownloadStatus::Failed, "{:?}", current.error);
+            assert!(Instant::now() < deadline, "scheduled retry did not finish");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(
+            harness.http.task_rate_limit(harness.task.id).await.unwrap(),
+            1_000_000
+        );
+        assert!(schedules[0].last_run_at.is_some());
+        assert!(
+            harness.phase4.list_schedules().await.unwrap()[0]
+                .last_run_at
+                .is_some()
+        );
+        let bytes = std::fs::read(harness._directory.path().join("file")).unwrap();
+        assert_eq!(bytes, vec![7_u8; 1_024]);
     }
 }
