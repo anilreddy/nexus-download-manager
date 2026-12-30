@@ -1,8 +1,17 @@
 name: Temporary Phase 6 dependency updater
 on:
+  push:
+    paths:
+      - Cargo.toml
+      - Cargo.lock
+      - vendor/rqbit/**
+      - .github/workflows/update-phase6-deps.yml
   workflow_dispatch:
 permissions:
   contents: write
+concurrency:
+  group: phase6-deps-${{ github.ref }}
+  cancel-in-progress: false
 jobs:
   update:
     runs-on: ubuntu-24.04
@@ -20,6 +29,8 @@ jobs:
           cargo metadata --locked --no-deps --format-version 1 > /dev/null
       - name: Commit locked dependency updates
         run: |
+          git fetch origin "$GITHUB_REF_NAME"
+          git rebase --autostash "origin/$GITHUB_REF_NAME"
           git add Cargo.lock Cargo.toml
           if ! git diff --cached --quiet; then
             git config user.name "Arena Phase 6 Dependency Updater"
