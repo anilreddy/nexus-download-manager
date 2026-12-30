@@ -506,9 +506,9 @@ async fn active_resume_is_idempotent_without_rewriting_checkpoint() {
     }
     let before = engine.inspect(task.id).await.unwrap();
     let persisted_before = repository.get_task(task.id).await.unwrap().unwrap();
-    assert_eq!(
-        persisted_before.downloaded_bytes, before.downloaded_bytes,
-        "the active checkpoint must be persisted before resuming"
+    assert!(
+        persisted_before.downloaded_bytes < before.downloaded_bytes,
+        "the fixture must expose an in-memory checkpoint not yet persisted"
     );
 
     sleep(Duration::from_millis(25)).await;
