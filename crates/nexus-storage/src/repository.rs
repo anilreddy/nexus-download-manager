@@ -148,7 +148,7 @@ impl TaskRow {
         let server_connection_limit = task
             .resume
             .server_connection_limit
-            .map(|limit| sqlite_u64(limit, "server_connection_limit"))
+            .map(|limit| sqlite_u64(u64::from(limit), "server_connection_limit"))
             .transpose()?;
         Ok(Self {
             id: task.id.to_string(),
