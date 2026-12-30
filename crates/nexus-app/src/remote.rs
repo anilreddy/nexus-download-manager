@@ -729,11 +729,12 @@ mod tests {
         ] {
             let mut task = DownloadTask::new(
                 "file.bin",
-                source,
+                "https://example.com/file.bin",
                 nexus_core::DownloadProtocol::Https,
                 "/tmp",
             )
             .unwrap();
+            task.source_uri = source.to_owned();
             task.resume.strict_network = false;
             let mut tasks = vec![task];
             assert!(
