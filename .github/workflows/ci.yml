@@ -317,7 +317,38 @@ jobs:
             libasound2-dev vulkan-validationlayers libvulkan1 mesa-vulkan-drivers
 
       - name: Clippy the optional Rust supervisor
-        run: cargo clippy -p nexus-app --all-targets --features blood-engine -- -D warnings
+        shell: bash
+        run: |
+          set +e
+          cargo clippy -p nexus-app --all-targets --features blood-engine --message-format=json -- -D warnings \
+            > "$RUNNER_TEMP/blood-clippy.log" 2>&1
+          status=$?
+          set -e
+          cat "$RUNNER_TEMP/blood-clippy.log"
+          if [[ $status -ne 0 ]]; then
+            python3 - "$RUNNER_TEMP/blood-clippy.log" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          index = 0
+          for line in Path(sys.argv[1]).read_text(errors="replace").splitlines():
+              try:
+                  record = json.loads(line)
+              except json.JSONDecodeError:
+                  continue
+              if record.get("reason") != "compiler-message":
+                  continue
+              diagnostic = record.get("message", {})
+              if diagnostic.get("level") not in ("error", "warning"):
+                  continue
+              text = diagnostic.get("rendered") or diagnostic.get("message") or str(diagnostic)
+              escaped = text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+              print(f"::error title=Blood Rust supervisor {index:02d}::{escaped[:3000]}")
+              index += 1
+          PY
+          fi
+          exit "$status"
 
       - name: Test Blood lifecycle, protocol, cleanup, and overhead
         shell: bash
