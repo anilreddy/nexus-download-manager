@@ -80,6 +80,13 @@ jobs:
           fi
           mkdir -p "$HOME/.local/bin"
           install -m 0755 "$binary" "$HOME/.local/bin/blood"
+          std_store="$(find "$tools/unpacked" -maxdepth 4 -type d -name std-store | head -n 1)"
+          if [ -z "$std_store" ]; then
+            echo "::error title=Blood standard library missing::The pinned release archive does not contain the std-store required by this compiler."
+            find "$tools/unpacked" -maxdepth 3 -type d | head -n 40
+            exit 1
+          fi
+          echo "BLOOD_STD_STORE=$std_store" >> "$GITHUB_ENV"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Confirm the toolchain before any check
@@ -93,8 +100,8 @@ jobs:
 
       - name: Load the pinned workspace and standard library
         working-directory: ${{ env.WORKSPACE_DIR }}
-        # A fresh runner has no Blood store. `blood check` does not populate it; load the
-        # workspace first so standard-library services and prelude names resolve.
+        # The compiler release ships a precompiled std-store separately from the binary.
+        # The install step exposes its extracted path through BLOOD_STD_STORE.
         run: blood load .
 
       - name: Type-check the workspace
