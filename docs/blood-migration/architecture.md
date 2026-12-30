@@ -9,7 +9,7 @@
 5. Status snapshots are authoritative. Events are bounded, lossy wake-up hints.
 6. No task changes provider after creation. Recovery uses the provider recorded in app-owned metadata only after a future schema decision; Phase 0 makes no schema change.
 7. Fail closed before task creation. Do not silently retry an already-started Blood transfer in Rust, because duplicate writers could corrupt a file.
-8. No cross-language mechanism is implemented until toolchain and ABI gates pass.
+8. Cross-language mechanisms stay narrow, versioned, bounded, and outside transfer data paths until target-specific gates pass.
 
 ## Target logical architecture
 
@@ -23,17 +23,16 @@ flowchart LR
     APP --> CONTRACT[Stable engine contract]
     CONTRACT --> RHTTP[Rust HTTP adapter\ndefault]
     CONTRACT --> RTORRENT[Rust librqbit adapter\ndefault]
-    CONTRACT -. feature flag + explicit opt-in .-> BHTTP[Blood HTTP prototype\ndisabled]
+    APP -. compile feature + executable opt-in .-> BFOUND[Blood lifecycle foundation\nchild process, no downloads]
     RHTTP --> FILES[Validated file paths / outputs]
     RTORRENT --> FILES
-    BHTTP -. only after ABI proof .-> FILES
     RHTTP -. advisory events .-> APP
     RTORRENT -. advisory events .-> APP
-    BHTTP -. advisory events .-> APP
+    BFOUND -. bounded JSON responses/events .-> APP
     APP -->|latest snapshot| UI
 ```
 
-The dotted Blood edges are design placeholders, not current code.
+The Blood lifecycle edge is implemented in Phase 1 but has no task/data/file edge. A future Blood HTTP provider remains a design placeholder.
 
 ## Ownership split
 
@@ -74,15 +73,23 @@ The dotted Blood edges are design placeholders, not current code.
 | Option | Benefits | Costs/risks | Decision |
 |---|---|---|---|
 | Separate local HTTP service | Language-neutral and process isolation | New authenticated service, ports, serialization, lifecycle, duplicate remote surface and file-handle problems | Reject for initial integration |
-| Child process over stdio | Better crash isolation; portable executable shape | Framing, backpressure, cancellation, path authority, process supervision and packaging | Keep only as fallback if FFI is unsafe/unavailable |
-| In-process C ABI shared library | Lowest command latency; official Blood supports C exports and shared libraries on documented desktop targets | ABI safety, Blood runtime/trap handling, unload/versioning and platform packaging must be proven | Preferred experiment after gates, not yet selected for production |
+| Child process over stdio | Better crash isolation; portable executable shape | Framing, backpressure, cancellation, path authority, process supervision and packaging | Selected for the Phase 1 no-file foundation; bounded protocol and forced cleanup are tested |
+| In-process C ABI shared library | Lowest command latency; official Blood supports C exports and shared libraries on documented desktop targets | ABI safety, Blood runtime/trap handling, unload/versioning and platform packaging must be proven | Deferred; no transfer data path exists and measured control-plane latency does not yet justify ABI risk |
 | Rust calling a Blood static library | Simple deployment where supported | No documented Windows staticlib and no macOS x64 staticlib | Not cross-platform enough |
 | Reimplement app/database in Blood | Removes boundary | Violates incremental scope and risks working UI/storage/release paths | Reject |
 | Rust TLS callbacks into Blood transfer logic | Keeps audited TLS | Complex ownership/cancellation callback surface; may erase migration value | Do not add without measurements showing a clear benefit |
 
-## Why no bridge in Phase 0
+## Why Phase 0 had no bridge
 
-A bridge is justified only when both sides can be built and a concrete data flow exists. The audit environment could not execute Blood, Blood's official TLS is unsuitable for production, and no Phase 0 Blood implementation needs app data. Adding an ABI now would freeze untested layouts and error semantics while introducing packaging obligations. The language-neutral contract is sufficient design work.
+A bridge was justified only when both sides could be built and a concrete data flow existed. The Phase 0 audit environment could not execute Blood, Blood's official TLS was unsuitable for production, and no Phase 0 Blood implementation needed app data. Adding an ABI then would have frozen untested layouts and error semantics.
+
+## Phase 1 physical runtime
+
+The app-facing semantic contract is transport-neutral, but the implemented Blood foundation is one supervised child process owned by the app worker. It is compiled only with `nexus-app/blood-engine` and starts only when `NEXUS_BLOOD_ENGINE_BIN` supplies an executable. Missing configuration means disabled, not fallback initialization. The process has only Blood's `.Stdio` capability.
+
+Rust sends one bounded JSON command and waits for matching advisory events plus one authoritative response before issuing another command. It validates contract major, provider ID/version, canonical request UUID, message kind, size, state, and error shape. Timeout, EOF, malformed output, identity mismatch, or rejection fails the command. Shutdown is acknowledged, stdin closes, and Rust waits for process exit; timeout/drop kills the child. No task, URL, path, credential, file byte, or SQLite value crosses this Phase 1 boundary.
+
+This process is deliberately not registered in `EngineRegistry`, so production routing cannot select it. `nexus_core::CoexistingDownloadEngine` and its Rust adapter prove the create/start split independently while existing engines and persistence remain unchanged.
 
 ## Provider selection
 
@@ -129,11 +136,4 @@ Current Rust engines directly use `DownloadRepository`. Removing that in one cha
 
 ## Feature flag requirements
 
-A future flag must be:
-
-- absent or false by default;
-- developer/experimental, not silently enabled by config migration;
-- scoped to HTTP fixture tasks at first;
-- ignored when the provider binary/library is missing or version-incompatible;
-- excluded from release packaging until platform gates pass;
-- visible in diagnostics and task inspection, but never include secrets.
+The Phase 1 compile feature is absent by default and developer-only. Even when compiled, the provider stays disabled without the executable environment opt-in. A missing or incompatible explicitly configured process produces a safe availability error while Rust engines continue. The executable is excluded from release packaging and beta workflows. Because Phase 1 has no Blood tasks, provider identity appears only in structured runtime diagnostics/protocol; task inspection and persistent provider selection are Phase 2 work.

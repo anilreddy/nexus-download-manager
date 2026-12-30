@@ -1,0 +1,79 @@
+/// Bounded, versioned control protocol shared with the NEXUS Rust host.
+namespace nexus_blood
+
+pub const CONTRACT_MAJOR: u32 = 0u32
+pub const CONFIG_VERSION: u32 = 1u32
+pub const PROVIDER_ID: str = "blood-foundation"
+pub const PROVIDER_VERSION: str = "0.1.0+blood.0.0.28"
+pub const NIL_REQUEST_ID: str = "00000000-0000-0000-0000-000000000000"
+pub const MAX_COMMAND_BYTES: u64 = 65_536u64
+
+/// One host request. Phase 1 intentionally accepts runtime-control operations only; download
+/// creation is not exposed until the Phase 2 HTTP implementation is real.
+@derive(std.Json, std.Eq, std.Show)
+@std.Json(deny_unknown_fields: true)
+pub struct Command {
+    pub contract_major: u32
+    pub request_id: str
+    pub operation: str
+    pub config_version: u32 = CONFIG_VERSION
+    pub log_level: str = "error"
+}
+
+/// Uniform newline-delimited JSON emitted for both responses and advisory events. Events are hints;
+/// the host confirms state using a response or a later `get_status` request.
+@derive(std.Json, std.Eq, std.Show)
+@std.Json(deny_unknown_fields: true)
+pub struct WireMessage {
+    pub contract_major: u32
+    pub request_id: str
+    pub message_type: str
+    pub outcome: str
+    pub ok: bool
+    pub provider_id: str
+    pub provider_version: str
+    pub state: str
+    pub revision: u64
+    pub commands_processed: u64
+    pub events_emitted: u64
+    pub error_code: str
+    pub error_message: str
+    pub retryable: bool
+}
+
+/// A canonical lowercase UUID is the only request identifier accepted on the wire.
+pub fn valid_request_id(id: str) -> bool {
+    try {
+        let parsed: std.Uuid = std.Uuid.parse(id)?
+        std.Uuid.text(parsed) == id
+    } catch {
+        std.Malformed { .. } => false,
+    }
+}
+
+pub fn decode_command(line: str) -> Command fails { std.json.Bad } {
+    std.json.decode<Command>(line)?
+}
+
+pub fn encode_message(message: WireMessage) -> str {
+    std.json.encode<WireMessage>(message)
+}
+
+pub fn empty_message(request_id: str, message_type: str, outcome: str, ok: bool) -> WireMessage {
+    WireMessage {
+        contract_major: CONTRACT_MAJOR,
+        request_id,
+        message_type,
+        outcome,
+        ok,
+        provider_id: PROVIDER_ID,
+        provider_version: PROVIDER_VERSION,
+        state: "uninitialized",
+        revision: 0u64,
+        commands_processed: 0u64,
+        events_emitted: 0u64,
+        error_code: "",
+        error_message: "",
+        retryable: false,
+    }
+}

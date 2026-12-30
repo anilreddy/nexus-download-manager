@@ -1,0 +1,130 @@
+namespace nexus_blood
+
+priv fn command(operation: str) -> Command {
+    Command {
+        contract_major: CONTRACT_MAJOR,
+        request_id: "018f3b66-5b7a-7d1a-8f47-6d3f01d2b9a4",
+        operation,
+    }
+}
+
+priv fn initialize_ready(mut engine: Engine) -> CommandResult {
+    engine.handle(command("initialize"))
+}
+
+test "initialization emits initializing and ready before its response" {
+    let engine = Engine.new()
+    let result = initialize_ready(mut engine)
+    assert result.messages.len() == 3u64
+    assert result.messages[0].message_type == "event"
+    assert result.messages[0].state == "initializing"
+    assert result.messages[1].message_type == "event"
+    assert result.messages[1].state == "ready"
+    assert result.messages[2].message_type == "response"
+    assert result.messages[2].outcome == "applied"
+    assert result.messages[2].ok
+    assert engine.state is .Ready
+    assert engine.revision == 2u64
+}
+
+test "repeated initialization is idempotent" {
+    let engine = Engine.new()
+    let _ = initialize_ready(mut engine)
+    let again = initialize_ready(mut engine)
+    assert again.messages.len() == 1u64
+    assert again.messages[0].outcome == "already_applied"
+    assert again.messages[0].state == "ready"
+    assert engine.revision == 2u64
+}
+
+test "invalid configuration fails closed" {
+    let engine = Engine.new()
+    let bad = command("initialize")
+    bad.config_version = 99u32
+    let result = engine.handle(bad)
+    assert engine.state is .Failed
+    assert result.messages.len() == 3u64
+    assert result.messages[1].state == "failed"
+    assert result.messages[2].error_code == "invalid_config"
+    assert !result.messages[2].retryable
+}
+
+test "invalid command and unsupported download operations are distinct" {
+    let engine = Engine.new()
+    let _ = initialize_ready(mut engine)
+    let unknown = engine.handle(command("not_an_operation"))
+    assert unknown.messages[0].error_code == "invalid_command"
+    let download = engine.handle(command("create_download"))
+    assert download.messages[0].error_code == "unsupported_capability"
+    assert engine.state is .Ready
+}
+
+test "runtime cancellation and shutdown are explicit transitions" {
+    let engine = Engine.new()
+    let _ = initialize_ready(mut engine)
+    let cancelled = engine.handle(command("cancel"))
+    assert cancelled.messages.len() == 3u64
+    assert cancelled.messages[0].state == "cancelling"
+    assert cancelled.messages[1].state == "cancelled"
+    assert engine.state is .Cancelled
+    let repeated = engine.handle(command("cancel"))
+    assert repeated.messages[0].outcome == "already_applied"
+    let stopped = engine.handle(command("shutdown"))
+    assert stopped.should_exit
+    assert stopped.messages[0].state == "shutting_down"
+    assert engine.state is .ShuttingDown
+}
+
+test "protocol requires canonical lowercase UUIDs and exact contract version" {
+    assert valid_request_id("018f3b66-5b7a-7d1a-8f47-6d3f01d2b9a4")
+    assert !valid_request_id("018F3B66-5B7A-7D1A-8F47-6D3F01D2B9A4")
+    assert !valid_request_id("not-a-uuid")
+
+    let engine = Engine.new()
+    let bad_id = command("initialize")
+    bad_id.request_id = "not-a-uuid"
+    let id_result = engine.handle(bad_id)
+    assert id_result.messages[0].error_code == "invalid_argument"
+    assert id_result.messages[0].request_id == NIL_REQUEST_ID
+
+    let bad_contract = command("initialize")
+    bad_contract.contract_major = 9u32
+    let contract_result = engine.handle(bad_contract)
+    assert contract_result.messages[0].error_code == "contract_mismatch"
+}
+
+test "wire codec round trips structured commands and responses" {
+    let raw = r#"{"contract_major":0,"request_id":"018f3b66-5b7a-7d1a-8f47-6d3f01d2b9a4","operation":"probe","config_version":1,"log_level":"off"}"#
+    let decoded = decode_command(raw)?
+    assert decoded.operation == "probe"
+    assert decoded.log_level == "off"
+    let message = empty_message(decoded.request_id, "response", "applied", true)
+    let encoded = encode_message(message)
+    let roundtrip = std.json.decode<WireMessage>(encoded)?
+    assert roundtrip.request_id == decoded.request_id
+    assert roundtrip.provider_id == PROVIDER_ID
+    assert roundtrip.ok
+}
+
+test "captured stdio delivers events, responses, malformed errors, and shutdown" {
+    provide { std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.feed_text("not-json\n")
+        std.sys.Stdio.Capture.feed_text("${std.json.encode(command("initialize"))}\n")
+        std.sys.Stdio.Capture.feed_text("${std.json.encode(command("probe"))}\n")
+        std.sys.Stdio.Capture.feed_text("${std.json.encode(command("shutdown"))}\n")
+        serve()?
+        let lines = std.sys.Stdio.Capture.stdout_text()?.lines()
+        assert lines.len() == 7u64
+        let malformed = std.json.decode<WireMessage>(lines[0])?
+        assert malformed.error_code == "invalid_command"
+        let init_event = std.json.decode<WireMessage>(lines[1])?
+        assert init_event.message_type == "event" && init_event.state == "initializing"
+        let probe = std.json.decode<WireMessage>(lines[4])?
+        assert probe.message_type == "response" && probe.ok && probe.state == "ready"
+        let shutdown_event = std.json.decode<WireMessage>(lines[5])?
+        assert shutdown_event.state == "shutting_down"
+        let shutdown_response = std.json.decode<WireMessage>(lines[6])?
+        assert shutdown_response.ok
+        assert std.sys.Stdio.Capture.stderr_bytes().is_empty()
+    }
+}

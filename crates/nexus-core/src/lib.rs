@@ -15,6 +15,7 @@ pub mod phase4;
 pub mod phase4_schedule;
 pub mod phase5;
 pub mod phase6;
+pub mod provider;
 pub mod queue;
 pub mod scheduler;
 pub mod services;
@@ -60,6 +61,11 @@ pub use phase6::{
     MAX_RULE_ACTIONS, Phase6Error, REMOTE_BACKUP_VERSION, RemoteBackup, RemoteBackupDownload,
     RemoteBackupPreview, RemoteRule, RemoteRuleAction, RemoteRuleAuditEntry, RemoteRuleEvaluation,
     RemoteRuleMatcher, RemoteRuleNotification, builtin_extension_manifests, evaluate_remote_rules,
+};
+pub use provider::{
+    CoexistingDownloadEngine, EngineProviderState, ProviderCommandOutcome, ProviderError,
+    ProviderShutdownReport, ProviderTaskSnapshot, ProviderTaskStatistics,
+    RustEngineProviderAdapter,
 };
 pub use queue::DownloadQueue;
 pub use scheduler::{Scheduler, SchedulerError};

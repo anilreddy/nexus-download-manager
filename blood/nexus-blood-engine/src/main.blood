@@ -1,0 +1,64 @@
+/// NEXUS Blood foundation process: bounded newline-delimited JSON over stdin/stdout.
+namespace nexus_blood
+
+priv fn malformed_message() -> WireMessage {
+    let message = empty_message(NIL_REQUEST_ID, "response", "rejected", false)
+    message.error_code = "invalid_command"
+    message.error_message = "command must be valid bounded JSON"
+    message
+}
+
+priv fn emit(message: WireMessage) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("${encode_message(message)}\n")?
+}
+
+priv fn log_state(engine: Engine) needs { std.sys.Stdio } {
+    if engine.log_level == "info" {
+        std.sys.Stdio.eprintln("nexus-blood-engine: state=${engine.state.name()} revision=${engine.revision}")
+    }
+}
+
+/// Serves commands until EOF or an acknowledged shutdown. Kept public for deterministic captured
+/// stdio tests; the package entry point is `main` below.
+pub fn serve() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.io.TooLong } {
+    let reader = std.io.StdinLineReader.new(std.io.Options.bounded(MAX_COMMAND_BYTES))
+    let engine = Engine.new()
+    loop {
+        let .Some(line) = reader.next_line()? else { break }
+        if line.is_empty() { continue }
+        let decoded: Option<Command> = try { .Some(decode_command(line)?) } catch {
+            std.json.Bad { .. } => .None,
+        }
+        let .Some(command) = move decoded else {
+            emit(malformed_message())?
+            continue
+        }
+        let result = engine.handle(command)
+        let should_exit: bool = result.should_exit
+        for message in result.messages {
+            emit(message)?
+        }
+        log_state(engine)
+        if should_exit { break }
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    try {
+        serve()?
+        0u8
+    } catch {
+        std.io.TooLong { .. } => {
+            std.sys.Stdio.eprintln("nexus-blood-engine: command exceeded the configured byte limit")
+            2u8
+        }
+        std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("nexus-blood-engine: command input was not UTF-8")
+            2u8
+        }
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("nexus-blood-engine: control channel I/O failed")
+            1u8
+        }
+    }
+}

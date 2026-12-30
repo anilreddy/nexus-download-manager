@@ -1,0 +1,9 @@
+Package {
+    name: "nexus-blood-engine"
+    version: "0.1.0"
+    src: "."
+    entry: "nexus_blood.main"
+    toolchain: "0.0.28"
+    caps: [.Stdio]
+    test_caps: [.Stdio]
+}

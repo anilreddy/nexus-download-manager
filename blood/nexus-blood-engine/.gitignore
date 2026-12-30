@@ -1,0 +1,8 @@
+build/
+.blood/
+*.k2
+*.o
+*.so
+*.dylib
+*.dll
+*.exe

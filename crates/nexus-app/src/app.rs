@@ -1,3 +1,5 @@
+#[cfg(feature = "blood-engine")]
+use crate::blood_runtime::{BloodEngineEvent, BloodRuntime};
 use crate::{
     browser::{BrowserRuntime, DesktopBrowserHandler},
     engines::WorkerEngines,
@@ -503,7 +505,46 @@ async fn worker_session(
                 Some("Remote management could not start; no listener is exposed.".to_owned());
         }
     }
+    #[cfg(feature = "blood-engine")]
+    let (mut blood_runtime, mut blood_event_task) =
+        match BloodRuntime::start_from_environment().await {
+            Ok(Some((runtime, mut events))) => {
+                tracing::info!("optional Blood engine foundation initialized");
+                let event_task = tokio::spawn(async move {
+                    while let Some(BloodEngineEvent {
+                        request_id,
+                        outcome,
+                        state,
+                        revision,
+                    }) = events.recv().await
+                    {
+                        tracing::debug!(
+                            %request_id,
+                            %outcome,
+                            ?state,
+                            revision,
+                            "Blood engine advisory lifecycle event"
+                        );
+                    }
+                });
+                (Some(runtime), Some(event_task))
+            }
+            Ok(None) => {
+                tracing::debug!("optional Blood engine is disabled");
+                (None, None)
+            }
+            Err(error) => {
+                tracing::warn!(error = %error, "optional Blood engine initialization failed");
+                state.error = Some(
+                    "The optional Blood engine could not start; Rust downloads remain available."
+                        .to_owned(),
+                );
+                (None, None)
+            }
+        };
     if !publish_state(snapshots, &state) {
+        #[cfg(feature = "blood-engine")]
+        shutdown_optional_blood(&mut blood_runtime, &mut blood_event_task).await;
         remote_runtime.stop().await;
         let _ = engine.shutdown().await;
         database.close().await;
@@ -527,6 +568,8 @@ async fn worker_session(
                     let path = path.clone();
                     browser_runtime.stop();
                     remote_runtime.stop().await;
+                    #[cfg(feature = "blood-engine")]
+                    shutdown_optional_blood(&mut blood_runtime, &mut blood_event_task).await;
                     let _ = engine.shutdown().await;
                     database.close().await;
                     return WorkerSessionExit::Restore(path);
@@ -619,6 +662,8 @@ async fn worker_session(
     }
     browser_runtime.stop();
     remote_runtime.stop().await;
+    #[cfg(feature = "blood-engine")]
+    shutdown_optional_blood(&mut blood_runtime, &mut blood_event_task).await;
     let _ = engine.shutdown().await;
     database.close().await;
     tracing::info!("NEXUS worker shut down");
@@ -1206,6 +1251,22 @@ fn install_crash_diagnostics(diagnostics: DiagnosticLog) {
     });
 }
 
+#[cfg(feature = "blood-engine")]
+async fn shutdown_optional_blood(
+    runtime: &mut Option<BloodRuntime>,
+    event_task: &mut Option<tokio::task::JoinHandle<()>>,
+) {
+    if let Some(runtime) = runtime.as_mut()
+        && let Err(error) = runtime.shutdown().await
+    {
+        tracing::warn!(error = %error, "optional Blood engine did not shut down cleanly");
+    }
+    *runtime = None;
+    if let Some(task) = event_task.take() {
+        task.abort();
+    }
+}
+
 async fn next_command(
     commands: &mut mpsc::Receiver<UiCommand>,
     shutdown: &mut watch::Receiver<bool>,
@@ -1257,6 +1318,11 @@ fn load_configuration(paths: &LocalApplicationPaths) -> (UserSettings, Option<St
 fn ensure_default_directory(settings: &mut UserSettings) {
     if settings.default_directory.as_os_str().is_empty()
         && let Some(directory) = LocalFileSystem.default_download_directory()
+    {
+        settings.default_directory = directory;
+    }
+}
+ = LocalFileSystem.default_download_directory()
     {
         settings.default_directory = directory;
     }

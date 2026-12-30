@@ -1,6 +1,8 @@
 extern crate gpui_kit as gpui;
 
 mod app;
+#[cfg(feature = "blood-engine")]
+mod blood_runtime;
 mod browser;
 mod engines;
 mod notifications;

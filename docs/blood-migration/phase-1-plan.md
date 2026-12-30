@@ -2,6 +2,8 @@
 
 Phase 1 is a feasibility and contract-conformance phase, not a production engine rewrite.
 
+> Implementation note (2026-12-30): execution narrowed the Phase 1 deliverable to a real lifecycle/protocol foundation and explicitly prohibited fake or real transfer behavior. The no-network range/file primitive and first C ABI smoke proof below are therefore deferred, not simulated. The implemented supervised process decision, validation, platform limits, and Phase 2 gates are recorded in [phase-1-report.md](phase-1-report.md).
+
 ## Exit criteria
 
 Phase 1 is complete only when:

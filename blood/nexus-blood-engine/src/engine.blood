@@ -1,0 +1,262 @@
+/// Pure lifecycle state machine for the Phase 1 Blood runtime foundation.
+namespace nexus_blood
+
+@derive(Copy, std.Eq, std.Show)
+pub enum Lifecycle {
+    Uninitialized
+    Initializing
+    Ready
+    Running
+    Pausing
+    Paused
+    Resuming
+    Completed
+    Failed
+    Cancelling
+    Cancelled
+    ShuttingDown
+}
+
+pub fn Lifecycle.name(state: Lifecycle) -> str {
+    match state {
+        .Uninitialized => "uninitialized",
+        .Initializing => "initializing",
+        .Ready => "ready",
+        .Running => "running",
+        .Pausing => "pausing",
+        .Paused => "paused",
+        .Resuming => "resuming",
+        .Completed => "completed",
+        .Failed => "failed",
+        .Cancelling => "cancelling",
+        .Cancelled => "cancelled",
+        .ShuttingDown => "shutting_down",
+    }
+}
+
+pub struct Engine {
+    pub state: Lifecycle
+    pub revision: u64
+    pub commands_processed: u64
+    pub events_emitted: u64
+    pub log_level: str
+}
+
+pub fn Engine.new() -> Engine {
+    Engine {
+        state: .Uninitialized,
+        revision: 0u64,
+        commands_processed: 0u64,
+        events_emitted: 0u64,
+        log_level: "error",
+    }
+}
+
+pub struct CommandResult {
+    pub messages: Vec<WireMessage>
+    pub should_exit: bool
+}
+
+priv fn message_from_engine(
+    engine: Engine,
+    request_id: str,
+    message_type: str,
+    outcome: str,
+    ok: bool,
+) -> WireMessage {
+    let message = empty_message(request_id, message_type, outcome, ok)
+    message.state = engine.state.name()
+    message.revision = engine.revision
+    message.commands_processed = engine.commands_processed
+    message.events_emitted = engine.events_emitted
+    message
+}
+
+priv fn error_response(
+    engine: Engine,
+    request_id: str,
+    code: str,
+    message: str,
+    retryable: bool = false,
+) -> WireMessage {
+    let response = message_from_engine(engine, request_id, "response", "rejected", false)
+    response.error_code = code
+    response.error_message = message
+    response.retryable = retryable
+    response
+}
+
+priv fn state_event(mut engine: Engine, request_id: str) -> WireMessage {
+    engine.events_emitted += 1u64
+    message_from_engine(engine, request_id, "event", "state_changed", true)
+}
+
+priv fn transition(mut engine: Engine, request_id: str, next: Lifecycle, mut out: Vec<WireMessage>) {
+    engine.state = next
+    engine.revision += 1u64
+    out.push(state_event(mut engine, request_id))
+}
+
+priv fn accepted_log_level(level: str) -> bool {
+    level == "off" || level == "error" || level == "info"
+}
+
+priv fn initialize(mut engine: Engine, command: Command) -> CommandResult {
+    let out: Vec<WireMessage> = []
+    match engine.state {
+        .Uninitialized => {
+            transition(mut engine, command.request_id, .Initializing, mut out)
+            if command.config_version != CONFIG_VERSION {
+                transition(mut engine, command.request_id, .Failed, mut out)
+                out.push(error_response(
+                    engine,
+                    command.request_id,
+                    "invalid_config",
+                    "unsupported Blood engine configuration version",
+                ))
+                return CommandResult { messages: out, should_exit: false }
+            }
+            if !accepted_log_level(command.log_level) {
+                transition(mut engine, command.request_id, .Failed, mut out)
+                out.push(error_response(
+                    engine,
+                    command.request_id,
+                    "invalid_config",
+                    "log_level must be off, error, or info",
+                ))
+                return CommandResult { messages: out, should_exit: false }
+            }
+            engine.log_level = command.log_level
+            transition(mut engine, command.request_id, .Ready, mut out)
+            out.push(message_from_engine(engine, command.request_id, "response", "applied", true))
+            CommandResult { messages: out, should_exit: false }
+        }
+        .Ready => {
+            out.push(message_from_engine(engine, command.request_id, "response", "already_applied", true))
+            CommandResult { messages: out, should_exit: false }
+        }
+        _ => {
+            out.push(error_response(
+                engine,
+                command.request_id,
+                "invalid_state",
+                "engine cannot initialize from its current state",
+            ))
+            CommandResult { messages: out, should_exit: false }
+        }
+    }
+}
+
+priv fn probe(engine: Engine, command: Command) -> CommandResult {
+    let out: Vec<WireMessage> = []
+    if engine.state is .Ready {
+        out.push(message_from_engine(engine, command.request_id, "response", "applied", true))
+    } else {
+        out.push(error_response(
+            engine,
+            command.request_id,
+            "invalid_state",
+            "probe requires a ready engine",
+        ))
+    }
+    CommandResult { messages: out, should_exit: false }
+}
+
+priv fn status(engine: Engine, command: Command) -> CommandResult {
+    CommandResult {
+        messages: [message_from_engine(engine, command.request_id, "response", "applied", true)],
+        should_exit: false,
+    }
+}
+
+priv fn statistics(engine: Engine, command: Command) -> CommandResult {
+    // The uniform response carries bounded control-plane counters. Transfer statistics remain
+    // unavailable until a real transfer exists in Phase 2 and are never fabricated here.
+    status(engine, command)
+}
+
+priv fn cancel(mut engine: Engine, command: Command) -> CommandResult {
+    let out: Vec<WireMessage> = []
+    match engine.state {
+        .Ready => {
+            transition(mut engine, command.request_id, .Cancelling, mut out)
+            transition(mut engine, command.request_id, .Cancelled, mut out)
+            out.push(message_from_engine(engine, command.request_id, "response", "applied", true))
+        }
+        .Cancelled => {
+            out.push(message_from_engine(engine, command.request_id, "response", "already_applied", true))
+        }
+        _ => {
+            out.push(error_response(
+                engine,
+                command.request_id,
+                "invalid_state",
+                "engine cancellation requires ready or cancelled state",
+            ))
+        }
+    }
+    CommandResult { messages: out, should_exit: false }
+}
+
+priv fn shutdown(mut engine: Engine, command: Command) -> CommandResult {
+    let out: Vec<WireMessage> = []
+    if !(engine.state is .ShuttingDown) {
+        transition(mut engine, command.request_id, .ShuttingDown, mut out)
+    }
+    out.push(message_from_engine(engine, command.request_id, "response", "applied", true))
+    CommandResult { messages: out, should_exit: true }
+}
+
+/// Applies one validated runtime-control command. Phase 1 rejects download lifecycle operations
+/// explicitly instead of pretending that a downloader exists.
+pub fn Engine.handle(mut engine: Engine, command: Command) -> CommandResult {
+    engine.commands_processed += 1u64
+    if command.contract_major != CONTRACT_MAJOR {
+        return CommandResult {
+            messages: [error_response(
+                engine,
+                command.request_id,
+                "contract_mismatch",
+                "unsupported engine contract major version",
+            )],
+            should_exit: false,
+        }
+    }
+    if !valid_request_id(command.request_id) {
+        return CommandResult {
+            messages: [error_response(
+                engine,
+                NIL_REQUEST_ID,
+                "invalid_argument",
+                "request_id must be a canonical lowercase UUID",
+            )],
+            should_exit: false,
+        }
+    }
+    match command.operation {
+        "initialize" => initialize(mut engine, command),
+        "probe" => probe(engine, command),
+        "get_status" => status(engine, command),
+        "get_statistics" => statistics(engine, command),
+        "cancel" => cancel(mut engine, command),
+        "shutdown" => shutdown(mut engine, command),
+        "create_download" | "start" | "pause" | "resume" => CommandResult {
+            messages: [error_response(
+                engine,
+                command.request_id,
+                "unsupported_capability",
+                "download execution is intentionally unavailable in Phase 1",
+            )],
+            should_exit: false,
+        },
+        _ => CommandResult {
+            messages: [error_response(
+                engine,
+                command.request_id,
+                "invalid_command",
+                "unknown Blood engine control operation",
+            )],
+            should_exit: false,
+        },
+    }
+}

@@ -252,6 +252,79 @@ jobs:
             ${{ runner.temp }}/nexus-ui-smoke/
           if-no-files-found: warn
 
+  blood-foundation:
+    name: Blood 0.0.28 foundation · Linux x86_64
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install checksum-verified Blood toolchain
+        uses: anomalyco/blood/.github/actions/setup-blood@c3b7430d145ebedb7248e0b92a86780d14c8c211
+        with:
+          version: 0.0.28
+          token: ${{ github.token }}
+          working-directory: blood/nexus-blood-engine
+
+      - name: Verify the pinned Blood release digest
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(blood --version | grep -o '0\.0\.28' | head -1)" = "0.0.28"
+          gh api repos/anomalyco/blood/releases/tags/v0.0.28 \
+            --jq '.assets[] | select(.name == "blood-0.0.28-linux-x86_64.tar.gz") | .digest' \
+            | grep -Fx 'sha256:6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b'
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: Check, lint, test, and build the isolated Blood package
+        shell: bash
+        run: blood/nexus-blood-engine/scripts/check.sh
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.100.0'
+          components: rustfmt, clippy
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install Linux native dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang pkg-config cmake \
+            libfontconfig-dev libwayland-dev libwebkit2gtk-4.1-dev \
+            libxkbcommon-x11-dev libx11-xcb-dev libssl-dev libzstd-dev \
+            libasound2-dev vulkan-validationlayers libvulkan1 mesa-vulkan-drivers
+
+      - name: Clippy the optional Rust supervisor
+        run: cargo clippy -p nexus-app --all-targets --features blood-engine -- -D warnings
+
+      - name: Test Blood lifecycle, protocol, cleanup, and overhead
+        shell: bash
+        env:
+          NEXUS_BLOOD_ENGINE_BIN: ${{ github.workspace }}/blood/nexus-blood-engine/build/nexus-blood-engine
+        run: |
+          set -e -o pipefail
+          cargo test -p nexus-app --features blood-engine blood_runtime::tests -- --nocapture 2>&1 \
+            | tee "$RUNNER_TEMP/blood-foundation.log"
+          grep -F 'blood-foundation-overhead:' "$RUNNER_TEMP/blood-foundation.log"
+          {
+            echo '### Blood foundation validation and overhead'
+            grep -F 'blood-foundation-overhead:' "$RUNNER_TEMP/blood-foundation.log"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Build the app with the optional Blood supervisor
+        run: cargo build -p nexus-app --release --features blood-engine
+
+      - name: Upload Blood validation evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: blood-foundation-${{ github.run_id }}
+          path: ${{ runner.temp }}/blood-foundation.log
+          if-no-files-found: error
+
   security:
     name: Locked dependency advisory scan
     runs-on: ubuntu-24.04

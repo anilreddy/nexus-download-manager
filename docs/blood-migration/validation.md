@@ -1,5 +1,7 @@
 # Phase 0 validation report
 
+> Historical Phase 0 evidence. Phase 1 toolchain/runtime results are tracked in [phase-1-report.md](phase-1-report.md).
+
 - Validation date: 2026-12-30
 - NEXUS baseline: `d87da37816ef82ca008f119e5a74776eea1df58c`
 - Working branch: `arena/864ea375-nexus-download-manager` (the session-managed Phase 0 branch)
