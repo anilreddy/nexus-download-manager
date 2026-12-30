@@ -46,6 +46,23 @@ These are environment-specific observations, not external-network throughput
 claims. Segmentation did not improve throughput on loopback because the
 loopback link was not the bottleneck. No peak-RSS measurement was recorded.
 
+## Adaptive engine loopback measurements
+
+The dedicated benchmark target ran in
+[CI run 52696882551, Ubuntu job 163086704912](https://github.com/anilreddy/nexus-download-manager/actions/runs/52696882551/job/163086704912)
+on Rust 1.100.0 and Ubuntu 24.04:
+
+| Benchmark | Observation |
+|---|---:|
+| Single-stream, 8 MiB | 150.176 ms, 53.3 MiB/s |
+| Four-segment adaptive, 8 MiB | 130.737 ms, 61.2 MiB/s |
+| Pause after segmented progress | 26.433 ms |
+| Startup recovery, 1 incomplete task | 1.361 ms |
+
+These are single-run loopback observations, not external-network or
+production-performance claims. The pause fixture waits for actual segmented
+progress before measuring pause overhead.
+
 ## CI graphical smoke observation
 
 CI run [#58](https://github.com/anilreddy/nexus-download-manager/actions/runs/52225771649)
@@ -53,6 +70,13 @@ passed the Linux native graphical smoke step. The smoke test confirms the app
 can start, expose its window, capture a screenshot and exit after a close
 request. This does not validate interactive download controls or visual
 quality. The screenshot still requires human review.
+
+The latest adaptive-engine smoke run
+([CI run 52696882551, Ubuntu job 163086704912](https://github.com/anilreddy/nexus-download-manager/actions/runs/52696882551/job/163086704912))
+reported `startup_to_visible_window_ms: 532`,
+`shutdown_after_window_close_ms: 1287`, and `application_exit_code: 0`.
+This remains a startup/shutdown smoke check, not interactive settings or
+telemetry validation.
 
 ## Outstanding measurements
 
