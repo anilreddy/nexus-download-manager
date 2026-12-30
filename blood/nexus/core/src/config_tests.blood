@@ -50,13 +50,15 @@ test "the application name must not be empty" {
 }
 
 test "the concurrency ceiling is bounded and reported by field" {
-    let defaults = DownloadsConfig.default()
-    let zero = with_downloads(DownloadsConfig { max_concurrent_downloads: 0u64, ..defaults })
+    let zero_defaults = DownloadsConfig.default()
+    let zero = with_downloads(DownloadsConfig { max_concurrent_downloads: 0u64, ..zero_defaults })
     let issues = Config.issues(zero)
     assert issues.len() == 1u64
     assert issues[0u64].field == "downloads.max_concurrent_downloads"
 
-    let huge = with_downloads(DownloadsConfig { max_concurrent_downloads: 100u64, ..defaults })
+    // A struct update moves every field it does not name, so the second variant builds its own.
+    let huge_defaults = DownloadsConfig.default()
+    let huge = with_downloads(DownloadsConfig { max_concurrent_downloads: 100u64, ..huge_defaults })
     let huge_issues = Config.issues(huge)
     assert huge_issues.len() == 1u64
     assert huge_issues[0u64].field == "downloads.max_concurrent_downloads"
@@ -75,16 +77,17 @@ test "the segment ceiling may not exceed the global connection ceiling" {
 }
 
 test "timeouts must be positive and ordered" {
-    let defaults = DownloadsConfig.default()
-    let no_connect = with_downloads(DownloadsConfig { connect_timeout_ms: 0u64, ..defaults })
+    let connect_defaults = DownloadsConfig.default()
+    let no_connect = with_downloads(DownloadsConfig { connect_timeout_ms: 0u64, ..connect_defaults })
     let connect_issues = Config.issues(no_connect)
     assert connect_issues.len() == 1u64
     assert connect_issues[0u64].field == "downloads.connect_timeout_ms"
 
+    let inverted_defaults = DownloadsConfig.default()
     let inverted = with_downloads(DownloadsConfig {
         connect_timeout_ms: 5_000u64,
         request_timeout_ms: 1_000u64,
-        ..defaults
+        ..inverted_defaults
     })
     let inverted_issues = Config.issues(inverted)
     assert inverted_issues.len() == 1u64

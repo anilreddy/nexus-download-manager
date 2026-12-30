@@ -1,36 +1,21 @@
 /// A deterministic, end-to-end walkthrough of the foundation.
 namespace nexus.app;
 
-/// The second program of `nexus.app`: the same lifecycle as `main`, driven with the fixture
-/// provider instead of no provider.
+/// The same lifecycle as `main`, driven with the fixture provider instead of no provider.
 ///
-/// `blood run nexus.app.conformance_main` runs it. It needs no network, no filesystem, no clock
-/// and no randomness — the clock is fixed and identifiers come from a counter — so the same
-/// command prints the same events on every machine. That is what makes it usable as evidence
-/// that the foundation works, before the HTTP engine exists.
-pub fn conformance_main() -> u8 {
-    provide { std.sys.SystemStdio, std.sys.Clock.Fixed, nexus.engine.DownloadEngine.Memory } {
-        run_conformance()
-    }
-}
-
-/// Opens the log sink and runs the walkthrough.
-///
-/// A definition may not declare a need and satisfy it itself, so the sink is opened here and the
-/// walkthrough is a separate definition that declares `std.Log` among its needs. `run_conformance`
-/// therefore does not declare `std.Log` at all.
+/// `nexus.conformance` wires the hosts and calls this, and `conformance_tests` runs it under a
+/// captured sink. It needs no network, no filesystem, no environment and no wall clock — the
+/// stamp is fixed at `0` and identifiers come from a counter — so the same command prints the
+/// same events on every machine. That is what makes it usable as evidence that the foundation
+/// works, before the HTTP engine exists.
 pub fn run_conformance() -> u8 needs {
-    std.sys.Clock,
+    std.Log,
     std.sys.Stdio,
     nexus.engine.DownloadEngine,
     nexus.engine.MemoryControl,
 } {
-    let stamp: u64 = nexus.runtime.now_ms()
     let config = nexus.core.Config.default()
-    let code: u8 = provide { nexus.runtime.Stderr(config.logging) } {
-        walk_through(config, stamp)
-    }
-    code
+    walk_through(config, 0u64)
 }
 
 /// The walkthrough itself, against the fixture the root supplied.
@@ -51,7 +36,6 @@ fn walk_through(config: nexus.core.Config, at_ms: u64) -> u8 needs {
     let .Some(session) = started else { return EXIT_STARTUP }
 
     let code: u8 = {
-        session.ready()
         let provider: Option<nexus.core.ProviderInfo> = try {
             .Some(session.init_engine()?)
         } catch {
@@ -60,6 +44,7 @@ fn walk_through(config: nexus.core.Config, at_ms: u64) -> u8 needs {
                 .None
             }
         }
+        session.ready()
         if provider is .Some(info) {
             report_provider(info)
             run_steps(mut session)

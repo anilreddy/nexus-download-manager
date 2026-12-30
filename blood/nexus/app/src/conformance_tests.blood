@@ -4,29 +4,32 @@ namespace nexus.app;
 
 test "the conformance program walks one download from create to shutdown" {
     provide { std.sys.Stdio.Capture, std.sys.Clock.Fixed, nexus.engine.DownloadEngine.Memory } {
-        let code = run_conformance()
-        let text = std.sys.Stdio.Capture.stderr_text()?
+        // `run_conformance` declares `std.Log`, so the sink is wired here over the captured stream.
+        provide { nexus.runtime.Stderr(nexus.core.LoggingConfig.default()) } {
+            let code = run_conformance()
+            let text = std.sys.Stdio.Capture.stderr_text()?
 
-        assert code == EXIT_OK
-        assert text.contains("provider=nexus.memory/phase-1 contract=0.1 http=true https=false")
-        assert text.contains("step=create applied state=created revision=1")
-        assert text.contains("step=start applied state=running")
-        assert text.contains("step=progress applied state=running")
-        assert text.contains("step=complete applied state=completed")
-        assert text.contains("shutdown settleable=1 accepting=true")
+            assert code == EXIT_OK
+            assert text.contains("provider=nexus.memory/phase-1 contract=0.1 http=true https=false")
+            assert text.contains("step=create applied state=created revision=1")
+            assert text.contains("step=start applied state=running")
+            assert text.contains("step=progress applied state=running")
+            assert text.contains("step=complete applied state=completed")
+            assert text.contains("shutdown settleable=1 accepting=true")
 
-        // Six events: start, provider, create, start, one progress hint, shutdown. Nothing was
-        // dropped and the single hint was not coalesced away.
-        assert text.contains("events=6 dropped=0 coalesced=0")
-        assert text.contains("event application_started at=0")
-        assert text.contains("event engine_initialized at=0 nexus.memory/phase-1 contract=0.1")
-        assert text.contains("event download_created at=0 task=")
-        assert text.contains("event download_started at=0 task=")
-        assert text.contains("event download_progress at=0 task=")
-        assert text.contains("event application_shutdown at=0 user_request")
+            // Six events: start, provider, create, start, one progress hint, shutdown. Nothing was
+            // dropped and the single hint was not coalesced away.
+            assert text.contains("events=6 dropped=0 coalesced=0")
+            assert text.contains("event application_started at=0")
+            assert text.contains("event engine_initialized at=0 nexus.memory/phase-1 contract=0.1")
+            assert text.contains("event download_created at=0 task=")
+            assert text.contains("event download_started at=0 task=")
+            assert text.contains("event download_progress at=0 task=")
+            assert text.contains("event application_shutdown at=0 user_request")
 
-        // The sink wrote its own records through the same stderr stream.
-        assert text.contains("msg=application started")
-        assert text.contains("msg=application stopped")
+            // The sink wrote its own records through the same stderr stream.
+            assert text.contains("msg=application started")
+            assert text.contains("msg=application stopped")
+        }
     }
 }

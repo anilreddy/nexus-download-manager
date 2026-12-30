@@ -1,13 +1,13 @@
 /// `nexus.app`: the Blood-native application lifecycle.
 ///
-/// Two programs live here:
+/// The program and the lifecycle behind it:
 ///
 /// - `nexus.app.main` — the foundation bootstrap. It validates configuration, opens the log
 ///   sink, runs start-up and shutdown, and reports plainly that no download provider is compiled
 ///   into this build yet.
-/// - `nexus.app.conformance_main` — the same lifecycle driven end to end against the
-///   deterministic fixture provider, so the provider path is executable before the HTTP engine
-///   exists.
+/// - `run_conformance` — the same lifecycle driven end to end against the deterministic fixture
+///   provider. It is not a program: `nexus.conformance` owns the `main` that wires the hosts, and
+///   this package keeps the walkthrough so a plain `blood test` can drive it too.
 ///
 /// The package reads environment variables and the clock, and writes diagnostics to standard
 /// error; it opens no file and no socket.

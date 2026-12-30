@@ -86,8 +86,11 @@ list rather than a surprise:
 9. The exact `test_caps` a package must declare for a capability its *library* code needs but only
    a test instantiates (`nexus.runtime` needs `.Stdio` for its sink; it declares it in `caps` and
    in `test_caps`).
-10. Whether `blood run` can launch a non-`entry` function (`nexus.app.conformance_main`). It is
-    also reachable as a test, so the behaviour is verified either way.
+10. Whether a non-`entry` function can wire host layers. It cannot: `blood check` refuses
+    `provide { std.sys.SystemStdio, ... }` outside a package's `main` or a test root, so the
+    walkthrough lives in `nexus.app.run_conformance` and the program that runs it is
+    `nexus.conformance.main`. Whether `blood run` can still launch a non-`entry` function stays
+    open; the walkthrough is also reachable as a test, so the behaviour is verified either way.
 
 ## 5. Reproducing verification
 
@@ -98,7 +101,7 @@ blood check
 blood lint
 blood test
 blood run nexus.app                    # expect: provider=none, then a clean stop, exit 0
-blood run nexus.app.conformance_main   # expect: 4 steps applied, 6 events, exit 0
+blood run nexus.conformance            # expect: 4 steps applied, 6 events, exit 0
 blood build
 ```
 

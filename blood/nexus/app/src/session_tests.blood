@@ -122,9 +122,8 @@ test "the fixture drives one download through the session" {
     provide { std.sys.Stdio.Null, std.sys.Clock.Fixed, nexus.engine.DownloadEngine.Memory } {
         provide { nexus.runtime.Stderr(nexus.core.LoggingConfig.default()) } {
             let session = session()?
-            session.ready()
-
             let info = session.init_engine()?
+            session.ready()
             assert info.provider_id == "nexus.memory"
             assert info.is_compatible()
             match session.provider() {
@@ -185,8 +184,8 @@ test "cancelling applies the configured partial-output policy" {
         provide { nexus.runtime.Stderr(nexus.core.LoggingConfig.default()) } {
             let session = session()?
             assert session.config().downloads.delete_temp_on_cancel
-            session.ready()
             let _ = session.init_engine()?
+            session.ready()
             let registration = session.open_download(
                 .Http,
                 "http://fixture.invalid/file.bin",

@@ -19,7 +19,8 @@ them has not been validated for production use yet.
 | `nexus.core` | identifiers, protocol/state enums, structured errors, redaction, the create request and its validation, status/statistics snapshots, capabilities, configuration | none | — |
 | `nexus.engine` | the `DownloadEngine` service contract, command answers, shutdown reports, and two providers: the deterministic `Memory` fixture and the `Absent` default | none | `nexus.core` |
 | `nexus.runtime` | the event vocabulary, the bounded lossy event bus, shutdown coordination, the `std.Log` sink | `.Clock`, `.Stdio` | `nexus.core` |
-| `nexus.app` | the session lifecycle, `NEXUS_*` environment configuration, and the two programs (`main`, `conformance_main`) | `.Clock`, `.Env`, `.Stdio` | `nexus.core`, `nexus.engine`, `nexus.runtime` |
+| `nexus.app` | the session lifecycle and `NEXUS_*` environment configuration; owns the bootstrap `main` | `.Clock`, `.Env`, `.Stdio` | `nexus.core`, `nexus.engine`, `nexus.runtime` |
+| `nexus.conformance` | the deterministic end-to-end program over the fixture provider; owns the second `main` | `.Clock`, `.Stdio` | `nexus.app`, `nexus.core`, `nexus.engine`, `nexus.runtime` |
 
 Four packages, not ten. `blood/docs/phase1-storage-compatibility.md` and
 `blood/docs/phase1-desktop-ui-feasibility.md` explain why `storage`, `platform`, `ui`,
@@ -34,12 +35,12 @@ blood check          # type-check every member
 blood lint           # lint every member
 blood test           # run every *_tests.blood suite
 blood run nexus.app                    # foundation bootstrap: config → log sink → start → stop
-blood run nexus.app.conformance_main   # the same lifecycle over the deterministic fixture
+blood run nexus.conformance            # the same lifecycle over the deterministic fixture
 blood build nexus.app   # link the bootstrap program
 ```
 
 `nexus.app.main` reports `provider=none`: Phase 1 ships no transfer provider, and saying so is
-part of the deliverable. `nexus.app.conformance_main` runs the whole provider path — create,
+part of the deliverable. `nexus.conformance` runs the whole provider path — create,
 start, progress, complete, shutdown — against `DownloadEngine.Memory`, which transfers nothing but
 obeys every contract rule. Neither program touches the network, the filesystem beyond standard
 error, or a database.

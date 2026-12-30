@@ -13,8 +13,8 @@ pub const EXIT_STARTUP: u8 = 3u8;
 /// Phase 1 ships no download provider, so this program proves exactly what the foundation can
 /// prove today: environment configuration is loaded and validated, the log sink is wired, the
 /// session starts, publishes its events and stops cleanly. It says that no provider is compiled
-/// in instead of pretending to transfer anything. `nexus.app.conformance_main` runs the same
-/// lifecycle with the deterministic fixture so the provider path is exercised before Phase 2.
+/// in instead of pretending to transfer anything. `nexus.conformance` runs the same lifecycle
+/// with the deterministic fixture, so the provider path is exercised before Phase 2.
 pub fn main() -> u8 {
     provide { std.sys.SystemStdio, std.sys.SystemEnv, std.sys.Clock.Live } {
         run_foundation()

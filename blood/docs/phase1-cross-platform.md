@@ -56,7 +56,7 @@ The models contain the cross-platform decisions that are cheap now and expensive
 ## 5. What would move a host to "verified"
 
 A recorded green run of, on that host: `blood check`, `blood lint`, `blood test`,
-`blood run nexus.app.conformance_main` (byte-identical stderr across two runs), `blood build`.
+`blood run nexus.conformance` (byte-identical stderr across two runs), `blood build`.
 `.github/workflows/blood-ci.yml` runs exactly that on `ubuntu-24.04` first. macOS and Windows jobs
 are deliberately **not** added in this phase: an allow-failure job that nobody reads is worse than
 an honest "unverified", and Blood's own project status does not support the claim yet.

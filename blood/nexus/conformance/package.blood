@@ -1,0 +1,19 @@
+/// `nexus.conformance`: the deterministic end-to-end program.
+///
+/// It is a package of its own because only a package's `main` may wire host layers. The walkthrough
+/// itself stays in `nexus.app`, where a plain `blood test` drives the same code through a captured
+/// sink, so the program and the test cannot drift apart.
+///
+/// The package reads no environment variable, opens no file and no socket, and fixes the clock, so
+/// `blood run nexus.conformance` prints the same bytes on every machine.
+Package {
+    name: "nexus.conformance"
+    entry: "nexus.conformance.main"
+    caps: [.Clock, .Stdio]
+    deps: [
+        Dep { name: "nexus.core", caps: [] }
+        Dep { name: "nexus.engine", caps: [] }
+        Dep { name: "nexus.runtime", caps: [.Clock, .Stdio] }
+        Dep { name: "nexus.app", caps: [.Clock, .Env, .Stdio] }
+    ]
+}
