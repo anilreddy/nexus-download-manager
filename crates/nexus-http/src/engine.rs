@@ -266,9 +266,14 @@ impl HttpEngine {
         self.dynamic
             .retry_base_delay_ms
             .store(config.retry_base_delay_ms, Ordering::SeqCst);
-        self.global_limiter
-            .set_rate(config.global_speed_limit_bps);
-        let handles = self.handles.read().await.values().cloned().collect::<Vec<_>>();
+        self.global_limiter.set_rate(config.global_speed_limit_bps);
+        let handles = self
+            .handles
+            .read()
+            .await
+            .values()
+            .cloned()
+            .collect::<Vec<_>>();
         for handle in handles {
             handle
                 .per_download_limiter
@@ -775,8 +780,7 @@ impl HttpEngine {
             if chunk.is_empty() {
                 continue;
             }
-            self.acquire_chunk_limits(handle, chunk.len() as u64)
-                .await;
+            self.acquire_chunk_limits(handle, chunk.len() as u64).await;
             file.write_all(&chunk)
                 .await
                 .map_err(|error| HttpError::Io(error.to_string()))?;
@@ -1046,8 +1050,7 @@ impl HttpEngine {
             if chunk.is_empty() {
                 continue;
             }
-            self.acquire_chunk_limits(handle, chunk.len() as u64)
-                .await;
+            self.acquire_chunk_limits(handle, chunk.len() as u64).await;
             file.write_all(&chunk)
                 .await
                 .map_err(|error| HttpError::Io(error.to_string()))?;

@@ -78,9 +78,7 @@ impl TokenBucket {
             *remaining -= piece;
             return BucketStep::Consumed;
         }
-        let wait = Duration::from_secs_f64(
-            (piece as f64 - self.tokens) / self.rate_bps as f64,
-        );
+        let wait = Duration::from_secs_f64((piece as f64 - self.tokens) / self.rate_bps as f64);
         BucketStep::Wait(wait)
     }
 

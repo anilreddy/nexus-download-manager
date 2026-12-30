@@ -1203,13 +1203,7 @@ mod tests {
             task(other, DownloadStatus::Failed),
         ];
         assert_eq!(
-            plan_queue_retries_for_queue(
-                &[queue.clone()],
-                &items,
-                &tasks,
-                2,
-                queue.id,
-            ),
+            plan_queue_retries_for_queue(&[queue.clone()], &items, &tasks, 2, queue.id,),
             vec![failed]
         );
         assert!(plan_queue_starts(&[queue.clone()], &items, &tasks, 2).is_empty());
@@ -1217,14 +1211,8 @@ mod tests {
         let mut with_active = tasks;
         with_active[1].status = DownloadStatus::Downloading;
         assert!(
-            plan_queue_retries_for_queue(
-                &[queue.clone()],
-                &items,
-                &with_active,
-                2,
-                queue.id,
-            )
-            .is_empty()
+            plan_queue_retries_for_queue(&[queue.clone()], &items, &with_active, 2, queue.id,)
+                .is_empty()
         );
     }
 

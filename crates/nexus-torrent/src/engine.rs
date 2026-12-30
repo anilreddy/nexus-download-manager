@@ -1556,10 +1556,7 @@ mod tests {
             .unwrap()
             .unwrap()
             .unwrap();
-        assert_eq!(
-            limits.get_download_bps(),
-            NonZeroU32::new(1_000_000)
-        );
+        assert_eq!(limits.get_download_bps(), NonZeroU32::new(1_000_000));
     }
 
     #[test]

@@ -316,10 +316,7 @@ async fn queued_create_waits_for_scheduler_resume() {
         .set_task_rate_limit(task.id, 64 * 1_024)
         .await
         .unwrap();
-    assert_eq!(
-        engine.task_rate_limit(task.id).await.unwrap(),
-        64 * 1_024
-    );
+    assert_eq!(engine.task_rate_limit(task.id).await.unwrap(), 64 * 1_024);
 
     assert_eq!(
         engine.inspect(task.id).await.unwrap().status,
@@ -421,9 +418,7 @@ async fn pause_interrupts_a_tiny_queue_rate_wait_without_losing_bytes() {
         DownloadStatus::Paused,
         "pause remained stuck behind the tiny-rate limiter"
     );
-    assert!(
-        engine.inspect(task.id).await.unwrap().downloaded_bytes > 0
-    );
+    assert!(engine.inspect(task.id).await.unwrap().downloaded_bytes > 0);
 
     engine.set_task_rate_limit(task.id, 0).await.unwrap();
     engine.resume(task.id).await.unwrap();

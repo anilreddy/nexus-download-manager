@@ -2,8 +2,8 @@ use crate::engines::WorkerEngines;
 use nexus_core::{
     AllocationRequest, DownloadStatus, DownloadTask, Queue, QueueItem, QueueState, Schedule,
     ScheduleAction, ScheduleTarget, ScheduledOccurrence, Timestamp, allocate_bandwidth,
-    due_occurrence, plan_queue_resumes_for_queue, plan_queue_retries_for_queue,
-    plan_queue_starts, plan_queue_starts_for_queue,
+    due_occurrence, plan_queue_resumes_for_queue, plan_queue_retries_for_queue, plan_queue_starts,
+    plan_queue_starts_for_queue,
 };
 use nexus_storage::{DownloadRepository, Phase4Repository};
 use std::collections::{HashMap, HashSet};
@@ -237,10 +237,7 @@ pub async fn resume_task(
         .await
         .map_err(|error| error.to_string())?;
     for task in tasks {
-        if let Some(saved) = all_tasks
-            .iter_mut()
-            .find(|saved| saved.id == task.id)
-        {
+        if let Some(saved) = all_tasks.iter_mut().find(|saved| saved.id == task.id) {
             // Engine events and remote refreshes can make the worker snapshot
             // newer than SQLite. Prefer that snapshot for lifecycle decisions.
             *saved = task.clone();
@@ -301,13 +298,9 @@ pub async fn resume_task(
         }
         // Failed tasks use the engines' explicit retry path, but only after
         // the same global and per-queue concurrency budget has a free slot.
-        DownloadStatus::Failed => plan_queue_retries_for_queue(
-            &queues,
-            &items,
-            &all_tasks,
-            global_limit,
-            item.queue_id,
-        ),
+        DownloadStatus::Failed => {
+            plan_queue_retries_for_queue(&queues, &items, &all_tasks, global_limit, item.queue_id)
+        }
         DownloadStatus::Initializing | DownloadStatus::Downloading => Vec::new(),
         DownloadStatus::Completed | DownloadStatus::Cancelled => Vec::new(),
     };
@@ -516,10 +509,7 @@ async fn execute_queue(
                 task_ids.clone(),
             )
             .await?;
-            if task_ids
-                .iter()
-                .any(|task_id| !started.contains(task_id))
-            {
+            if task_ids.iter().any(|task_id| !started.contains(task_id)) {
                 return Err("queue or bandwidth capacity reached".to_owned());
             }
             return Ok(());
