@@ -332,7 +332,8 @@ jobs:
           from pathlib import Path
 
           index = 0
-          for line in Path(sys.argv[1]).read_text(errors="replace").splitlines():
+          raw = Path(sys.argv[1]).read_text(errors="replace")
+          for line in raw.splitlines():
               try:
                   record = json.loads(line)
               except json.JSONDecodeError:
@@ -346,6 +347,9 @@ jobs:
               escaped = text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
               print(f"::error title=Blood Rust supervisor {index:02d}::{escaped[:3000]}")
               index += 1
+          if index == 0:
+              escaped = raw[-6000:].replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+              print(f"::error title=Blood Rust supervisor raw::{escaped}")
           PY
           fi
           exit "$status"
