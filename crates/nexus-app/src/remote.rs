@@ -1,6 +1,4 @@
-use crate::{
-    engines::WorkerEngines, rule_application::RuleApplication, scheduling::resume_task,
-};
+use crate::{engines::WorkerEngines, rule_application::RuleApplication, scheduling::resume_task};
 use async_trait::async_trait;
 use nexus_core::{
     DownloadStatus, DownloadTask, ExtensionManifest, RemoteBackup, RemoteManagementSettings,
@@ -127,7 +125,8 @@ impl DesktopRemoteHandler {
                 .await
                 .map_err(|error| error.to_string()),
             RemoteOperation::Resume => {
-                let global_limit = u32::from(self.current_settings().await.max_concurrent_downloads);
+                let global_limit =
+                    u32::from(self.current_settings().await.max_concurrent_downloads);
                 resume_task(
                     &self.engine,
                     id,

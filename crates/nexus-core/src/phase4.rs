@@ -911,9 +911,14 @@ pub fn plan_queue_starts_for_queue(
     global_limit: u32,
     queue_id: Uuid,
 ) -> Vec<Uuid> {
-    plan_queue(queues, items, tasks, global_limit, Some(queue_id), |status| {
-        matches!(status, DownloadStatus::Pending | DownloadStatus::Queued)
-    })
+    plan_queue(
+        queues,
+        items,
+        tasks,
+        global_limit,
+        Some(queue_id),
+        |status| matches!(status, DownloadStatus::Pending | DownloadStatus::Queued),
+    )
 }
 
 /// Return paused task IDs in deterministic priority/position order while
@@ -937,9 +942,14 @@ pub fn plan_queue_resumes_for_queue(
     global_limit: u32,
     queue_id: Uuid,
 ) -> Vec<Uuid> {
-    plan_queue(queues, items, tasks, global_limit, Some(queue_id), |status| {
-        status == DownloadStatus::Paused
-    })
+    plan_queue(
+        queues,
+        items,
+        tasks,
+        global_limit,
+        Some(queue_id),
+        |status| status == DownloadStatus::Paused,
+    )
 }
 
 fn plan_queue(
@@ -1169,10 +1179,7 @@ mod tests {
             task(unqueued, DownloadStatus::Downloading),
         ];
         assert!(plan_queue_starts(&[queue.clone()], &items, &tasks, 1).is_empty());
-        assert_eq!(
-            plan_queue_starts(&[queue], &items, &tasks, 2),
-            vec![queued]
-        );
+        assert_eq!(plan_queue_starts(&[queue], &items, &tasks, 2), vec![queued]);
     }
 
     #[test]

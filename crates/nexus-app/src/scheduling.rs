@@ -2,8 +2,7 @@ use crate::engines::WorkerEngines;
 use nexus_core::{
     AllocationRequest, DownloadStatus, DownloadTask, Queue, QueueItem, QueueState, Schedule,
     ScheduleAction, ScheduleTarget, ScheduledOccurrence, Timestamp, allocate_bandwidth,
-    due_occurrence, plan_queue_resumes_for_queue, plan_queue_starts,
-    plan_queue_starts_for_queue,
+    due_occurrence, plan_queue_resumes_for_queue, plan_queue_starts, plan_queue_starts_for_queue,
 };
 use nexus_storage::{DownloadRepository, Phase4Repository};
 use std::collections::{HashMap, HashSet};
@@ -165,7 +164,9 @@ fn plan_queue_rates(
             // another queue are still being reflected in task status.
             continue;
         }
-        let used = active_rates.values().fold(0_u64, |total, rate| total.saturating_add(*rate));
+        let used = active_rates
+            .values()
+            .fold(0_u64, |total, rate| total.saturating_add(*rate));
         let available = queue.bandwidth_limit_bps.saturating_sub(used);
         let requests = queue_items
             .iter()
@@ -281,16 +282,9 @@ pub async fn resume_task(
             .map_err(|error| error.to_string());
     }
     if task.status.is_active() {
-        return start_with_queue_rates(
-            engine,
-            &all_tasks,
-            downloads,
-            &queues,
-            &items,
-            Vec::new(),
-        )
-        .await
-        .map(|_| ());
+        return start_with_queue_rates(engine, &all_tasks, downloads, &queues, &items, Vec::new())
+            .await
+            .map(|_| ());
     }
     let starts = match task.status {
         DownloadStatus::Pending | DownloadStatus::Queued => {

@@ -1010,10 +1010,7 @@ impl DownloadEngine for TorrentEngine {
         let config = self.config.read().await.clone();
         let limits = transfer_limits(&config, rate_bps)
             .map_err(|error| EngineError::Internal(error.to_string()))?;
-        self.rate_limits
-            .write()
-            .await
-            .insert(task_id, rate_bps);
+        self.rate_limits.write().await.insert(task_id, rate_bps);
         if let Some(handle) = self.handles.read().await.get(&task_id).cloned() {
             // This updates the live token bucket in place. Pausing and
             // re-adding a torrent would interrupt pieces and lose in-flight
@@ -1373,9 +1370,7 @@ fn transfer_limits(
     if queue_rate_bps > 0 {
         let queue_limit = rate_limit(queue_rate_bps)?;
         limits.download_bps = match (limits.download_bps, queue_limit) {
-            (Some(configured), Some(queue)) => {
-                NonZeroU32::new(configured.get().min(queue.get()))
-            }
+            (Some(configured), Some(queue)) => NonZeroU32::new(configured.get().min(queue.get())),
             (Some(configured), None) => Some(configured),
             (None, queue) => queue,
         };
