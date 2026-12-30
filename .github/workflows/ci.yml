@@ -187,6 +187,15 @@ jobs:
         run: |
           set -e -o pipefail
           cargo test -p nexus-http --test benchmarks -- --nocapture 2>&1 | tee "$RUNNER_TEMP/adaptive-benchmarks.log"
+          python3 - "$RUNNER_TEMP/adaptive-benchmarks.log" <<'PY'
+          import sys
+          from pathlib import Path
+          prefixes = ("single-stream:", "segmented (4):", "pause overhead:", "startup recovery for")
+          for line in Path(sys.argv[1]).read_text(errors="replace").splitlines():
+              if line.startswith(prefixes):
+                  escaped = line.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+                  print(f"::notice title=NEXUS adaptive benchmark::{escaped}")
+          PY
           {
             echo '### Adaptive HTTP benchmarks'
             cat "$RUNNER_TEMP/adaptive-benchmarks.log"
