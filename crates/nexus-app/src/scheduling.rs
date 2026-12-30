@@ -802,7 +802,7 @@ mod tests {
 
     #[tokio::test]
     async fn scheduled_failed_resume_runs_through_queue_aware_engine_path() {
-        let mut harness = scheduler_harness(start_scheduler_server(), false, 1_000_000).await;
+        let harness = scheduler_harness(start_scheduler_server(), false, 1_000_000).await;
         let schedule = Schedule::new(
             ScheduleTarget::Task(harness.task.id),
             ScheduleAction::Resume,
