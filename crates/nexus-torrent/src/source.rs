@@ -731,7 +731,7 @@ mod tests {
     #[test]
     fn strict_source_policy_rejects_files_private_urls_and_trackers() {
         for source in [
-            "FILE:///tmp/file.torrent".to_owned(),
+            "FILE:///C:/tmp/file.torrent".to_owned(),
             "http://127.0.0.1/file.torrent".to_owned(),
             "http://[::1]/file.torrent".to_owned(),
             format!("magnet:?xt=urn:btih:{HEX}&tr=http://127.0.0.1/announce"),
@@ -741,7 +741,7 @@ mod tests {
                 "accepted {source}"
             );
         }
-        assert!(parse_source_with_policy("FILE:///tmp/file.torrent", false).is_ok());
+        assert!(parse_source_with_policy("FILE:///C:/tmp/file.torrent", false).is_ok());
         assert!(parse_source_with_policy("https://example.com/file.torrent", true).is_ok());
         assert!(parse_source_with_policy(&format!("magnet:?xt=urn:btih:{HEX}"), true).is_ok());
     }
