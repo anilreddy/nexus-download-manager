@@ -12,6 +12,5 @@ pub use notifications::{NativeNotificationSink, NotificationSink, TracingNotific
 pub use paths::LocalApplicationPaths;
 pub use safe_paths::{
     atomic_finalize, atomic_replace, resolve_destination_within, safe_join, sanitize_filename,
-    temp_path_for,
-    unique_final_path, validate_destination,
+    temp_path_for, unique_final_path, validate_destination,
 };

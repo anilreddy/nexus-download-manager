@@ -982,10 +982,7 @@ impl HttpEngine {
             return Ok(false);
         };
         let final_path = PathBuf::from(final_path);
-        if !self
-            .final_file_is_complete(&task, &final_path)
-            .await
-        {
+        if !self.final_file_is_complete(&task, &final_path).await {
             return Ok(false);
         }
         let temp = PathBuf::from(temp);

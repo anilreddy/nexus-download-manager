@@ -38,6 +38,7 @@ pub use models::{
     TorrentVersion, TrackerInfo, TrackerState, TrackerStatus, calculate_statistics,
     calculate_statistics_from, segment_boundaries,
 };
+pub use network::is_public_address;
 pub use phase4::{
     Allocation, AllocationRequest, BandwidthProfile, BrowserDownloadRequest, Category,
     IntegrityAlgorithm, IntegrityState, IntegrityStatus, NotificationCategory,
@@ -47,7 +48,6 @@ pub use phase4::{
     plan_queue_resumes_for_queue, plan_queue_retries_for_queue, plan_queue_starts,
     plan_queue_starts_for_queue,
 };
-pub use network::is_public_address;
 pub use phase4_schedule::{
     ScheduledOccurrence, due_occurrence, is_quiet, next_occurrence_after, upcoming_occurrences,
 };
