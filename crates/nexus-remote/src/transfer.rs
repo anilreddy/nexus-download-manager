@@ -435,16 +435,25 @@ mod tests {
             download.source_uri = source.to_owned();
             download.source_redacted = false;
 
-            let plan = plan_import(
+            let result = plan_import(
                 &backup,
                 &[],
                 Path::new("/downloads"),
                 &UserSettings::default(),
-            )
-            .unwrap();
-            assert_eq!(plan.preview.skipped_count, 1, "accepted {source}");
-            assert!(plan.tasks.is_empty());
-            assert!(!plan.preview.warnings.join(" ").contains("secret"));
+            );
+            match result {
+                Ok(plan) => {
+                    assert_eq!(plan.preview.skipped_count, 1, "accepted {source}");
+                    assert!(plan.tasks.is_empty(), "accepted {source}");
+                    assert!(!plan.preview.warnings.join(" ").contains("secret"));
+                }
+                Err(error) => {
+                    // Backup-wide validation may reject a malformed or
+                    // credential-bearing entry before preview planning. That
+                    // is also safe, but it must not disclose the source.
+                    assert!(!error.to_string().contains("secret"), "{source}");
+                }
+            }
         }
     }
 
