@@ -21,12 +21,25 @@ jobs:
         with:
           toolchain: 1.100.0
       - name: Resolve vendored crates and reviewed security fixes
+        shell: bash
         run: |
+          set -euo pipefail
+          run_checked() {
+            local log
+            log=$(mktemp)
+            if ! cargo "$@" >"$log" 2>&1; then
+              local compact
+              compact=$(tail -40 "$log" | tr '\n' ' ')
+              echo "::error::cargo $* failed: $compact"
+              exit 1
+            fi
+            rm -f "$log"
+          }
           # Manifest patches require a lockfile refresh before targeted updates.
-          cargo metadata --format-version 1 > /dev/null
-          cargo update -p zbus@6.9.0 --precise 6.10.0
-          cargo update -p zvariant@5.15.1 --precise 5.15.2
-          cargo metadata --locked --no-deps --format-version 1 > /dev/null
+          run_checked metadata --format-version 1
+          run_checked update -p zbus@6.9.0 --precise 6.10.0
+          run_checked update -p zvariant@5.15.1 --precise 5.15.2
+          run_checked metadata --locked --no-deps --format-version 1
       - name: Commit locked dependency updates
         run: |
           git fetch origin "$GITHUB_REF_NAME"
