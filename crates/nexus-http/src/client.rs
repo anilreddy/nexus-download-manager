@@ -6,9 +6,7 @@
 //! scheme, credential and destination-address checks.
 
 use crate::range::ContentRangeError;
-use crate::url::{
-    is_public_address, redirect_is_safe, validate_url, validate_url_strict,
-};
+use crate::url::{is_public_address, redirect_is_safe, validate_url, validate_url_strict};
 use nexus_core::DownloadsConfig;
 use reqwest::{
     Client, ClientBuilder, Method, Request, Response,
@@ -16,12 +14,7 @@ use reqwest::{
     header::{HeaderName, HeaderValue, LOCATION},
     redirect::Policy,
 };
-use std::{
-    fmt::Display,
-    net::SocketAddr,
-    sync::Arc,
-    time::Duration,
-};
+use std::{fmt::Display, net::SocketAddr, sync::Arc, time::Duration};
 use thiserror::Error;
 use url::Url;
 
@@ -259,11 +252,7 @@ impl HttpClient {
         self.request_with_policy(method, url, false)
     }
 
-    pub fn get_with_policy(
-        &self,
-        url: impl reqwest::IntoUrl,
-        strict: bool,
-    ) -> RequestBuilder {
+    pub fn get_with_policy(&self, url: impl reqwest::IntoUrl, strict: bool) -> RequestBuilder {
         self.request_with_policy(Method::GET, url, strict)
     }
 
@@ -302,10 +291,7 @@ impl HttpClient {
             let headers = request.headers().clone();
             let response = client.send(request).await.map_err(ClientError::Reqwest)?;
             let status = response.status();
-            if !matches!(
-                status.as_u16(),
-                301 | 302 | 303 | 307 | 308
-            ) {
+            if !matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308) {
                 return Ok(response);
             }
             if redirect_count >= max_redirects {
@@ -349,7 +335,6 @@ impl HttpClient {
             redirect_count += 1;
         }
     }
-
 }
 
 /// Request builder that carries the trust policy through to transport send.

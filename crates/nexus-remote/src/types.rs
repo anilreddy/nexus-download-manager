@@ -77,7 +77,10 @@ impl CreateDownloadRequest {
                     "credentials in source URLs are not supported",
                 ));
             }
-            if let Some(address) = url.host_str().and_then(|host| host.parse::<std::net::IpAddr>().ok()) {
+            if let Some(address) = url
+                .host_str()
+                .and_then(|host| host.parse::<std::net::IpAddr>().ok())
+            {
                 if !nexus_core::is_public_address(address) {
                     return Err(ManagementError::invalid(
                         "private and local download URLs are not allowed",
