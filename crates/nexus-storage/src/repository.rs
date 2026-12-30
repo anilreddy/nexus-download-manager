@@ -28,8 +28,8 @@ fn persisted_url(value: &str) -> String {
 /// query values. Opaque keys and already-hashed keys remain stable across
 /// database reopen and scrub passes.
 pub(crate) fn normalize_browser_duplicate_key(value: &str) -> String {
-    let is_http_url = url::Url::parse(value.trim())
-        .is_ok_and(|url| matches!(url.scheme(), "http" | "https"));
+    let is_http_url =
+        url::Url::parse(value.trim()).is_ok_and(|url| matches!(url.scheme(), "http" | "https"));
     if is_http_url {
         nexus_core::duplicate_key(value)
     } else {
