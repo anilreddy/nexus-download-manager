@@ -126,16 +126,29 @@ async fn validate_import_destinations(
     tasks: &[DownloadTask],
     root: &Path,
 ) -> Result<(), ManagementError> {
+    let canonical_root = resolve_destination(root, None).await?;
     for task in tasks {
-        let relative = task.destination.strip_prefix(root).map_err(|_| {
-            ManagementError::invalid("import destination escapes the download root")
-        })?;
-        let resolved = if relative.as_os_str().is_empty() {
-            root.to_path_buf()
+        // The configured root itself may be reached through a platform symlink
+        // (notably /var on macOS). Normalize that prefix without canonicalizing
+        // the destination's own components, which must still reject symlinks.
+        let relative = task
+            .destination
+            .strip_prefix(root)
+            .or_else(|_| task.destination.strip_prefix(&canonical_root))
+            .map_err(|_| {
+                ManagementError::invalid("import destination escapes the download root")
+            })?;
+        let normalized_destination = if relative.as_os_str().is_empty() {
+            canonical_root.clone()
         } else {
-            resolve_destination(root, Some(relative.to_path_buf())).await?
+            canonical_root.join(relative)
         };
-        if resolved != task.destination {
+        let resolved = if relative.as_os_str().is_empty() {
+            canonical_root.clone()
+        } else {
+            resolve_destination(&canonical_root, Some(relative.to_path_buf())).await?
+        };
+        if resolved != normalized_destination {
             return Err(ManagementError::Conflict(
                 "import destination changed or contains a symlink; preview it again".to_owned(),
             ));
