@@ -1141,7 +1141,7 @@ impl HttpEngine {
                 expected_end,
                 (total > 0).then_some(total),
             )?;
-            if !response_validators_match(&response, if_range.as_ref()) {
+            if !response_validators_match(&response, if_range.as_deref()) {
                 reset_partial_file(&path, direct).await?;
                 drop(global_permit.take());
                 return Box::pin(self.run_single_fresh(handle, probe)).await;
@@ -1736,7 +1736,7 @@ impl HttpEngine {
             }
         };
         let _host_permit: HostPermit = tokio::select! {
-            permit = self.host_limits.acquire(host.to_owned(), shared.budget.target()).await => permit,
+            permit = self.host_limits.acquire(host.to_owned(), shared.budget.target()) => permit,
             _ = handle.control.stopped() => {
                 return Ok(stopped_assignment(handle));
             }
