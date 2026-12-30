@@ -1,4 +1,6 @@
-use crate::{engines::WorkerEngines, rule_application::RuleApplication};
+use crate::{
+    engines::WorkerEngines, rule_application::RuleApplication, scheduling::resume_task,
+};
 use async_trait::async_trait;
 use nexus_core::{
     DownloadStatus, DownloadTask, ExtensionManifest, RemoteBackup, RemoteManagementSettings,
@@ -119,9 +121,28 @@ impl DesktopRemoteHandler {
             .ok_or(ManagementError::NotFound)?;
         let tasks = std::slice::from_ref(&task);
         let result = match operation {
-            RemoteOperation::Pause => self.engine.pause(id, tasks, &self.downloads).await,
-            RemoteOperation::Resume => self.engine.resume(id, tasks, &self.downloads).await,
-            RemoteOperation::Cancel => self.engine.cancel(id, tasks, &self.downloads).await,
+            RemoteOperation::Pause => self
+                .engine
+                .pause(id, tasks, &self.downloads)
+                .await
+                .map_err(|error| error.to_string()),
+            RemoteOperation::Resume => {
+                let global_limit = u32::from(self.current_settings().await.max_concurrent_downloads);
+                resume_task(
+                    &self.engine,
+                    id,
+                    tasks,
+                    &self.downloads,
+                    &self.phase4,
+                    global_limit,
+                )
+                .await
+            }
+            RemoteOperation::Cancel => self
+                .engine
+                .cancel(id, tasks, &self.downloads)
+                .await
+                .map_err(|error| error.to_string()),
         };
         result.map_err(|error| {
             tracing::warn!(error = %error, "remote engine operation failed");

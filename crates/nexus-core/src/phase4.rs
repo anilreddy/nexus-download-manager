@@ -6,7 +6,10 @@
 
 use super::{DownloadStatus, DownloadTask, Timestamp};
 use serde::{Deserialize, Serialize};
-use std::{collections::HashMap, path::PathBuf};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+};
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -895,7 +898,20 @@ pub fn plan_queue_starts(
     tasks: &[DownloadTask],
     global_limit: u32,
 ) -> Vec<Uuid> {
-    plan_queue(queues, items, tasks, global_limit, |status| {
+    plan_queue(queues, items, tasks, global_limit, None, |status| {
+        matches!(status, DownloadStatus::Pending | DownloadStatus::Queued)
+    })
+}
+
+/// Select starts for one queue while counting active work in every queue.
+pub fn plan_queue_starts_for_queue(
+    queues: &[Queue],
+    items: &[QueueItem],
+    tasks: &[DownloadTask],
+    global_limit: u32,
+    queue_id: Uuid,
+) -> Vec<Uuid> {
+    plan_queue(queues, items, tasks, global_limit, Some(queue_id), |status| {
         matches!(status, DownloadStatus::Pending | DownloadStatus::Queued)
     })
 }
@@ -908,7 +924,20 @@ pub fn plan_queue_resumes(
     tasks: &[DownloadTask],
     global_limit: u32,
 ) -> Vec<Uuid> {
-    plan_queue(queues, items, tasks, global_limit, |status| {
+    plan_queue(queues, items, tasks, global_limit, None, |status| {
+        status == DownloadStatus::Paused
+    })
+}
+
+/// Select paused task resumes for one queue without ignoring other queues.
+pub fn plan_queue_resumes_for_queue(
+    queues: &[Queue],
+    items: &[QueueItem],
+    tasks: &[DownloadTask],
+    global_limit: u32,
+    queue_id: Uuid,
+) -> Vec<Uuid> {
+    plan_queue(queues, items, tasks, global_limit, Some(queue_id), |status| {
         status == DownloadStatus::Paused
     })
 }
@@ -918,10 +947,23 @@ fn plan_queue(
     items: &[QueueItem],
     tasks: &[DownloadTask],
     global_limit: u32,
+    target_queue: Option<Uuid>,
     predicate: impl Fn(DownloadStatus) -> bool,
 ) -> Vec<Uuid> {
     let active_by_queue = active_counts(queues, items, tasks);
-    let global_active = active_by_queue.values().sum::<u32>();
+    let queued_ids = items
+        .iter()
+        .map(|item| item.task_id)
+        .collect::<HashSet<_>>();
+    let unqueued_active = tasks
+        .iter()
+        .filter(|task| task.status.is_active() && !queued_ids.contains(&task.id))
+        .count();
+    let unqueued_active = u32::try_from(unqueued_active).unwrap_or(u32::MAX);
+    let global_active = active_by_queue
+        .values()
+        .sum::<u32>()
+        .saturating_add(unqueued_active);
     let mut slots = global_limit.saturating_sub(global_active);
     if slots == 0 {
         return Vec::new();
@@ -929,9 +971,10 @@ fn plan_queue(
     let mut candidates: Vec<&QueueItem> = items
         .iter()
         .filter(|item| {
-            tasks
-                .iter()
-                .any(|task| task.id == item.task_id && predicate(task.status))
+            target_queue.is_none_or(|queue_id| item.queue_id == queue_id)
+                && tasks
+                    .iter()
+                    .any(|task| task.id == item.task_id && predicate(task.status))
         })
         .collect();
     candidates.sort_by(|left, right| {
@@ -1113,6 +1156,49 @@ mod tests {
         let mut active_tasks = tasks;
         active_tasks[0].status = DownloadStatus::Downloading;
         assert!(plan_queue_resumes(&[queue], &items, &active_tasks, 2).is_empty());
+    }
+
+    #[test]
+    fn queue_planner_counts_unqueued_active_work() {
+        let queue = Queue::new("Work").unwrap();
+        let queued = Uuid::new_v4();
+        let unqueued = Uuid::new_v4();
+        let items = vec![QueueItem::new(queued, queue.id, 0)];
+        let tasks = vec![
+            task(queued, DownloadStatus::Queued),
+            task(unqueued, DownloadStatus::Downloading),
+        ];
+        assert!(plan_queue_starts(&[queue.clone()], &items, &tasks, 1).is_empty());
+        assert_eq!(
+            plan_queue_starts(&[queue], &items, &tasks, 2),
+            vec![queued]
+        );
+    }
+
+    #[test]
+    fn single_queue_planner_still_accounts_for_other_queues() {
+        let first_queue = Queue::new("First").unwrap();
+        let second_queue = Queue::new("Second").unwrap();
+        let first = Uuid::new_v4();
+        let second = Uuid::new_v4();
+        let items = vec![
+            QueueItem::new(first, first_queue.id, 0),
+            QueueItem::new(second, second_queue.id, 0),
+        ];
+        let tasks = vec![
+            task(first, DownloadStatus::Queued),
+            task(second, DownloadStatus::Queued),
+        ];
+        assert_eq!(
+            plan_queue_starts_for_queue(
+                &[first_queue, second_queue],
+                &items,
+                &tasks,
+                1,
+                items[1].queue_id,
+            ),
+            vec![second]
+        );
     }
 
     #[test]

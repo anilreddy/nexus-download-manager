@@ -2,16 +2,18 @@ use crate::engines::WorkerEngines;
 use nexus_core::{
     AllocationRequest, DownloadStatus, DownloadTask, Queue, QueueItem, QueueState, Schedule,
     ScheduleAction, ScheduleTarget, ScheduledOccurrence, Timestamp, allocate_bandwidth,
-    due_occurrence, plan_queue_resumes, plan_queue_starts,
+    due_occurrence, plan_queue_resumes_for_queue, plan_queue_starts,
+    plan_queue_starts_for_queue,
 };
 use nexus_storage::{DownloadRepository, Phase4Repository};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 /// Start queued work in deterministic priority/position order. Rule-created
 /// tasks enter this path in `Queued` state; ordinary pending tasks retain the
-/// engines' existing immediate-start behavior. Bandwidth-limited queues receive
-/// an allocation before each resume, and active tasks already consume budget.
+/// engines' existing immediate-start behavior. Every tick also reconciles the
+/// rates of already-active tasks, so changing a queue cap takes effect without
+/// waiting for another task to be started.
 pub async fn run_queue_scheduler(
     engine: &WorkerEngines,
     tasks: &[DownloadTask],
@@ -27,18 +29,165 @@ pub async fn run_queue_scheduler(
         .list_queue_items()
         .await
         .map_err(|error| error.to_string())?;
-    let unqueued_active = tasks
+    let starts = plan_queue_starts(&queues, &items, tasks, global_limit);
+    start_with_queue_rates(engine, tasks, downloads, &queues, &items, starts)
+        .await
+        .map(|_| ())
+}
+
+#[derive(Debug, Default, Eq, PartialEq)]
+struct QueueRatePlan {
+    /// Zero means unlimited only for an unlimited queue. Limited-queue
+    /// allocations are always positive; a zero allocation is never passed to
+    /// an engine as an unlimited rate.
+    rates: HashMap<Uuid, u64>,
+    starts: Vec<Uuid>,
+    pause: Vec<Uuid>,
+}
+
+fn queue_items_in_order<'a>(queue_id: Uuid, items: &'a [QueueItem]) -> Vec<&'a QueueItem> {
+    let mut items = items
         .iter()
-        .filter(|task| task.status.is_active() && !items.iter().any(|item| item.task_id == task.id))
-        .count();
-    let unqueued_active = u32::try_from(unqueued_active).unwrap_or(u32::MAX);
-    let queued_global_limit = global_limit.saturating_sub(unqueued_active);
-    let starts = plan_queue_starts(&queues, &items, tasks, queued_global_limit);
-    if starts.is_empty() {
-        return Ok(());
+        .filter(|item| item.queue_id == queue_id)
+        .collect::<Vec<_>>();
+    items.sort_by(|left, right| {
+        right
+            .priority
+            .rank()
+            .cmp(&left.priority.rank())
+            .then_with(|| left.position.cmp(&right.position))
+            .then_with(|| left.task_id.cmp(&right.task_id))
+    });
+    items
+}
+
+fn allocation_request(item: &QueueItem) -> AllocationRequest {
+    AllocationRequest {
+        task_id: item.task_id,
+        queue_id: Some(item.queue_id),
+        priority: item.priority,
+        queue_limit_bps: 0,
+        per_download_limit_bps: 0,
+    }
+}
+
+/// Build a deterministic rate plan without performing engine or database I/O.
+/// Active tasks are allocated first. New starts receive only the remaining
+/// queue budget, preventing a high-priority queued task from starving work
+/// that is already transferring.
+fn plan_queue_rates(
+    queues: &[Queue],
+    items: &[QueueItem],
+    tasks: &[DownloadTask],
+    requested_starts: &[Uuid],
+) -> QueueRatePlan {
+    let requested = requested_starts.iter().copied().collect::<HashSet<_>>();
+    let mut plan = QueueRatePlan::default();
+    let mut allowed_starts = HashSet::new();
+
+    for queue in queues {
+        let queue_items = queue_items_in_order(queue.id, items);
+        let active = queue_items
+            .iter()
+            .filter(|item| {
+                tasks
+                    .iter()
+                    .any(|task| task.id == item.task_id && task.status.is_active())
+            })
+            .map(|item| item.task_id)
+            .collect::<Vec<_>>();
+        let requested_for_queue = queue_items
+            .iter()
+            .filter(|item| requested.contains(&item.task_id))
+            .map(|item| item.task_id)
+            .collect::<Vec<_>>();
+
+        if queue.state != QueueState::Active {
+            // A paused/scheduled queue must not leave an active unlimited
+            // task running while the worker notices the state change.
+            for task_id in active {
+                plan.rates.insert(task_id, 1);
+                plan.pause.push(task_id);
+            }
+            continue;
+        }
+
+        if queue.bandwidth_limit_bps == 0 {
+            for task_id in active.iter().chain(requested_for_queue.iter()) {
+                plan.rates.insert(*task_id, 0);
+                allowed_starts.insert(*task_id);
+            }
+            // Active tasks must not be inserted into the start set merely
+            // because they were chained for rate reconciliation.
+            for task_id in active {
+                allowed_starts.remove(&task_id);
+            }
+            continue;
+        }
+
+        let mut remaining_active = active;
+        let mut active_rates = HashMap::new();
+        loop {
+            if remaining_active.is_empty() {
+                break;
+            }
+            let requests = queue_items
+                .iter()
+                .filter(|item| remaining_active.contains(&item.task_id))
+                .map(|item| allocation_request(item))
+                .collect::<Vec<_>>();
+            let allocations = allocate_bandwidth(queue.bandwidth_limit_bps, &requests);
+            let zero = allocations
+                .iter()
+                .filter(|allocation| allocation.rate_bps == 0)
+                .map(|allocation| allocation.task_id)
+                .collect::<HashSet<_>>();
+            if zero.is_empty() {
+                for allocation in allocations {
+                    active_rates.insert(allocation.task_id, allocation.rate_bps);
+                    plan.rates.insert(allocation.task_id, allocation.rate_bps);
+                }
+                break;
+            }
+            // There are more active tasks than available bytes/second. Pause
+            // the lowest-priority zero-share tasks and recompute the shares of
+            // the survivors. A zero engine rate would mean unlimited, so the
+            // temporary rate is one byte/second while pause takes effect.
+            for task_id in &zero {
+                plan.rates.insert(*task_id, 1);
+                plan.pause.push(*task_id);
+            }
+            remaining_active.retain(|task_id| !zero.contains(task_id));
+        }
+
+        if !plan.pause.is_empty() {
+            // Do not start additional work while pause requests from this or
+            // another queue are still being reflected in task status.
+            continue;
+        }
+        let used = active_rates.values().fold(0_u64, |total, rate| total.saturating_add(*rate));
+        let available = queue.bandwidth_limit_bps.saturating_sub(used);
+        let requests = queue_items
+            .iter()
+            .filter(|item| requested_for_queue.contains(&item.task_id))
+            .map(|item| allocation_request(item))
+            .collect::<Vec<_>>();
+        for allocation in allocate_bandwidth(available, &requests) {
+            if allocation.rate_bps > 0 {
+                plan.rates.insert(allocation.task_id, allocation.rate_bps);
+                allowed_starts.insert(allocation.task_id);
+            }
+        }
     }
 
-    start_with_queue_rates(engine, tasks, downloads, &queues, &items, starts).await
+    plan.starts = requested_starts
+        .iter()
+        .copied()
+        .filter(|task_id| allowed_starts.contains(task_id))
+        .collect();
+    plan.pause.sort();
+    plan.pause.dedup();
+    plan
 }
 
 async fn start_with_queue_rates(
@@ -48,84 +197,131 @@ async fn start_with_queue_rates(
     queues: &[Queue],
     items: &[QueueItem],
     starts: Vec<Uuid>,
-) -> Result<(), String> {
-    let mut allocations = HashMap::new();
-    for queue in queues {
-        if queue.bandwidth_limit_bps == 0 {
-            continue;
-        }
-        let mut active_rate = 0_u64;
-        let mut active_unlimited = false;
-        for item in items.iter().filter(|item| item.queue_id == queue.id) {
-            let Some(task) = tasks.iter().find(|task| task.id == item.task_id) else {
-                continue;
-            };
-            if !task.status.is_active() {
-                continue;
-            }
-            let rate = engine
-                .task_rate_limit(task.id, tasks, downloads)
-                .await
-                .map_err(|error| error.to_string())?;
-            active_unlimited |= rate == 0;
-            active_rate = active_rate.saturating_add(rate);
-        }
-        // An already-active unlimited task makes it unsafe to infer remaining
-        // capacity. Leave it alone and do not start another limited task.
-        if active_unlimited || active_rate >= queue.bandwidth_limit_bps {
-            continue;
-        }
-        let available = queue.bandwidth_limit_bps - active_rate;
-        let requests = starts
-            .iter()
-            .filter_map(|task_id| {
-                let item = items
-                    .iter()
-                    .find(|item| item.task_id == *task_id && item.queue_id == queue.id)?;
-                Some(AllocationRequest {
-                    task_id: *task_id,
-                    queue_id: Some(queue.id),
-                    priority: item.priority,
-                    queue_limit_bps: 0,
-                    per_download_limit_bps: 0,
-                })
-            })
-            .collect::<Vec<_>>();
-        if requests.is_empty() {
-            continue;
-        }
-        for allocation in allocate_bandwidth(available, &requests) {
-            if allocation.rate_bps > 0 {
-                allocations.insert(allocation.task_id, allocation.rate_bps);
-            }
-        }
+) -> Result<Vec<Uuid>, String> {
+    let plan = plan_queue_rates(queues, items, tasks, &starts);
+    for (task_id, rate) in &plan.rates {
+        engine
+            .set_task_rate_limit(*task_id, tasks, downloads, *rate)
+            .await
+            .map_err(|error| error.to_string())?;
     }
+    for task_id in &plan.pause {
+        engine
+            .pause(*task_id, tasks, downloads)
+            .await
+            .map_err(|error| error.to_string())?;
+    }
+    if !plan.pause.is_empty() {
+        return Ok(Vec::new());
+    }
+    let starts = plan.starts;
+    for task_id in &starts {
+        engine
+            .resume(*task_id, tasks, downloads)
+            .await
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(starts)
+}
 
-    for task_id in starts {
-        let Some(item) = items.iter().find(|item| item.task_id == task_id) else {
-            continue;
-        };
-        let Some(queue) = queues.iter().find(|queue| queue.id == item.queue_id) else {
-            continue;
-        };
-        let rate = if queue.bandwidth_limit_bps == 0 {
-            0
-        } else {
-            let Some(rate) = allocations.get(&task_id).copied() else {
-                continue;
-            };
-            rate
-        };
-        engine
-            .set_task_rate_limit(task_id, tasks, downloads, rate)
-            .await
-            .map_err(|error| error.to_string())?;
-        engine
-            .resume(task_id, tasks, downloads)
-            .await
-            .map_err(|error| error.to_string())?;
+/// Resume one task through the queue-aware path. The rate is assigned before
+/// the engine starts, which is important for manual and remote resumes as
+/// well as for the periodic scheduler. Unqueued tasks retain their existing
+/// engine-level global/per-download limits.
+pub async fn resume_task(
+    engine: &WorkerEngines,
+    task_id: Uuid,
+    tasks: &[DownloadTask],
+    downloads: &DownloadRepository,
+    phase4: &Phase4Repository,
+    global_limit: u32,
+) -> Result<(), String> {
+    let mut all_tasks = downloads
+        .list_tasks()
+        .await
+        .map_err(|error| error.to_string())?;
+    for task in tasks {
+        if !all_tasks.iter().any(|saved| saved.id == task.id) {
+            all_tasks.push(task.clone());
+        }
     }
-    Ok(())
+    let task = all_tasks
+        .iter()
+        .find(|task| task.id == task_id)
+        .cloned()
+        .ok_or_else(|| format!("task {task_id} was not found"))?;
+    let queues = phase4
+        .list_queues()
+        .await
+        .map_err(|error| error.to_string())?;
+    let items = phase4
+        .list_queue_items()
+        .await
+        .map_err(|error| error.to_string())?;
+    let Some(item) = items.iter().find(|item| item.task_id == task_id) else {
+        return engine
+            .resume(task_id, &all_tasks, downloads)
+            .await
+            .map_err(|error| error.to_string());
+    };
+    let queue = queues
+        .iter()
+        .find(|queue| queue.id == item.queue_id)
+        .ok_or_else(|| format!("queue {} was not found", item.queue_id))?;
+    if queue.state != QueueState::Active {
+        return Err(format!("queue {} is not active", queue.id));
+    }
+    if matches!(
+        task.status,
+        DownloadStatus::Completed | DownloadStatus::Cancelled
+    ) {
+        return engine
+            .resume(task_id, &all_tasks, downloads)
+            .await
+            .map_err(|error| error.to_string());
+    }
+    if task.status.is_active() {
+        return start_with_queue_rates(
+            engine,
+            &all_tasks,
+            downloads,
+            &queues,
+            &items,
+            Vec::new(),
+        )
+        .await
+        .map(|_| ());
+    }
+    let starts = match task.status {
+        DownloadStatus::Pending | DownloadStatus::Queued => {
+            plan_queue_starts_for_queue(&queues, &items, &all_tasks, global_limit, item.queue_id)
+        }
+        DownloadStatus::Paused => {
+            plan_queue_resumes_for_queue(&queues, &items, &all_tasks, global_limit, item.queue_id)
+        }
+        // Failed tasks use the engines' explicit retry path. The engine still
+        // enforces its own concurrency limit when creating the retry.
+        DownloadStatus::Failed => vec![task_id],
+        DownloadStatus::Initializing | DownloadStatus::Downloading => Vec::new(),
+        DownloadStatus::Completed | DownloadStatus::Cancelled => Vec::new(),
+    };
+    if !starts.contains(&task_id) {
+        return Err("global or queue concurrency limit reached".to_owned());
+    }
+    let started = start_with_queue_rates(
+        engine,
+        &all_tasks,
+        downloads,
+        &queues,
+        &items,
+        vec![task_id],
+    )
+    .await?;
+    if started.contains(&task_id) {
+        Ok(())
+    } else {
+        Err("queue bandwidth capacity reached".to_owned())
+    }
 }
 
 struct ScheduleContext<'a> {
@@ -225,11 +421,15 @@ async fn execute_task(
         }
         ScheduleAction::Start | ScheduleAction::Resume => {
             if !task.status.is_active() {
-                context
-                    .engine
-                    .resume(task_id, context.tasks, context.downloads)
-                    .await
-                    .map_err(|error| error.to_string())?;
+                resume_task(
+                    context.engine,
+                    task_id,
+                    context.tasks,
+                    context.downloads,
+                    context.phase4,
+                    context.global_limit,
+                )
+                .await?;
             }
         }
     }
@@ -242,20 +442,23 @@ async fn execute_queue(
     now: Timestamp,
     context: &ScheduleContext<'_>,
 ) -> Result<(), String> {
-    let mut queue = context
+    let mut queues = context
         .phase4
-        .get_queue(queue_id)
-        .await
-        .map_err(|error| error.to_string())?
-        .ok_or_else(|| format!("scheduled queue {queue_id} was not found"))?;
-    let items = context
-        .phase4
-        .list_queue_items_for(queue_id)
+        .list_queues()
         .await
         .map_err(|error| error.to_string())?;
+    let items = context
+        .phase4
+        .list_queue_items()
+        .await
+        .map_err(|error| error.to_string())?;
+    let queue_index = queues
+        .iter()
+        .position(|queue| queue.id == queue_id)
+        .ok_or_else(|| format!("scheduled queue {queue_id} was not found"))?;
     match occurrence.action {
         ScheduleAction::Pause => {
-            for item in &items {
+            for item in items.iter().filter(|item| item.queue_id == queue_id) {
                 if context
                     .tasks
                     .iter()
@@ -268,32 +471,128 @@ async fn execute_queue(
                         .map_err(|error| error.to_string())?;
                 }
             }
-            queue.state = QueueState::Paused;
+            queues[queue_index].state = QueueState::Paused;
         }
         ScheduleAction::Start | ScheduleAction::Resume => {
-            queue.state = QueueState::Active;
-            let queues = std::slice::from_ref(&queue);
+            queues[queue_index].state = QueueState::Active;
             let task_ids = if occurrence.action == ScheduleAction::Start {
-                plan_queue_starts(queues, &items, context.tasks, context.global_limit)
+                plan_queue_starts_for_queue(
+                    &queues,
+                    &items,
+                    context.tasks,
+                    context.global_limit,
+                    queue_id,
+                )
             } else {
-                plan_queue_resumes(queues, &items, context.tasks, context.global_limit)
+                plan_queue_resumes_for_queue(
+                    &queues,
+                    &items,
+                    context.tasks,
+                    context.global_limit,
+                    queue_id,
+                )
             };
             start_with_queue_rates(
                 context.engine,
                 context.tasks,
                 context.downloads,
-                queues,
+                &queues,
                 &items,
                 task_ids,
             )
             .await?;
         }
     }
-    queue.updated_at = now;
+    queues[queue_index].updated_at = now;
     context
         .phase4
-        .update_queue(&queue)
+        .update_queue(&queues[queue_index])
         .await
         .map_err(|error| error.to_string())?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nexus_core::{DownloadProtocol, Priority};
+
+    fn task(id: Uuid, status: DownloadStatus) -> DownloadTask {
+        let mut task = DownloadTask::new(
+            "file.bin",
+            "https://example.com/file.bin",
+            DownloadProtocol::Http,
+            "/downloads",
+        )
+        .unwrap();
+        task.id = id;
+        task.status = status;
+        task
+    }
+
+    #[test]
+    fn active_tasks_receive_budget_before_new_starts() {
+        let queue = Queue::new("Work").unwrap();
+        let mut queue = queue;
+        queue.bandwidth_limit_bps = 100;
+        let active_id = Uuid::new_v4();
+        let start_id = Uuid::new_v4();
+        let items = vec![
+            QueueItem::new(active_id, queue.id, 0),
+            QueueItem::new(start_id, queue.id, 1),
+        ];
+        let tasks = vec![
+            task(active_id, DownloadStatus::Downloading),
+            task(start_id, DownloadStatus::Queued),
+        ];
+        let plan = plan_queue_rates(&[queue], &items, &tasks, &[start_id]);
+        assert_eq!(plan.rates[&active_id], 100);
+        assert!(plan.starts.is_empty());
+        assert!(plan.pause.is_empty());
+    }
+
+    #[test]
+    fn zero_allocation_never_becomes_an_unlimited_engine_rate() {
+        let queue = Queue::new("Tiny").unwrap();
+        let mut queue = queue;
+        queue.bandwidth_limit_bps = 1;
+        let first = Uuid::new_v4();
+        let second = Uuid::new_v4();
+        let items = vec![
+            QueueItem::new(first, queue.id, 0),
+            QueueItem::new(second, queue.id, 1),
+        ];
+        let tasks = vec![
+            task(first, DownloadStatus::Downloading),
+            task(second, DownloadStatus::Downloading),
+        ];
+        let plan = plan_queue_rates(&[queue], &items, &tasks, &[]);
+        assert_eq!(plan.pause.len(), 1);
+        assert!(plan.pause.contains(&first) || plan.pause.contains(&second));
+        assert!(plan.rates.values().all(|rate| *rate > 0));
+        assert!(plan.starts.is_empty());
+    }
+
+    #[test]
+    fn queue_rate_plan_is_deterministic_and_respects_priority() {
+        let queue = Queue::new("Work").unwrap();
+        let mut queue = queue;
+        queue.bandwidth_limit_bps = 1;
+        let low = Uuid::new_v4();
+        let high = Uuid::new_v4();
+        let mut low_item = QueueItem::new(low, queue.id, 0);
+        low_item.priority = Priority::Low;
+        let mut high_item = QueueItem::new(high, queue.id, 1);
+        high_item.priority = Priority::High;
+        let items = vec![low_item, high_item];
+        let tasks = vec![
+            task(low, DownloadStatus::Queued),
+            task(high, DownloadStatus::Queued),
+        ];
+        let first = plan_queue_rates(&[queue.clone()], &items, &tasks, &[low, high]);
+        let second = plan_queue_rates(&[queue], &items, &tasks, &[low, high]);
+        assert_eq!(first, second);
+        assert_eq!(first.rates[&high], 1);
+        assert!(!first.starts.contains(&low));
+    }
 }

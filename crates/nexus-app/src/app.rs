@@ -3,7 +3,7 @@ use crate::{
     engines::WorkerEngines,
     notifications::NotificationService,
     remote::{DesktopRemoteHandler, RemoteRuntime},
-    scheduling::{run_due_schedules, run_queue_scheduler},
+    scheduling::{resume_task, run_due_schedules, run_queue_scheduler},
 };
 use anyhow::Context as _;
 use gpui_kit::{
@@ -869,7 +869,16 @@ async fn handle_command(
             }
         },
         UiCommand::ResumeTask(id) | UiCommand::RetryTask(id) => {
-            if let Err(error) = engine.resume(id, &state.tasks, download_repository).await {
+            if let Err(error) = resume_task(
+                engine,
+                id,
+                &state.tasks,
+                download_repository,
+                phase4_repository,
+                u32::from(state.settings.max_concurrent_downloads),
+            )
+            .await
+            {
                 state.error = Some(format!("Download could not resume: {error}"));
             } else {
                 state.notice = Some("Download resumed.".to_owned());

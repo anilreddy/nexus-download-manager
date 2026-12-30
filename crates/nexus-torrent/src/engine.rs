@@ -226,20 +226,28 @@ impl TorrentEngine {
         self.speeds.read().await.clone()
     }
 
-    /// Apply validated limits to the session and torrents added afterwards.
-    /// Existing upstream handles retain the limiter configuration they received
-    /// when they were added.
+    /// Apply validated limits to the session and every existing torrent. The
+    /// session limiter remains the global cap; each torrent combines that cap
+    /// with its queue-assigned rate.
     pub async fn apply_settings(&self, config: TorrentConfig) -> Result<(), EngineError> {
         config
             .validate()
             .map_err(|error| EngineError::Internal(error.to_string()))?;
         let limits =
             limits_config(&config).map_err(|error| EngineError::Internal(error.to_string()))?;
-        *self.config.write().await = config;
+        *self.config.write().await = config.clone();
         self.session.ratelimits.set_upload_bps(limits.upload_bps);
         self.session
             .ratelimits
             .set_download_bps(limits.download_bps);
+        let handles = self.handles.read().await.clone();
+        let queue_rates = self.rate_limits.read().await.clone();
+        for (task_id, handle) in handles {
+            let queue_rate = queue_rates.get(&task_id).copied().unwrap_or(0);
+            let limits = transfer_limits(&config, queue_rate)
+                .map_err(|error| EngineError::Internal(error.to_string()))?;
+            handle.set_rate_limits(limits);
+        }
         Ok(())
     }
 
@@ -537,8 +545,6 @@ impl TorrentEngine {
                 }
             }
         }
-        let mut transfer_limits =
-            limits_config(&config).map_err(|error| EngineError::Internal(error.to_string()))?;
         let queue_rate = self
             .rate_limits
             .read()
@@ -546,17 +552,8 @@ impl TorrentEngine {
             .get(&task.id)
             .copied()
             .unwrap_or(0);
-        if queue_rate > 0 {
-            let queue_limit =
-                rate_limit(queue_rate).map_err(|error| EngineError::Internal(error.to_string()))?;
-            transfer_limits.download_bps = match (transfer_limits.download_bps, queue_limit) {
-                (Some(configured), Some(queue)) => {
-                    NonZeroU32::new(configured.get().min(queue.get()))
-                }
-                (Some(configured), None) => Some(configured),
-                (None, queue) => queue,
-            };
-        }
+        let transfer_limits = transfer_limits(&config, queue_rate)
+            .map_err(|error| EngineError::Internal(error.to_string()))?;
         let options = AddTorrentOptions {
             output_folder: Some(destination),
             overwrite,
@@ -993,6 +990,13 @@ impl DownloadEngine for TorrentEngine {
                 "BitTorrent queue rate exceeds u32::MAX".to_owned(),
             ));
         }
+        let task = self.task(task_id).await?;
+        if matches!(
+            task.status,
+            DownloadStatus::Completed | DownloadStatus::Cancelled
+        ) {
+            return Err(EngineError::InvalidState);
+        }
         let current = self
             .rate_limits
             .read()
@@ -1003,50 +1007,20 @@ impl DownloadEngine for TorrentEngine {
         if current == rate_bps {
             return Ok(());
         }
-        let task = self.task(task_id).await?;
-        if !matches!(task.status, DownloadStatus::Queued | DownloadStatus::Paused) {
-            return Err(EngineError::InvalidState);
+        let config = self.config.read().await.clone();
+        let limits = transfer_limits(&config, rate_bps)
+            .map_err(|error| EngineError::Internal(error.to_string()))?;
+        self.rate_limits
+            .write()
+            .await
+            .insert(task_id, rate_bps);
+        if let Some(handle) = self.handles.read().await.get(&task_id).cloned() {
+            // This updates the live token bucket in place. Pausing and
+            // re-adding a torrent would interrupt pieces and lose in-flight
+            // transfer state merely to change its bandwidth allocation.
+            handle.set_rate_limits(limits);
         }
-        let _add_guard = self.add_lock.lock().await;
-        let handle = self.handles.read().await.get(&task_id).cloned();
-        let Some(handle) = handle else {
-            self.rate_limits.write().await.insert(task_id, rate_bps);
-            return Ok(());
-        };
-        if !handle.is_paused() {
-            return Err(EngineError::InvalidState);
-        }
-        let stored_bytes = if let Some(repository) = &self.repository {
-            repository
-                .load_torrent_metadata(task_id)
-                .await
-                .map_err(engine_error)?
-                .and_then(|stored| stored.metainfo)
-        } else {
-            None
-        };
-        let bytes = match stored_bytes {
-            Some(bytes) => bytes,
-            None => handle
-                .with_metadata(|metadata| metadata.torrent_bytes.clone().to_vec())
-                .map_err(engine_error)?,
-        };
-        self.delete_handle(&handle).await?;
-        self.handles.write().await.remove(&task_id);
-        self.rate_limits.write().await.insert(task_id, rate_bps);
-        let result = self
-            .add_task_with_metainfo_inner(task.clone(), true, true, false, Some(bytes.clone()))
-            .await;
-        if result.is_err() {
-            self.rate_limits.write().await.insert(task_id, current);
-            if let Err(rollback_error) = self
-                .add_task_with_metainfo_inner(task, true, true, false, Some(bytes))
-                .await
-            {
-                tracing::warn!(task_id = %task_id, error = %rollback_error, "could not restore torrent after rate-limit rollback");
-            }
-        }
-        result
+        Ok(())
     }
 
     async fn task_rate_limit(&self, task_id: Uuid) -> Result<u64, EngineError> {
@@ -1072,6 +1046,7 @@ impl DownloadEngine for TorrentEngine {
         self.handles.write().await.remove(&task_id);
         self.speeds.write().await.remove(&task_id);
         self.last_persist.write().await.remove(&task_id);
+        self.rate_limits.write().await.remove(&task_id);
         self.tasks.write().await.insert(task_id, task.clone());
         self.persist_task(&task).await?;
         let _ = self
@@ -1385,6 +1360,27 @@ fn limits_config(config: &TorrentConfig) -> Result<LimitsConfig, TorrentEngineEr
         upload_bps: rate_limit(config.max_upload_speed_bps)?,
         download_bps: rate_limit(config.max_download_speed_bps)?,
     })
+}
+
+/// Compose the global torrent cap with a queue allocation. The session limiter
+/// applies the global cap to all torrents; this per-torrent limiter applies the
+/// tighter of that cap and the queue share.
+fn transfer_limits(
+    config: &TorrentConfig,
+    queue_rate_bps: u64,
+) -> Result<LimitsConfig, TorrentEngineError> {
+    let mut limits = limits_config(config)?;
+    if queue_rate_bps > 0 {
+        let queue_limit = rate_limit(queue_rate_bps)?;
+        limits.download_bps = match (limits.download_bps, queue_limit) {
+            (Some(configured), Some(queue)) => {
+                NonZeroU32::new(configured.get().min(queue.get()))
+            }
+            (Some(configured), None) => Some(configured),
+            (None, queue) => queue,
+        };
+    }
+    Ok(limits)
 }
 
 fn rate_limit(value: u64) -> Result<Option<NonZeroU32>, TorrentEngineError> {

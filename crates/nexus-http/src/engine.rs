@@ -1273,6 +1273,9 @@ impl DownloadEngine for HttpEngine {
 
     async fn set_task_rate_limit(&self, task_id: Uuid, rate_bps: u64) -> Result<(), EngineError> {
         let handle = self.ensure_handle(task_id).await?;
+        if handle.queue_rate_bps.load(Ordering::SeqCst) == rate_bps {
+            return Ok(());
+        }
         handle.queue_limiter.set_rate(rate_bps).await;
         handle.queue_rate_bps.store(rate_bps, Ordering::SeqCst);
         Ok(())
