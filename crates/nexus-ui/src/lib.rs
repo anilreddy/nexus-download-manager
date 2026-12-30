@@ -14,4 +14,7 @@ pub mod screens;
 pub mod state;
 pub mod theme;
 
-pub use state::{NexusView, SettingsSaveResult, UiCommand, UiCommandSink, UiSnapshot};
+pub use state::{
+    NexusView, RemoteConnectionState, RemoteConnectionStatus, SettingsSaveResult, UiCommand,
+    UiCommandSink, UiSnapshot,
+};

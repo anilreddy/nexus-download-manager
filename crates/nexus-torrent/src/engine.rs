@@ -63,6 +63,7 @@ pub struct TorrentEngine {
     tasks: RwLock<HashMap<Uuid, DownloadTask>>,
     speeds: RwLock<HashMap<Uuid, u64>>,
     last_persist: RwLock<HashMap<Uuid, Instant>>,
+    rate_limits: RwLock<HashMap<Uuid, u64>>,
     shutting_down: AtomicBool,
 }
 
@@ -202,6 +203,7 @@ impl TorrentEngine {
             tasks: RwLock::new(HashMap::new()),
             speeds: RwLock::new(HashMap::new()),
             last_persist: RwLock::new(HashMap::new()),
+            rate_limits: RwLock::new(HashMap::new()),
             shutting_down: AtomicBool::new(false),
         }))
     }
@@ -224,20 +226,28 @@ impl TorrentEngine {
         self.speeds.read().await.clone()
     }
 
-    /// Apply validated limits to the session and torrents added afterwards.
-    /// Existing upstream handles retain the limiter configuration they received
-    /// when they were added.
+    /// Apply validated limits to the session and every existing torrent. The
+    /// session limiter remains the global cap; each torrent combines that cap
+    /// with its queue-assigned rate.
     pub async fn apply_settings(&self, config: TorrentConfig) -> Result<(), EngineError> {
         config
             .validate()
             .map_err(|error| EngineError::Internal(error.to_string()))?;
         let limits =
             limits_config(&config).map_err(|error| EngineError::Internal(error.to_string()))?;
-        *self.config.write().await = config;
+        *self.config.write().await = config.clone();
         self.session.ratelimits.set_upload_bps(limits.upload_bps);
         self.session
             .ratelimits
             .set_download_bps(limits.download_bps);
+        let handles = self.handles.read().await.clone();
+        let queue_rates = self.rate_limits.read().await.clone();
+        for (task_id, handle) in handles {
+            let queue_rate = queue_rates.get(&task_id).copied().unwrap_or(0);
+            let limits = transfer_limits(&config, queue_rate)
+                .map_err(|error| EngineError::Internal(error.to_string()))?;
+            handle.set_rate_limits(limits);
+        }
         Ok(())
     }
 
@@ -343,8 +353,13 @@ impl TorrentEngine {
                     self.session.pause(&handle).await.map_err(engine_error)?;
                 }
                 if !terminal {
-                    task.status = DownloadStatus::Paused;
-                    task.updated_at = nexus_core::Timestamp::now();
+                    let recovered = status_after_recovery(task.status);
+                    if recovered != task.status {
+                        // Interrupted transfers become paused, while pending
+                        // and rule-queued records remain scheduler-eligible.
+                        task.status = recovered;
+                        task.updated_at = nexus_core::Timestamp::now();
+                    }
                 }
                 self.handles.write().await.insert(task.id, handle);
                 self.tasks.write().await.insert(task.id, task.clone());
@@ -356,7 +371,7 @@ impl TorrentEngine {
                     recovered.push(task);
                     continue;
                 }
-                task.status = DownloadStatus::Paused;
+                task.status = status_after_recovery(task.status);
                 task.updated_at = nexus_core::Timestamp::now();
                 let metainfo = stored.and_then(|stored| stored.metainfo);
                 self.add_task_with_metainfo(task.clone(), true, true, false, metainfo)
@@ -396,6 +411,25 @@ impl TorrentEngine {
 
     async fn add_task_with_metainfo(
         &self,
+        task: DownloadTask,
+        overwrite: bool,
+        start_paused: bool,
+        persist: bool,
+        recovered_metainfo: Option<Vec<u8>>,
+    ) -> Result<(), EngineError> {
+        let _add_guard = self.add_lock.lock().await;
+        self.add_task_with_metainfo_inner(
+            task,
+            overwrite,
+            start_paused,
+            persist,
+            recovered_metainfo,
+        )
+        .await
+    }
+
+    async fn add_task_with_metainfo_inner(
+        &self,
         mut task: DownloadTask,
         overwrite: bool,
         start_paused: bool,
@@ -408,7 +442,6 @@ impl TorrentEngine {
         if self.shutting_down.load(Ordering::Acquire) {
             return Err(EngineError::Shutdown("engine is shutting down".to_owned()));
         }
-        let _add_guard = self.add_lock.lock().await;
         let config = self.config.read().await.clone();
         if self.handles.read().await.contains_key(&task.id) {
             return Err(EngineError::InvalidState);
@@ -517,21 +550,31 @@ impl TorrentEngine {
                 }
             }
         }
+        let queue_rate = self
+            .rate_limits
+            .read()
+            .await
+            .get(&task.id)
+            .copied()
+            .unwrap_or(0);
+        let transfer_limits = transfer_limits(&config, queue_rate)
+            .map_err(|error| EngineError::Internal(error.to_string()))?;
         let options = AddTorrentOptions {
             output_folder: Some(destination),
             overwrite,
             paused: start_paused || task.status == DownloadStatus::Paused,
             peer_limit: Some(config.max_connections_per_torrent as usize),
-            ratelimits: limits_config(&config)
-                .map_err(|error| EngineError::Internal(error.to_string()))?,
+            ratelimits: transfer_limits,
             storage_factory: Some(self.storage.clone().boxed()),
             only_files,
             ..Default::default()
         };
-        if matches!(
-            task.status,
-            DownloadStatus::Pending | DownloadStatus::Queued
-        ) {
+        if !start_paused
+            && matches!(
+                task.status,
+                DownloadStatus::Pending | DownloadStatus::Queued
+            )
+        {
             task.status = DownloadStatus::Initializing;
             task.updated_at = nexus_core::Timestamp::now();
         }
@@ -660,11 +703,19 @@ impl TorrentEngine {
         let next_status = match stats.state {
             librqbit::TorrentStatsState::Error => DownloadStatus::Failed,
             librqbit::TorrentStatsState::Initializing { paused } => {
-                if paused {
+                if paused && previous_status == DownloadStatus::Queued {
+                    // A rule-queued torrent is deliberately created paused.
+                    // Keep its scheduler-visible state until the worker starts
+                    // it; an explicit pause changes the domain state instead.
+                    DownloadStatus::Queued
+                } else if paused {
                     DownloadStatus::Paused
                 } else {
                     DownloadStatus::Initializing
                 }
+            }
+            librqbit::TorrentStatsState::Paused if previous_status == DownloadStatus::Queued => {
+                DownloadStatus::Queued
             }
             librqbit::TorrentStatsState::Paused => DownloadStatus::Paused,
             librqbit::TorrentStatsState::Live if stats.finished => DownloadStatus::Completed,
@@ -832,7 +883,8 @@ impl DownloadEngine for TorrentEngine {
     }
 
     async fn create_task(&self, task: DownloadTask) -> Result<(), EngineError> {
-        self.add_task(task, false, false, true).await
+        let start_paused = matches!(task.status, DownloadStatus::Paused | DownloadStatus::Queued);
+        self.add_task(task, false, start_paused, true).await
     }
 
     async fn inspect(&self, task_id: Uuid) -> Result<DownloadTask, EngineError> {
@@ -915,8 +967,11 @@ impl DownloadEngine for TorrentEngine {
         }
         self.session.unpause(&handle).await.map_err(engine_error)?;
         let mut task = original;
-        if task.status == DownloadStatus::Paused {
-            task.status = DownloadStatus::Queued;
+        if matches!(
+            task.status,
+            DownloadStatus::Pending | DownloadStatus::Paused | DownloadStatus::Queued
+        ) {
+            task.status = DownloadStatus::Initializing;
             task.error = None;
             task.updated_at = nexus_core::Timestamp::now();
         }
@@ -934,6 +989,53 @@ impl DownloadEngine for TorrentEngine {
         Ok(())
     }
 
+    async fn set_task_rate_limit(&self, task_id: Uuid, rate_bps: u64) -> Result<(), EngineError> {
+        if rate_bps > u64::from(u32::MAX) {
+            return Err(EngineError::Internal(
+                "BitTorrent queue rate exceeds u32::MAX".to_owned(),
+            ));
+        }
+        let task = self.task(task_id).await?;
+        if matches!(
+            task.status,
+            DownloadStatus::Completed | DownloadStatus::Cancelled
+        ) {
+            return Err(EngineError::InvalidState);
+        }
+        let current = self
+            .rate_limits
+            .read()
+            .await
+            .get(&task_id)
+            .copied()
+            .unwrap_or(0);
+        if current == rate_bps {
+            return Ok(());
+        }
+        let config = self.config.read().await.clone();
+        let limits = transfer_limits(&config, rate_bps)
+            .map_err(|error| EngineError::Internal(error.to_string()))?;
+        self.rate_limits.write().await.insert(task_id, rate_bps);
+        if let Some(handle) = self.handles.read().await.get(&task_id).cloned() {
+            // This updates the live token bucket in place. Pausing and
+            // re-adding a torrent would interrupt pieces and lose in-flight
+            // transfer state merely to change its bandwidth allocation.
+            handle.set_rate_limits(limits);
+        }
+        Ok(())
+    }
+
+    async fn task_rate_limit(&self, task_id: Uuid) -> Result<u64, EngineError> {
+        self.task(task_id).await?;
+        Ok(self
+            .rate_limits
+            .read()
+            .await
+            .get(&task_id)
+            .copied()
+            .unwrap_or(0))
+    }
+
     async fn cancel(&self, task_id: Uuid) -> Result<(), EngineError> {
         let mut task = self.task(task_id).await?;
         if let Some(handle) = self.handles.read().await.get(&task_id).cloned() {
@@ -946,6 +1048,7 @@ impl DownloadEngine for TorrentEngine {
         self.handles.write().await.remove(&task_id);
         self.speeds.write().await.remove(&task_id);
         self.last_persist.write().await.remove(&task_id);
+        self.rate_limits.write().await.remove(&task_id);
         self.tasks.write().await.insert(task_id, task.clone());
         self.persist_task(&task).await?;
         let _ = self
@@ -1250,6 +1353,14 @@ async fn write_sanitized_session(
     Ok(())
 }
 
+fn status_after_recovery(status: DownloadStatus) -> DownloadStatus {
+    if status.is_active() {
+        DownloadStatus::Paused
+    } else {
+        status
+    }
+}
+
 fn engine_error(error: impl std::fmt::Display) -> EngineError {
     EngineError::Internal(error.to_string())
 }
@@ -1259,6 +1370,25 @@ fn limits_config(config: &TorrentConfig) -> Result<LimitsConfig, TorrentEngineEr
         upload_bps: rate_limit(config.max_upload_speed_bps)?,
         download_bps: rate_limit(config.max_download_speed_bps)?,
     })
+}
+
+/// Compose the global torrent cap with a queue allocation. The session limiter
+/// applies the global cap to all torrents; this per-torrent limiter applies the
+/// tighter of that cap and the queue share.
+fn transfer_limits(
+    config: &TorrentConfig,
+    queue_rate_bps: u64,
+) -> Result<LimitsConfig, TorrentEngineError> {
+    let mut limits = limits_config(config)?;
+    if queue_rate_bps > 0 {
+        let queue_limit = rate_limit(queue_rate_bps)?;
+        limits.download_bps = match (limits.download_bps, queue_limit) {
+            (Some(configured), Some(queue)) => NonZeroU32::new(configured.get().min(queue.get())),
+            (Some(configured), None) => Some(configured),
+            (None, queue) => queue,
+        };
+    }
+    Ok(limits)
 }
 
 fn rate_limit(value: u64) -> Result<Option<NonZeroU32>, TorrentEngineError> {
@@ -1368,6 +1498,88 @@ mod tests {
             trackers: vec![],
             magnet_uri: None,
             total_size: 0,
+        }
+    }
+
+    #[test]
+    fn queue_and_global_torrent_caps_compose_by_using_the_tighter_limit() {
+        let limited = TorrentConfig {
+            max_download_speed_bps: 100,
+            ..TorrentConfig::default()
+        };
+        assert_eq!(
+            transfer_limits(&limited, 40).unwrap().download_bps,
+            NonZeroU32::new(40)
+        );
+        assert_eq!(
+            transfer_limits(&limited, 120).unwrap().download_bps,
+            NonZeroU32::new(100)
+        );
+        let unlimited = TorrentConfig::default();
+        assert_eq!(
+            transfer_limits(&unlimited, 40).unwrap().download_bps,
+            NonZeroU32::new(40)
+        );
+        assert_eq!(transfer_limits(&unlimited, 0).unwrap().download_bps, None);
+    }
+
+    #[tokio::test]
+    async fn torrent_limiter_enforces_a_real_download_budget() {
+        let limits = librqbit::limits::Limits::new(LimitsConfig {
+            upload_bps: None,
+            download_bps: NonZeroU32::new(1_000),
+        });
+        let started = Instant::now();
+        limits
+            .prepare_for_download(NonZeroU32::new(2_000).unwrap())
+            .await
+            .unwrap();
+        assert!(started.elapsed() >= Duration::from_millis(900));
+    }
+
+    #[tokio::test]
+    async fn torrent_live_rate_change_interrupts_a_tiny_rate_wait() {
+        let limits = Arc::new(librqbit::limits::Limits::new(LimitsConfig {
+            upload_bps: None,
+            download_bps: NonZeroU32::new(1),
+        }));
+        let waiting = {
+            let limits = limits.clone();
+            tokio::spawn(async move {
+                limits
+                    .prepare_for_download(NonZeroU32::new(1_024).unwrap())
+                    .await
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        limits.set_download_bps(NonZeroU32::new(1_000_000));
+        tokio::time::timeout(Duration::from_millis(500), waiting)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(limits.get_download_bps(), NonZeroU32::new(1_000_000));
+    }
+
+    #[test]
+    fn recovery_pauses_only_interrupted_active_transfers() {
+        assert_eq!(
+            status_after_recovery(DownloadStatus::Downloading),
+            DownloadStatus::Paused
+        );
+        assert_eq!(
+            status_after_recovery(DownloadStatus::Initializing),
+            DownloadStatus::Paused
+        );
+        for status in [
+            DownloadStatus::Pending,
+            DownloadStatus::Queued,
+            DownloadStatus::Paused,
+            DownloadStatus::Completed,
+            DownloadStatus::Failed,
+            DownloadStatus::Cancelled,
+        ] {
+            assert_eq!(status_after_recovery(status), status);
         }
     }
 

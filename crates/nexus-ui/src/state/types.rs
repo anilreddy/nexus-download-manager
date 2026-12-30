@@ -96,7 +96,7 @@ pub enum UiCommand {
         path: PathBuf,
     },
     SaveSettings {
-        settings: UserSettings,
+        settings: Box<UserSettings>,
         /// Correlates a directory save with its worker acknowledgement. Other
         /// settings changes do not need to block on a snapshot.
         request_id: Option<Uuid>,
@@ -112,6 +112,8 @@ pub enum UiCommand {
     PauseTask(Uuid),
     ResumeTask(Uuid),
     CancelTask(Uuid),
+    /// Reload repository state after an operation submitted by a remote client.
+    RefreshTasks,
     RetryTask(Uuid),
     DeleteTask(Uuid),
     Shutdown,
@@ -138,6 +140,37 @@ pub struct SettingsSaveResult {
     pub succeeded: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum RemoteConnectionState {
+    #[default]
+    Disabled,
+    Starting,
+    Running,
+    Stopped,
+    Error,
+}
+
+impl RemoteConnectionState {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Disabled => "Disabled",
+            Self::Starting => "Starting",
+            Self::Running => "Running",
+            Self::Stopped => "Stopped",
+            Self::Error => "Error",
+        }
+    }
+}
+
+/// Non-secret listener status shown by the desktop settings screen. Credentials
+/// and connection files are deliberately excluded from UI snapshots.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct RemoteConnectionStatus {
+    pub state: RemoteConnectionState,
+    pub listen_address: Option<String>,
+    pub dashboard_url: Option<String>,
+}
+
 /// A complete, serializable-at-the-boundary snapshot for the desktop view.
 #[derive(Clone, Debug)]
 pub struct UiSnapshot {
@@ -151,6 +184,7 @@ pub struct UiSnapshot {
     pub error: Option<String>,
     pub notice: Option<String>,
     pub settings_save: Option<SettingsSaveResult>,
+    pub remote: RemoteConnectionStatus,
     /// Live throughput per task, bytes/second (engine-reported).
     pub speeds: std::collections::HashMap<Uuid, u64>,
     /// Sum of live throughput across active tasks.
@@ -170,6 +204,7 @@ impl UiSnapshot {
             error: None,
             notice: None,
             settings_save: None,
+            remote: RemoteConnectionStatus::default(),
             speeds: std::collections::HashMap::new(),
             total_speed_bps: 0,
         }
@@ -187,6 +222,7 @@ impl UiSnapshot {
             error: None,
             notice: None,
             settings_save: None,
+            remote: RemoteConnectionStatus::default(),
             speeds: std::collections::HashMap::new(),
             total_speed_bps: 0,
         }
@@ -214,6 +250,7 @@ impl UiSnapshot {
             error: Some(message.into()),
             notice: None,
             settings_save: None,
+            remote: RemoteConnectionStatus::default(),
             speeds: std::collections::HashMap::new(),
             total_speed_bps: 0,
         }

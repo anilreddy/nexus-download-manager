@@ -1,0 +1,80 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "NEXUS remote management API",
+    "version": "1.0.0",
+    "description": "Optional authenticated download-management API. Source URLs and destination paths are not returned."
+  },
+  "servers": [{ "url": "/" }],
+  "components": {
+    "securitySchemes": {
+      "nexusToken": { "type": "apiKey", "in": "header", "name": "x-nexus-auth" }
+    },
+    "schemas": {
+      "Error": {
+        "type": "object",
+        "required": ["error"],
+        "properties": {
+          "error": {
+            "type": "object",
+            "required": ["code", "message"],
+            "properties": { "code": { "type": "string" }, "message": { "type": "string" } }
+          }
+        }
+      },
+      "Download": {
+        "type": "object",
+        "required": ["id", "filename", "protocol", "status", "progress_percent"],
+        "properties": {
+          "id": { "type": "string", "format": "uuid" },
+          "filename": { "type": "string" },
+          "protocol": { "type": "string", "enum": ["http", "https", "bittorrent"] },
+          "status": { "type": "string", "enum": ["pending", "queued", "initializing", "downloading", "paused", "completed", "failed", "cancelled"] },
+          "total_size": { "type": "integer", "minimum": 0 },
+          "downloaded_bytes": { "type": "integer", "minimum": 0 },
+          "progress_percent": { "type": "integer", "minimum": 0, "maximum": 100 },
+          "download_speed_bps": { "type": "integer", "minimum": 0 },
+          "upload_speed_bps": { "type": "integer", "minimum": 0 }
+        }
+      },
+      "CreateDownload": {
+        "type": "object",
+        "required": ["source"],
+        "properties": {
+          "source": { "type": "string", "maxLength": 8192 },
+          "filename": { "type": "string", "maxLength": 200 },
+          "destination": { "type": "string", "description": "Safe path relative to the application download root" },
+          "protocol": { "type": "string", "enum": ["http", "https", "bittorrent"] }
+        }
+      }
+    }
+  },
+  "security": [{ "nexusToken": [] }],
+  "paths": {
+    "/api/v1/health": { "get": { "responses": { "200": { "description": "Authenticated service health" } } } },
+    "/api/v1/downloads": {
+      "get": {
+        "parameters": [
+          { "name": "status", "in": "query", "schema": { "type": "string" } },
+          { "name": "limit", "in": "query", "schema": { "type": "integer", "minimum": 1, "maximum": 100, "default": 50 } },
+          { "name": "offset", "in": "query", "schema": { "type": "integer", "minimum": 0 } }
+        ],
+        "responses": { "200": { "description": "Bounded download page" } }
+      },
+      "post": {
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CreateDownload" } } } },
+        "responses": { "201": { "description": "Download created" }, "200": { "description": "Existing duplicate returned" }, "400": { "description": "Invalid request" } }
+      }
+    },
+    "/api/v1/downloads/{id}": {
+      "get": { "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }], "responses": { "200": { "description": "Download details" }, "404": { "description": "Not found" } } }
+    },
+    "/api/v1/downloads/{id}/pause": { "post": { "responses": { "200": { "description": "Pause requested" } } } },
+    "/api/v1/downloads/{id}/resume": { "post": { "responses": { "200": { "description": "Resume requested" } } } },
+    "/api/v1/downloads/{id}/cancel": { "post": { "responses": { "200": { "description": "Cancel requested" } } } },
+    "/api/v1/statistics": { "get": { "responses": { "200": { "description": "Aggregate download and service statistics" } } } },
+    "/api/v1/settings": { "get": { "responses": { "200": { "description": "Non-secret listener and connection settings" } } } },
+    "/api/v1/events": { "get": { "responses": { "200": { "description": "Server-sent events; reconnect with last_event_id" } } } },
+    "/api/v1/openapi.json": { "get": { "responses": { "200": { "description": "This document" } } } }
+  }
+}

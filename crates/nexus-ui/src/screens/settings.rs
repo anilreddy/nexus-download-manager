@@ -625,6 +625,75 @@ impl NexusView {
             updates.into_any_element(),
         ));
 
+        let mut remote = v_flex()
+            .gap_2()
+            .child(
+                Checkbox::new("remote-management-enabled")
+                    .label("Enable remote management (disabled by default)")
+                    .checked(self.settings.remote_management.enabled)
+                    .on_change(cx.listener(|this, value, _, cx| {
+                        this.settings.remote_management.enabled = *value;
+                        this.persist_settings();
+                        cx.notify();
+                    })),
+            )
+            .child(div().text_sm().child("Listening IP address"))
+            .child(Input::new(&self.remote_address_input).w_full())
+            .child(
+                div()
+                    .text_sm()
+                    .child("Listening port (0 selects an available port)"),
+            )
+            .child(Input::new(&self.remote_port_input).w_full())
+            .child(
+                Checkbox::new("remote-management-allow-non-loopback")
+                    .label("I explicitly approve a non-loopback listener")
+                    .checked(self.settings.remote_management.allow_non_loopback)
+                    .on_change(cx.listener(|this, value, _, cx| {
+                        this.settings.remote_management.allow_non_loopback = *value;
+                        this.persist_settings();
+                        cx.notify();
+                    })),
+            )
+            .child(
+                Button::new("save-remote-management")
+                    .label("Save remote management settings")
+                    .on_click(cx.listener(|this, _, _, cx| this.save_remote_settings(cx))),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(palette.text_muted)
+                    .child(format!(
+                        "Service: {} · {}",
+                        self.remote.state.as_str(),
+                        self.remote
+                            .listen_address
+                            .as_deref()
+                            .unwrap_or("not listening")
+                    )),
+            );
+        if let Some(dashboard_url) = &self.remote.dashboard_url {
+            remote = remote.child(
+                div()
+                    .text_xs()
+                    .text_color(palette.accent)
+                    .child(format!("Dashboard: {dashboard_url}")),
+            );
+        }
+        remote = remote.child(
+            div()
+                .text_xs()
+                .text_color(palette.text_muted)
+                .child("Authentication is required. The token is stored separately with owner-only permissions and is never exported."),
+        );
+        page = page.child(Self::settings_section(
+            "Remote management",
+            "Optional local API and lightweight browser dashboard. Non-loopback access requires explicit approval.",
+            palette,
+            remote.into_any_element(),
+        ));
+
         let browser = v_flex()
             .gap_2()
             .child(

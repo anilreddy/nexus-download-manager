@@ -7,10 +7,15 @@ members = [
     "crates/nexus-maintenance",
     "crates/nexus-torrent",
     "crates/nexus-platform",
+    "crates/nexus-remote",
     "crates/nexus-storage",
     "crates/nexus-ui",
 ]
 resolver = "2"
+# The vendored rqbit libraries have their own upstream workspace manifest.
+# Exclude them here so workspace-inherited dependencies do not resolve against
+# NEXUS's manifest instead.
+exclude = ["vendor/rqbit"]
 
 [workspace.package]
 version = "0.5.0-beta.2"
@@ -74,6 +79,22 @@ strip = "debuginfo"
 # migrations are not released. Keep the patch limited to this one crate.
 [patch.crates-io]
 zbus = { path = "vendor/zbus/zbus" }
+# librqbit 9.1.0 does not expose live per-torrent limiters. Keep the upstream
+# sources and add that API without changing the peer/tracker implementation.
+# Patch the internal crates too so NEXUS's direct bencode/core dependencies and
+# librqbit itself use identical Rust types.
+librqbit = { path = "vendor/rqbit/crates/librqbit" }
+librqbit-bencode = { path = "vendor/rqbit/crates/bencode" }
+librqbit-buffers = { path = "vendor/rqbit/crates/buffers" }
+librqbit-clone-to-owned = { path = "vendor/rqbit/crates/clone_to_owned" }
+librqbit-core = { path = "vendor/rqbit/crates/librqbit_core" }
+librqbit-dht = { path = "vendor/rqbit/crates/dht" }
+librqbit-lsd = { path = "vendor/rqbit/crates/librqbit_lsd" }
+librqbit-peer-protocol = { path = "vendor/rqbit/crates/peer_binary_protocol" }
+librqbit-sha1-wrapper = { path = "vendor/rqbit/crates/sha1w" }
+librqbit-tracker-comms = { path = "vendor/rqbit/crates/tracker_comms" }
+librqbit-upnp = { path = "vendor/rqbit/crates/upnp" }
+librqbit-upnp-serve = { path = "vendor/rqbit/crates/upnp-serve" }
 # librqbit-utp 0.7.0 still selects ringbuf 0.4, which is affected by
 # RUSTSEC-2026-0293. This upstream commit changes only the dependency
 # requirement to ringbuf 0.5.2 and its lockfile; the uTP implementation is

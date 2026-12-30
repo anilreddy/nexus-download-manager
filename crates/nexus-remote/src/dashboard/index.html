@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>NEXUS · Remote management</title>
+  <link rel="stylesheet" href="/dashboard/style.css">
+</head>
+<body>
+  <main class="shell">
+    <header>
+      <div><p class="eyebrow">NEXUS</p><h1>Remote management</h1></div>
+      <span id="connection" class="status">Disconnected</span>
+    </header>
+    <section class="panel" aria-labelledby="connection-title">
+      <h2 id="connection-title">Connection</h2>
+      <p class="muted">The token is kept in memory only. It is never placed in a URL or written by this dashboard.</p>
+      <form id="connect-form" class="row">
+        <label for="token">Management token</label>
+        <input id="token" type="password" autocomplete="off" required>
+        <button type="submit">Connect</button>
+        <button id="disconnect" type="button" class="secondary">Disconnect</button>
+      </form>
+    </section>
+    <section class="stats" aria-label="Download statistics">
+      <div><span>Total</span><strong id="total">–</strong></div>
+      <div><span>Active</span><strong id="active">–</strong></div>
+      <div><span>Queued</span><strong id="queued">–</strong></div>
+      <div><span>Completed</span><strong id="completed">–</strong></div>
+      <div><span>Speed</span><strong id="speed">–</strong></div>
+    </section>
+    <section class="panel" aria-labelledby="add-title">
+      <h2 id="add-title">Add download</h2>
+      <form id="add-form" class="grid">
+        <label>Source<input id="source" required placeholder="HTTPS URL or magnet"></label>
+        <label>Filename<input id="filename" placeholder="Optional safe filename"></label>
+        <label>Relative destination<input id="destination" placeholder="Optional subfolder"></label>
+        <button type="submit">Add download</button>
+      </form>
+    </section>
+    <section class="panel" aria-labelledby="downloads-title">
+      <div class="row between"><h2 id="downloads-title">Downloads</h2>
+        <select id="filter" aria-label="Filter downloads">
+          <option value="">All</option><option value="active">Active</option>
+          <option value="queued">Queued</option><option value="completed">Completed</option>
+          <option value="failed">Failed</option>
+        </select>
+      </div>
+      <div id="message" role="status" aria-live="polite"></div>
+      <div class="table-wrap"><table><thead><tr><th>File</th><th>Status</th><th>Progress</th><th>Speed</th><th>Actions</th></tr></thead><tbody id="downloads"></tbody></table></div>
+    </section>
+  </main>
+  <script src="/dashboard/app.js"></script>
+</body>
+</html>

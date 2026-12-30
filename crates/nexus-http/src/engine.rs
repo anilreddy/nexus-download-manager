@@ -29,7 +29,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use tokio::fs::OpenOptions;
 use tokio::io::{AsyncSeekExt, AsyncWriteExt, SeekFrom};
-use tokio::sync::{Mutex, RwLock, Semaphore};
+use tokio::sync::{Mutex, Notify, RwLock, Semaphore};
 use tokio::task::JoinHandle;
 use url::Url;
 use uuid::Uuid;
@@ -100,6 +100,43 @@ impl DynamicLimits {
 struct Control {
     pause: AtomicBool,
     cancel: AtomicBool,
+    changed: Notify,
+}
+
+impl Control {
+    fn request_pause(&self) {
+        self.pause.store(true, Ordering::SeqCst);
+        self.changed.notify_waiters();
+    }
+
+    fn request_cancel(&self) {
+        self.cancel.store(true, Ordering::SeqCst);
+        self.changed.notify_waiters();
+    }
+
+    fn reset(&self) {
+        self.pause.store(false, Ordering::SeqCst);
+        self.cancel.store(false, Ordering::SeqCst);
+    }
+
+    fn is_stopped(&self) -> bool {
+        self.pause.load(Ordering::SeqCst) || self.cancel.load(Ordering::SeqCst)
+    }
+
+    async fn stopped(&self) {
+        loop {
+            if self.is_stopped() {
+                return;
+            }
+            let notified = self.changed.notified();
+            tokio::pin!(notified);
+            let _ = notified.as_mut().enable();
+            if self.is_stopped() {
+                return;
+            }
+            notified.await;
+        }
+    }
 }
 
 struct TaskHandle {
@@ -109,6 +146,9 @@ struct TaskHandle {
     join: Mutex<Option<JoinHandle<()>>>,
     tracker: Mutex<SpeedTracker>,
     last_progress_emit: Mutex<Instant>,
+    per_download_limiter: Arc<SharedLimiter>,
+    queue_limiter: Arc<SharedLimiter>,
+    queue_rate_bps: AtomicU64,
 }
 
 enum RunOutcome {
@@ -226,9 +266,19 @@ impl HttpEngine {
         self.dynamic
             .retry_base_delay_ms
             .store(config.retry_base_delay_ms, Ordering::SeqCst);
-        self.global_limiter
-            .set_rate(config.global_speed_limit_bps)
-            .await;
+        self.global_limiter.set_rate(config.global_speed_limit_bps);
+        let handles = self
+            .handles
+            .read()
+            .await
+            .values()
+            .cloned()
+            .collect::<Vec<_>>();
+        for handle in handles {
+            handle
+                .per_download_limiter
+                .set_rate(config.per_download_speed_limit_bps);
+        }
     }
 
     /// Validate partial files for incomplete tasks and restore them to a
@@ -309,6 +359,13 @@ impl HttpEngine {
                     join: Mutex::new(None),
                     tracker: Mutex::new(SpeedTracker::default()),
                     last_progress_emit: Mutex::new(Instant::now()),
+                    per_download_limiter: Arc::new(SharedLimiter::new(
+                        self.dynamic
+                            .per_download_speed_limit_bps
+                            .load(Ordering::SeqCst),
+                    )),
+                    queue_limiter: Arc::new(SharedLimiter::unlimited()),
+                    queue_rate_bps: AtomicU64::new(0),
                 })
             })
             .clone()
@@ -321,8 +378,7 @@ impl HttpEngine {
         if handle.running.swap(true, Ordering::SeqCst) {
             return;
         }
-        handle.control.pause.store(false, Ordering::SeqCst);
-        handle.control.cancel.store(false, Ordering::SeqCst);
+        handle.control.reset();
         let Some(engine) = self.this.upgrade() else {
             handle.running.store(false, Ordering::SeqCst);
             return;
@@ -531,6 +587,27 @@ impl HttpEngine {
         Ok(())
     }
 
+    /// Apply all three nested budgets before a received chunk is written. If
+    /// pause/cancel arrives while a limiter is waiting, stop waiting and let
+    /// the caller flush this already-read chunk before observing the control
+    /// flag on the next loop iteration. This bounds pause latency without
+    /// discarding network bytes or leaving token-bucket state inconsistent.
+    async fn acquire_chunk_limits(&self, handle: &TaskHandle, bytes: u64) {
+        for limiter in [
+            &self.global_limiter,
+            &handle.per_download_limiter,
+            &handle.queue_limiter,
+        ] {
+            if handle.control.is_stopped() {
+                return;
+            }
+            tokio::select! {
+                _ = limiter.acquire(bytes) => {}
+                _ = handle.control.stopped() => return,
+            }
+        }
+    }
+
     async fn run_single(
         &self,
         handle: &Arc<TaskHandle>,
@@ -673,11 +750,6 @@ impl HttpEngine {
         file.seek(SeekFrom::Start(start))
             .await
             .map_err(|error| HttpError::Io(error.to_string()))?;
-        let per_download_limiter = SharedLimiter::new(
-            self.dynamic
-                .per_download_speed_limit_bps
-                .load(Ordering::SeqCst),
-        );
         // The single-stream file contains only bytes before `start`; truncate
         // any stale tail before writing the replacement response.
         file.set_len(start)
@@ -708,8 +780,7 @@ impl HttpEngine {
             if chunk.is_empty() {
                 continue;
             }
-            self.global_limiter.acquire(chunk.len() as u64).await;
-            per_download_limiter.acquire(chunk.len() as u64).await;
+            self.acquire_chunk_limits(handle, chunk.len() as u64).await;
             file.write_all(&chunk)
                 .await
                 .map_err(|error| HttpError::Io(error.to_string()))?;
@@ -959,11 +1030,6 @@ impl HttpEngine {
         file.seek(SeekFrom::Start(start))
             .await
             .map_err(|error| HttpError::Io(error.to_string()))?;
-        let per_download_limiter = SharedLimiter::new(
-            self.dynamic
-                .per_download_speed_limit_bps
-                .load(Ordering::SeqCst),
-        );
         let mut downloaded = segment.downloaded_bytes;
         loop {
             if handle.control.cancel.load(Ordering::SeqCst) {
@@ -984,8 +1050,7 @@ impl HttpEngine {
             if chunk.is_empty() {
                 continue;
             }
-            self.global_limiter.acquire(chunk.len() as u64).await;
-            per_download_limiter.acquire(chunk.len() as u64).await;
+            self.acquire_chunk_limits(handle, chunk.len() as u64).await;
             file.write_all(&chunk)
                 .await
                 .map_err(|error| HttpError::Io(error.to_string()))?;
@@ -1175,8 +1240,11 @@ impl DownloadEngine for HttpEngine {
                 .await
                 .map_err(|error| EngineError::Internal(error.to_string()))?;
         }
+        let should_start = !matches!(task.status, DownloadStatus::Paused | DownloadStatus::Queued);
         let handle = self.handle_for(task).await;
-        self.spawn_run(handle).await;
+        if should_start {
+            self.spawn_run(handle).await;
+        }
         Ok(())
     }
 
@@ -1197,7 +1265,36 @@ impl DownloadEngine for HttpEngine {
 
     async fn pause(&self, task_id: Uuid) -> Result<(), EngineError> {
         let handle = self.ensure_handle(task_id).await?;
-        handle.control.pause.store(true, Ordering::SeqCst);
+        handle.control.request_pause();
+        if !handle.running.load(Ordering::SeqCst) {
+            let paused_task = {
+                let mut task = handle.task.lock().await;
+                if matches!(
+                    task.status,
+                    DownloadStatus::Queued
+                        | DownloadStatus::Initializing
+                        | DownloadStatus::Downloading
+                ) {
+                    task.transition_to(DownloadStatus::Paused)
+                        .map_err(|error| EngineError::Internal(error.to_string()))?;
+                    task.updated_at = nexus_core::Timestamp::now();
+                    Some(task.clone())
+                } else {
+                    None
+                }
+            };
+            if let Some(task) = paused_task {
+                // Persist the user-visible paused state even when no run loop
+                // exists for a rule-queued task.
+                if let Some(repository) = &self.repository {
+                    repository
+                        .save_resume_metadata(&task)
+                        .await
+                        .map_err(|error| EngineError::Internal(error.to_string()))?;
+                }
+                self.emit_status(&task).await;
+            }
+        }
         Ok(())
     }
 
@@ -1211,9 +1308,16 @@ impl DownloadEngine for HttpEngine {
             ) {
                 return Err(EngineError::InvalidState);
             }
-            // Recovery from Failed/Paused: reset to Queued directly; the
-            // domain table keeps Failed terminal for ordinary transitions.
-            task.status = DownloadStatus::Queued;
+            // Recovery from Failed/Paused and scheduler-selected queued work
+            // becomes active immediately. Active resumes remain idempotent so
+            // the next scheduler tick cannot start or regress a running task.
+            task.status = match task.status {
+                DownloadStatus::Pending
+                | DownloadStatus::Queued
+                | DownloadStatus::Paused
+                | DownloadStatus::Failed => DownloadStatus::Initializing,
+                other => other,
+            };
             task.error = None;
             task.resume.retry_count = 0;
             task.updated_at = nexus_core::Timestamp::now();
@@ -1226,9 +1330,24 @@ impl DownloadEngine for HttpEngine {
         Ok(())
     }
 
+    async fn set_task_rate_limit(&self, task_id: Uuid, rate_bps: u64) -> Result<(), EngineError> {
+        let handle = self.ensure_handle(task_id).await?;
+        if handle.queue_rate_bps.load(Ordering::SeqCst) == rate_bps {
+            return Ok(());
+        }
+        handle.queue_limiter.set_rate(rate_bps);
+        handle.queue_rate_bps.store(rate_bps, Ordering::SeqCst);
+        Ok(())
+    }
+
+    async fn task_rate_limit(&self, task_id: Uuid) -> Result<u64, EngineError> {
+        let handle = self.ensure_handle(task_id).await?;
+        Ok(handle.queue_rate_bps.load(Ordering::SeqCst))
+    }
+
     async fn cancel(&self, task_id: Uuid) -> Result<(), EngineError> {
         let handle = self.ensure_handle(task_id).await?;
-        handle.control.cancel.store(true, Ordering::SeqCst);
+        handle.control.request_cancel();
         if !handle.running.load(Ordering::SeqCst) {
             let mut task = handle.task.lock().await;
             task.status = DownloadStatus::Cancelled;
@@ -1249,7 +1368,7 @@ impl DownloadEngine for HttpEngine {
         // Pause rather than cancel: active streams flush their partial file and
         // persist resumable progress before the worker closes SQLite.
         for handle in &handles {
-            handle.control.pause.store(true, Ordering::SeqCst);
+            handle.control.request_pause();
         }
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         let mut errors = Vec::new();

@@ -26,8 +26,22 @@ impl NotificationService {
     }
 
     pub async fn show(&self, category: NotificationCategory, title: &str, message: &str) {
+        self.show_with_override(category, title, message, None)
+            .await;
+    }
+
+    /// Apply an optional per-task rule override without changing the saved
+    /// global preferences. Cooldowns still apply to every delivered notification.
+    pub async fn show_with_override(
+        &self,
+        category: NotificationCategory,
+        title: &str,
+        message: &str,
+        override_enabled: Option<bool>,
+    ) {
         let preferences = (*self.preferences.read().await).clone();
-        if !preferences.allows(category) {
+        let allowed = override_enabled.unwrap_or_else(|| preferences.allows(category));
+        if !allowed {
             return;
         }
         let now = u64::try_from(Timestamp::now().as_unix_millis()).unwrap_or(0);

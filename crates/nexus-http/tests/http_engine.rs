@@ -305,6 +305,134 @@ async fn disconnect_mid_body_is_recovered_by_resume() {
 }
 
 #[tokio::test]
+async fn queued_create_waits_for_scheduler_resume() {
+    let server = start_server().await;
+    let (engine, _repo, dir, _bus) = engine_with_repo(test_config()).await;
+    let source = format!("{}/file", server.base_url);
+    let mut task = DownloadTask::new("file", source, DownloadProtocol::Http, dir.path()).unwrap();
+    task.status = DownloadStatus::Queued;
+    engine.create_task(task.clone()).await.unwrap();
+    engine
+        .set_task_rate_limit(task.id, 64 * 1_024)
+        .await
+        .unwrap();
+    assert_eq!(engine.task_rate_limit(task.id).await.unwrap(), 64 * 1_024);
+
+    assert_eq!(
+        engine.inspect(task.id).await.unwrap().status,
+        DownloadStatus::Queued
+    );
+    sleep(Duration::from_millis(100)).await;
+    assert_eq!(
+        engine.inspect(task.id).await.unwrap().status,
+        DownloadStatus::Queued
+    );
+
+    let started = Instant::now();
+    engine.resume(task.id).await.unwrap();
+    assert_eq!(
+        wait_for(&engine, task.id, Duration::from_secs(15), |status| {
+            status.is_terminal()
+        })
+        .await,
+        DownloadStatus::Completed
+    );
+    assert!(
+        started.elapsed() >= Duration::from_secs(2),
+        "queue limit was not enforced during the transfer: {:?}",
+        started.elapsed()
+    );
+    assert_eq!(read_final(dir.path(), "file"), expected_bytes(256 * 1024));
+}
+
+#[tokio::test]
+async fn segmented_per_download_limit_is_shared_across_segments() {
+    let server = start_server().await;
+    let (engine, _repo, dir, _bus) = engine_with_repo({
+        let mut config = test_config();
+        config.max_segments_per_download = 4;
+        config.min_segment_size_bytes = 32 * 1_024;
+        config.per_download_speed_limit_bps = 32 * 1_024;
+        config
+    })
+    .await;
+    let mut task = DownloadTask::new(
+        "file",
+        format!("{}/file", server.base_url),
+        DownloadProtocol::Http,
+        dir.path(),
+    )
+    .unwrap();
+    task.status = DownloadStatus::Queued;
+    engine.create_task(task.clone()).await.unwrap();
+
+    let started = Instant::now();
+    engine.resume(task.id).await.unwrap();
+    assert_eq!(
+        wait_for(&engine, task.id, Duration::from_secs(20), |status| {
+            status.is_terminal()
+        })
+        .await,
+        DownloadStatus::Completed
+    );
+    assert!(
+        engine.inspect(task.id).await.unwrap().resume.segments.len() > 1,
+        "the fixture must exercise the segmented path"
+    );
+    assert!(
+        started.elapsed() >= Duration::from_secs(5),
+        "per-download limit was multiplied across segments: {:?}",
+        started.elapsed()
+    );
+    assert_eq!(read_final(dir.path(), "file"), expected_bytes(256 * 1024));
+}
+
+#[tokio::test]
+async fn pause_interrupts_a_tiny_queue_rate_wait_without_losing_bytes() {
+    let server = start_server().await;
+    let (engine, _repo, dir, _bus) = engine_with_repo({
+        let mut config = test_config();
+        config.max_segments_per_download = 1;
+        config
+    })
+    .await;
+    let mut task = DownloadTask::new(
+        "file",
+        format!("{}/file", server.base_url),
+        DownloadProtocol::Http,
+        dir.path(),
+    )
+    .unwrap();
+    task.status = DownloadStatus::Queued;
+    engine.create_task(task.clone()).await.unwrap();
+    engine.set_task_rate_limit(task.id, 1).await.unwrap();
+    engine.resume(task.id).await.unwrap();
+    sleep(Duration::from_millis(100)).await;
+
+    engine.pause(task.id).await.unwrap();
+    assert_eq!(
+        wait_for(&engine, task.id, Duration::from_secs(3), |status| {
+            status == DownloadStatus::Paused
+        })
+        .await,
+        DownloadStatus::Paused,
+        "pause remained stuck behind the tiny-rate limiter"
+    );
+    assert!(engine.inspect(task.id).await.unwrap().downloaded_bytes > 0);
+
+    engine.set_task_rate_limit(task.id, 0).await.unwrap();
+    engine.resume(task.id).await.unwrap();
+    assert_eq!(
+        wait_for(&engine, task.id, Duration::from_secs(15), |status| {
+            status.is_terminal()
+        })
+        .await,
+        DownloadStatus::Completed
+    );
+    assert_eq!(read_final(dir.path(), "file"), expected_bytes(256 * 1024));
+}
+
+#[tokio::test]
 async fn pause_and_resume_single_stream() {
     let server = start_server().await;
     let (engine, _repo, dir, _bus) = engine_with_repo({
