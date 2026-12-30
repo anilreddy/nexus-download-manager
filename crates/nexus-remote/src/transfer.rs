@@ -383,17 +383,13 @@ mod tests {
 
     #[test]
     fn import_preserves_safe_relative_destinations_and_reports_duplicates() {
+        let root = std::env::temp_dir().join("nexus-remote-import-test");
+        let destination = root.join("nested");
         let mut task = task();
         task.source_uri = "https://example.com/file.zip".to_owned();
-        task.destination = PathBuf::from("/downloads/nested");
+        task.destination = destination.clone();
         let backup = create_backup(&[task.clone()], &UserSettings::default(), None, true);
-        let plan = plan_import(
-            &backup,
-            &[task],
-            Path::new("/downloads"),
-            &UserSettings::default(),
-        )
-        .unwrap();
+        let plan = plan_import(&backup, &[task], &root, &UserSettings::default()).unwrap();
         assert_eq!(plan.preview.duplicate_count, 1);
         assert!(plan.tasks.is_empty());
 
@@ -402,25 +398,16 @@ mod tests {
                 "other.zip",
                 "https://example.com/other.zip",
                 DownloadProtocol::Https,
-                "/downloads/nested",
+                destination.clone(),
             )
             .unwrap()],
             &UserSettings::default(),
             None,
             true,
         );
-        let plan = plan_import(
-            &backup,
-            &[],
-            Path::new("/downloads"),
-            &UserSettings::default(),
-        )
-        .unwrap();
+        let plan = plan_import(&backup, &[], &root, &UserSettings::default()).unwrap();
         assert_eq!(plan.tasks.len(), 1);
-        assert_eq!(
-            plan.tasks[0].destination,
-            PathBuf::from("/downloads/nested")
-        );
+        assert_eq!(plan.tasks[0].destination, destination);
     }
 
     #[test]
