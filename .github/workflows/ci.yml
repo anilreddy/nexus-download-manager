@@ -181,6 +181,25 @@ jobs:
           fi
           exit "$status"
 
+      - name: Measure adaptive HTTP benchmarks
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -e -o pipefail
+          cargo test -p nexus-http --test benchmarks -- --nocapture 2>&1 | tee "$RUNNER_TEMP/adaptive-benchmarks.log"
+          {
+            echo '### Adaptive HTTP benchmarks'
+            cat "$RUNNER_TEMP/adaptive-benchmarks.log"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload adaptive benchmark evidence
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: adaptive-http-benchmarks-${{ github.run_id }}
+          path: ${{ runner.temp }}/adaptive-benchmarks.log
+          if-no-files-found: error
+
       - name: Test zbus security backport
         if: runner.os == 'Linux'
         run: bash .github/scripts/zbus-backport-check.sh

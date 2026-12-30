@@ -92,11 +92,21 @@ async fn benchmark_pause_resume_overhead_and_startup_recovery() {
     let database = Database::connect(":memory:").await.unwrap();
     let repository = Arc::new(DownloadRepository::new(database));
     let (bus, _receiver) = bounded_event_channel(256);
-    let engine =
-        HttpEngine::with_defaults(DownloadsConfig::default(), Some(repository.clone()), bus)
-            .unwrap();
+    let engine = HttpEngine::with_defaults(
+        DownloadsConfig {
+            max_segments_per_download: 4,
+            ..DownloadsConfig::default()
+        },
+        Some(repository.clone()),
+        bus,
+    )
+    .unwrap();
     let task = engine
-        .start_url(&format!("{}/slow", server.base_url), dir.path(), None)
+        .start_url(
+            &format!("{}/large-slow", server.base_url),
+            dir.path(),
+            None,
+        )
         .await
         .unwrap();
     sleep(Duration::from_millis(300)).await;
@@ -110,6 +120,11 @@ async fn benchmark_pause_resume_overhead_and_startup_recovery() {
         assert!(pause_started.elapsed() < Duration::from_secs(10));
         sleep(Duration::from_millis(25)).await;
     }
+    let paused = engine.inspect(task.id).await.unwrap();
+    assert!(
+        !paused.resume.segments.is_empty(),
+        "pause benchmark must exercise the adaptive segmented path"
+    );
     eprintln!("pause overhead: {:?}", pause_started.elapsed());
 
     let recovery_started = Instant::now();
