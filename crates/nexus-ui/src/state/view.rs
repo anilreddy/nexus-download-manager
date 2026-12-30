@@ -14,8 +14,8 @@ use gpui_kit::{
     Subscription, Window, div,
 };
 use nexus_core::{
-    DownloadProtocol, DownloadTask, Phase4Settings, Schedule, TaskValidationError, UpdateStatus,
-    UpdateStatusKind, UserSettings, calculate_statistics_from,
+    DownloadProtocol, DownloadStatus, DownloadTask, Phase4Settings, Schedule, TaskValidationError,
+    UpdateStatus, UpdateStatusKind, UserSettings, calculate_statistics_from,
 };
 use std::{path::PathBuf, sync::Arc};
 use tokio::sync::watch;
