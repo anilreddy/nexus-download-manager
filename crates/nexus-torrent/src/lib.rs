@@ -13,9 +13,9 @@ pub mod storage;
 
 pub use engine::{TorrentEngine, TorrentEngineError};
 pub use source::{
-    MAX_METAINFO_BYTES, MagnetSource, ParsedMetainfo, SourceError, TorrentSource,
-    parse_metainfo, parse_metainfo_with_policy, parse_source, parse_source_with_policy,
-    read_source_bytes, read_source_bytes_with_policy, validate_source_policy,
+    MAX_METAINFO_BYTES, MagnetSource, ParsedMetainfo, SourceError, TorrentSource, parse_metainfo,
+    parse_metainfo_with_policy, parse_source, parse_source_with_policy, read_source_bytes,
+    read_source_bytes_with_policy, validate_source_policy,
 };
 pub use storage::{NexusFilesystemStorage, NexusStorageFactory};
 

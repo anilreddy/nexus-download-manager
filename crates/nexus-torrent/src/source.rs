@@ -742,12 +742,8 @@ mod tests {
             );
         }
         assert!(parse_source_with_policy("FILE:///tmp/file.torrent", false).is_ok());
-        assert!(
-            parse_source_with_policy("https://example.com/file.torrent", true).is_ok()
-        );
-        assert!(
-            parse_source_with_policy(&format!("magnet:?xt=urn:btih:{HEX}"), true).is_ok()
-        );
+        assert!(parse_source_with_policy("https://example.com/file.torrent", true).is_ok());
+        assert!(parse_source_with_policy(&format!("magnet:?xt=urn:btih:{HEX}"), true).is_ok());
     }
 
     #[test]

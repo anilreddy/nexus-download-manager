@@ -545,8 +545,8 @@ impl TorrentEngine {
                 (bytes, None, None, None)
             }
         };
-        let parsed = parse_metainfo_with_policy(&bytes, task.resume.strict_network)
-            .map_err(engine_error)?;
+        let parsed =
+            parse_metainfo_with_policy(&bytes, task.resume.strict_network).map_err(engine_error)?;
         if expected_info_hash.is_some_and(|expected| expected != parsed.info_hash) {
             return Err(EngineError::Internal(
                 "resolved magnet metadata has a different info hash".to_owned(),

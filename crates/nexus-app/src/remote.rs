@@ -64,9 +64,7 @@ fn prepare_imported_tasks(tasks: &mut [DownloadTask]) -> Result<(), ManagementEr
                 "import contains a filesystem source",
             ));
         }
-        if matches!(source.scheme(), "http" | "https")
-            && !nexus_core::is_public_http_url(&source)
-        {
+        if matches!(source.scheme(), "http" | "https") && !nexus_core::is_public_http_url(&source) {
             return Err(ManagementError::invalid(
                 "import contains an unsafe download source",
             ));

@@ -453,23 +453,13 @@ mod tests {
         let mut file_task = task();
         file_task.protocol = DownloadProtocol::BitTorrent;
         file_task.source_uri = "FILE:///tmp/secret.torrent".to_owned();
-        let file_backup = create_backup(
-            &[file_task],
-            &UserSettings::default(),
-            None,
-            true,
-        );
+        let file_backup = create_backup(&[file_task], &UserSettings::default(), None, true);
         assert!(file_backup.validate().is_err());
 
         let mut magnet_task = task();
         magnet_task.protocol = DownloadProtocol::BitTorrent;
         magnet_task.source_uri = "magnet:?xt=urn:btih:cfe1119f124881ca70f7306f32e292194c88c195&tr=http://127.0.0.1/announce".to_owned();
-        let magnet_backup = create_backup(
-            &[magnet_task],
-            &UserSettings::default(),
-            None,
-            true,
-        );
+        let magnet_backup = create_backup(&[magnet_task], &UserSettings::default(), None, true);
         let plan = plan_import(
             &magnet_backup,
             &[],
