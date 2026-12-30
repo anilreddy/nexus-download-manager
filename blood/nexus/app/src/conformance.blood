@@ -62,7 +62,7 @@ fn walk_through(config: nexus.core.Config, at_ms: u64) -> u8 needs {
         }
         if provider is .Some(info) {
             report_provider(info)
-            run_steps(session)
+            run_steps(mut session)
         } else {
             session.stop()
             EXIT_STARTUP

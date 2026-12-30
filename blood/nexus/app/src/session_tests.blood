@@ -22,7 +22,7 @@ fn rejected_config() -> nexus.core.Config {
 
 /// A session over the default configuration, started at `t = 0`.
 fn session() -> Session fails { StartupError } {
-    Session.begin(nexus.core.Config.default(), 0u64)
+    Session.begin(nexus.core.Config.default(), 0u64)?
 }
 
 test "a session refuses a configuration that failed validation" {
@@ -205,10 +205,10 @@ test "cancelling applies the configured partial-output policy" {
 }
 
 test "a failed provider initialization aborts start-up instead of running without an engine" {
-    provide { std.sys.Stdio.Null, std.sys.Clock.Fixed } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Fixed, nexus.engine.DownloadEngine.Absent } {
         provide { nexus.runtime.Stderr(nexus.core.LoggingConfig.default()) } {
-            // No `DownloadEngine` layer is provided, so the default provider reports that this
-            // build contains no engine, which is exactly the Phase 1 state.
+            // `DownloadEngine.Absent` is the Phase 1 provider: it reports that this build contains
+            // no engine, so initialization fails with a named `provider` stage.
             let session = session()?
             try {
                 let _ = session.init_engine()?
