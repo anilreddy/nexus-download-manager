@@ -1178,9 +1178,7 @@ mod tests {
             task(queued, DownloadStatus::Queued),
             task(unqueued, DownloadStatus::Downloading),
         ];
-        assert!(
-            plan_queue_starts(std::slice::from_ref(&queue), &items, &tasks, 1).is_empty()
-        );
+        assert!(plan_queue_starts(std::slice::from_ref(&queue), &items, &tasks, 1).is_empty());
         assert_eq!(plan_queue_starts(&[queue], &items, &tasks, 2), vec![queued]);
     }
 
