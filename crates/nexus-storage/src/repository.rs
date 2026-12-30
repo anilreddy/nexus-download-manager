@@ -24,6 +24,19 @@ fn persisted_url(value: &str) -> String {
     parsed.to_string()
 }
 
+/// Normalize URL-shaped browser keys without retaining credentials or signed
+/// query values. Opaque keys and already-hashed keys remain stable across
+/// database reopen and scrub passes.
+pub(crate) fn normalize_browser_duplicate_key(value: &str) -> String {
+    let is_http_url = url::Url::parse(value.trim())
+        .is_ok_and(|url| matches!(url.scheme(), "http" | "https"));
+    if is_http_url {
+        nexus_core::duplicate_key(value)
+    } else {
+        value.to_owned()
+    }
+}
+
 fn persisted_error(error: &Option<TaskError>) -> (Option<String>, Option<String>) {
     let Some(error) = error else {
         return (None, None);
@@ -365,20 +378,24 @@ pub(crate) async fn scrub_stored_secrets(pool: &sqlx::SqlitePool) -> Result<(), 
         .await?;
     }
 
-    // Older browser keys could be a caller-supplied value or a full URL. Re
-    // derive every key from the task's now-redacted source. If two old keys
-    // collapse to one canonical resource, retain one owner and remove the
-    // duplicate rather than choosing a secret-bearing key.
+    // Older browser keys could be a caller-supplied value or a full URL.
+    // Migrate only URL-shaped keys from the task's now-redacted source; opaque
+    // and current hashed keys are already stable. If two old URL keys collapse
+    // to one canonical resource, retain one owner and remove the duplicate
+    // rather than choosing a secret-bearing key.
     let submissions = sqlx::query_as::<_, (String, String, String)>(
         "SELECT b.duplicate_key, b.task_id, t.source_uri FROM browser_submissions b JOIN download_tasks t ON t.id = b.task_id",
     )
     .fetch_all(&mut *transaction)
     .await?;
     for (old_key, task_id, source) in submissions {
-        let new_key = nexus_core::duplicate_key(&source);
-        if old_key == new_key {
+        // Only URL-shaped legacy keys need migration. Opaque caller-supplied
+        // keys and current sha256 keys must remain stable for lookups after
+        // reopening the database.
+        if normalize_browser_duplicate_key(&old_key) == old_key {
             continue;
         }
+        let new_key = nexus_core::duplicate_key(&source);
         let owner = sqlx::query_scalar::<_, String>(
             "SELECT task_id FROM browser_submissions WHERE duplicate_key = ?",
         )

@@ -158,6 +158,23 @@ async fn browser_submission_survives_database_reopen() {
             .unwrap(),
         saved.id
     );
+
+    let opaque_key = "legacy-owner-key";
+    assert_eq!(
+        phase4
+            .record_browser_submission(opaque_key, other.id)
+            .await
+            .unwrap(),
+        other.id
+    );
+    reopened.close().await;
+
+    let reopened = Database::connect(&path).await.unwrap();
+    let phase4 = Phase4Repository::new(reopened.clone());
+    assert_eq!(
+        phase4.get_browser_submission(opaque_key).await.unwrap(),
+        Some(other.id)
+    );
     reopened.close().await;
 }
 
