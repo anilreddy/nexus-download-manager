@@ -405,8 +405,14 @@ impl TorrentEngine {
         recovered_metainfo: Option<Vec<u8>>,
     ) -> Result<(), EngineError> {
         let _add_guard = self.add_lock.lock().await;
-        self.add_task_with_metainfo_inner(task, overwrite, start_paused, persist, recovered_metainfo)
-            .await
+        self.add_task_with_metainfo_inner(
+            task,
+            overwrite,
+            start_paused,
+            persist,
+            recovered_metainfo,
+        )
+        .await
     }
 
     async fn add_task_with_metainfo_inner(
@@ -531,12 +537,18 @@ impl TorrentEngine {
                 }
             }
         }
-        let mut transfer_limits = limits_config(&config)
-            .map_err(|error| EngineError::Internal(error.to_string()))?;
-        let queue_rate = self.rate_limits.read().await.get(&task.id).copied().unwrap_or(0);
+        let mut transfer_limits =
+            limits_config(&config).map_err(|error| EngineError::Internal(error.to_string()))?;
+        let queue_rate = self
+            .rate_limits
+            .read()
+            .await
+            .get(&task.id)
+            .copied()
+            .unwrap_or(0);
         if queue_rate > 0 {
-            let queue_limit = rate_limit(queue_rate)
-                .map_err(|error| EngineError::Internal(error.to_string()))?;
+            let queue_limit =
+                rate_limit(queue_rate).map_err(|error| EngineError::Internal(error.to_string()))?;
             transfer_limits.download_bps = match (transfer_limits.download_bps, queue_limit) {
                 (Some(configured), Some(queue)) => {
                     NonZeroU32::new(configured.get().min(queue.get()))
@@ -992,10 +1004,7 @@ impl DownloadEngine for TorrentEngine {
             return Ok(());
         }
         let task = self.task(task_id).await?;
-        if !matches!(
-            task.status,
-            DownloadStatus::Queued | DownloadStatus::Paused
-        ) {
+        if !matches!(task.status, DownloadStatus::Queued | DownloadStatus::Paused) {
             return Err(EngineError::InvalidState);
         }
         let _add_guard = self.add_lock.lock().await;
@@ -1026,13 +1035,7 @@ impl DownloadEngine for TorrentEngine {
         self.handles.write().await.remove(&task_id);
         self.rate_limits.write().await.insert(task_id, rate_bps);
         let result = self
-            .add_task_with_metainfo_inner(
-                task.clone(),
-                true,
-                true,
-                false,
-                Some(bytes.clone()),
-            )
+            .add_task_with_metainfo_inner(task.clone(), true, true, false, Some(bytes.clone()))
             .await;
         if result.is_err() {
             self.rate_limits.write().await.insert(task_id, current);
