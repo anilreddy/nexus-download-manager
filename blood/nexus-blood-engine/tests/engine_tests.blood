@@ -4,7 +4,7 @@ priv fn command(operation: str) -> Command {
     Command {
         contract_major: CONTRACT_MAJOR,
         request_id: "018f3b66-5b7a-7d1a-8f47-6d3f01d2b9a4",
-        operation,
+        operation: operation.clone(),
     }
 }
 

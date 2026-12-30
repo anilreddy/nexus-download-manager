@@ -80,8 +80,8 @@ priv fn error_response(
     retryable: bool = false,
 ) -> WireMessage {
     let response = message_from_engine(engine, request_id, "response", "rejected", false)
-    response.error_code = code
-    response.error_message = message
+    response.error_code = code.clone()
+    response.error_message = message.clone()
     response.retryable = retryable
     response
 }

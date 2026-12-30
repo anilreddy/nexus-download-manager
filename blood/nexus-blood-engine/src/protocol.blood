@@ -62,9 +62,9 @@ pub fn encode_message(message: WireMessage) -> str {
 pub fn empty_message(request_id: str, message_type: str, outcome: str, ok: bool) -> WireMessage {
     WireMessage {
         contract_major: CONTRACT_MAJOR,
-        request_id,
-        message_type,
-        outcome,
+        request_id: request_id.clone(),
+        message_type: message_type.clone(),
+        outcome: outcome.clone(),
         ok,
         provider_id: PROVIDER_ID,
         provider_version: PROVIDER_VERSION,
