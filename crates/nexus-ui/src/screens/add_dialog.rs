@@ -53,23 +53,36 @@ impl NexusView {
                     .child(error.clone()),
             );
         }
-        dialog = dialog.child(
-            h_flex()
-                .gap_2()
-                .justify_end()
-                .child(
-                    Button::new("cancel-add")
-                        .outline()
-                        .label("Cancel")
-                        .on_click(cx.listener(|this, _, _, cx| this.close_add_dialog(cx))),
-                )
-                .child(
-                    Button::new("confirm-add")
-                        .primary()
-                        .label("Start download")
-                        .on_click(cx.listener(|this, _, _, cx| this.confirm_add(cx))),
-                ),
-        );
+        if let Some(source) = &self.adding_source {
+            let status = if source.starts_with("magnet:") {
+                "Resolving torrent metadata and connecting to peers…"
+            } else {
+                "Checking the server and preparing the file…"
+            };
+            dialog = dialog
+                .child(div().text_sm().child(status))
+                .child(div().text_xs().text_color(palette.text_muted).child(
+                "Keep this window open. NEXUS will add the download when initialization succeeds.",
+            ));
+        } else {
+            dialog = dialog.child(
+                h_flex()
+                    .gap_2()
+                    .justify_end()
+                    .child(
+                        Button::new("cancel-add")
+                            .outline()
+                            .label("Cancel")
+                            .on_click(cx.listener(|this, _, _, cx| this.close_add_dialog(cx))),
+                    )
+                    .child(
+                        Button::new("confirm-add")
+                            .primary()
+                            .label("Start download")
+                            .on_click(cx.listener(|this, _, _, cx| this.confirm_add(cx))),
+                    ),
+            );
+        }
         div()
             .absolute()
             .top_0()
