@@ -693,8 +693,10 @@ impl Phase4Repository {
         &self,
         profile: &BandwidthProfile,
     ) -> Result<(), StorageError> {
-        let mut row = BandwidthProfileRow::from_profile(profile)?;
-        row.updated_at = Timestamp::now().as_unix_millis();
+        // Preserve the caller's timestamp: this method takes an immutable
+        // profile, so generating a different database timestamp would make a
+        // subsequent round trip disagree with the supplied value.
+        let row = BandwidthProfileRow::from_profile(profile)?;
         sqlx::query(
             "INSERT INTO bandwidth_profiles (id, name, global_download_bps, per_download_bps, torrent_upload_bps, starts_at, ends_at, timezone, enabled, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET name = excluded.name, global_download_bps = excluded.global_download_bps, per_download_bps = excluded.per_download_bps, torrent_upload_bps = excluded.torrent_upload_bps, starts_at = excluded.starts_at, ends_at = excluded.ends_at, timezone = excluded.timezone, enabled = excluded.enabled, updated_at = excluded.updated_at",
         )
