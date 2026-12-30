@@ -8,12 +8,25 @@
 use serde::{Deserialize, Serialize};
 
 /// One byte range of a segmented download. `end` is inclusive.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+///
+/// `start` and `downloaded_bytes` describe the durable, contiguous prefix of
+/// this range. `end` may be shrunk by work stealing; the stolen suffix gets a
+/// new segment with its own index. Worker and speed fields are live telemetry
+/// and are deliberately not used as durable progress.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Segment {
     pub index: u32,
     pub start: u64,
     pub end: u64,
     pub downloaded_bytes: u64,
+    /// Worker currently owning this range, if any. Cleared on recovery.
+    pub worker_id: Option<u32>,
+    /// Consecutive unsuccessful attempts for this range. Persisted so a
+    /// restart cannot accidentally reset a retry storm into immediate retries.
+    pub retry_count: u32,
+    /// Recent transfer rate for the owning connection, if known.
+    pub speed_bps: u64,
 }
 
 impl Segment {
@@ -22,7 +35,7 @@ impl Segment {
             index,
             start,
             end,
-            downloaded_bytes: 0,
+            ..Self::default()
         }
     }
 
@@ -32,7 +45,11 @@ impl Segment {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.len() == 0
+        self.end < self.start
+    }
+
+    pub fn is_valid(&self) -> bool {
+        !self.is_empty() && self.downloaded_bytes <= self.len()
     }
 
     pub fn remaining(&self) -> u64 {
@@ -40,7 +57,7 @@ impl Segment {
     }
 
     pub fn is_complete(&self) -> bool {
-        self.downloaded_bytes >= self.len()
+        self.is_valid() && self.downloaded_bytes == self.len()
     }
 
     /// Absolute byte offset of the next byte to fetch in this segment.
@@ -58,6 +75,9 @@ pub fn segment_boundaries(
     max_segments: u32,
     min_segment_size: u64,
 ) -> Vec<Segment> {
+    // Keep the domain invariant even when this helper is called directly
+    // rather than through validated application configuration.
+    let max_segments = max_segments.min(32);
     if total_size == 0 || max_segments < 2 || total_size < min_segment_size.saturating_mul(2) {
         return Vec::new();
     }
@@ -96,10 +116,21 @@ pub struct ResumeMetadata {
     pub retry_count: u32,
     /// Optional integrity hint from the server (`Content-MD5`), if any.
     /// NEXUS does not trust it as a sole proof of integrity; it is stored
-    /// for reporting only.
+    /// for reporting only. Use `expected_sha256` for verified SHA-256 checks.
     pub content_md5: Option<String>,
+    /// Optional expected SHA-256 hex digest. When present, the completed
+    /// final file is hashed before the task is marked completed.
+    pub expected_sha256: Option<String>,
+    /// Original response's final URL after redirects. `source_uri` on the
+    /// task remains the original user-supplied URL.
+    pub final_url: Option<String>,
+    /// Direct-write destination. A legacy temporary partial file instead
+    /// uses `temp_path`; having both is never considered resumable.
+    pub final_path: Option<String>,
     /// Absolute path of the temporary partial file, if one exists.
     pub temp_path: Option<String>,
+    /// Last server-imposed connection limit learned for this task's host.
+    pub server_connection_limit: Option<u32>,
     /// Per-segment progress for segmented downloads. Empty for single-stream.
     pub segments: Vec<Segment>,
 }
@@ -117,6 +148,13 @@ impl ResumeMetadata {
             },
             _ => false,
         }
+    }
+
+    /// ETag suitable for `If-Range`: weak ETags are not strong validators.
+    pub fn strong_etag(&self) -> Option<&str> {
+        self.etag
+            .as_deref()
+            .filter(|etag| !etag.trim_start().starts_with("W/"))
     }
 
     pub fn total_segment_bytes(&self) -> u64 {
@@ -153,6 +191,7 @@ mod tests {
         assert!(segment_boundaries(1_500_000, 4, 1_048_576).is_empty());
         assert!(segment_boundaries(10_000_000, 1, 1_048_576).is_empty());
         assert!(segment_boundaries(0, 4, 1_048_576).is_empty());
+        assert_eq!(segment_boundaries(10_000_000, 64, 1_048_576).len(), 9);
     }
 
     #[test]
@@ -174,17 +213,25 @@ mod tests {
         assert!(!base.matches(&changed));
         assert!(!base.matches(&unknown));
         assert!(unknown.matches(&unknown));
+        assert_eq!(base.strong_etag(), Some("\"abc\""));
+        let weak = ResumeMetadata {
+            etag: Some("W/\"abc\"".to_owned()),
+            ..ResumeMetadata::default()
+        };
+        assert_eq!(weak.strong_etag(), None);
     }
 
     #[test]
     fn segment_progress_helpers() {
-        let mut segment = Segment::new(0, 0, 99);
-        assert_eq!(segment.len(), 100);
-        assert_eq!(segment.next_offset(), 0);
-        segment.downloaded_bytes = 40;
-        assert_eq!(segment.remaining(), 60);
+        let mut segment = Segment::new(0, 100, 199);
+        assert_eq!(segment.next_offset(), 100);
+        segment.downloaded_bytes = 50;
+        assert_eq!(segment.remaining(), 50);
         assert!(!segment.is_complete());
         segment.downloaded_bytes = 100;
         assert!(segment.is_complete());
+        segment.end = 99;
+        assert!(segment.is_empty());
+        assert!(!segment.is_complete());
     }
 }

@@ -185,7 +185,7 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<Mutex<ServerState>>
             .await;
         return;
     }
-    if path == "/flaky" {
+    if path == "/flaky" && !is_head {
         let should_fail = {
             let mut guard = state.lock().unwrap();
             if guard.flaky_failures_left > 0 {
@@ -202,7 +202,7 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<Mutex<ServerState>>
             return;
         }
     }
-    if path == "/drop-once" {
+    if path == "/drop-once" && !is_head {
         let should_drop = {
             let mut guard = state.lock().unwrap();
             if guard.drop_once {

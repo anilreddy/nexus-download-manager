@@ -41,13 +41,34 @@ impl NexusView {
 
         let downloads = v_flex()
             .gap_3()
-            .child(div().text_sm().child("Maximum segments per download"))
+            .child(div().text_sm().child("Maximum connections per download"))
             .child(
                 RadioGroup::new("max-segments")
-                    .children(["1 (single-stream)", "2", "4", "8"])
+                    .children(["1 (single-stream)", "2", "4", "8", "16", "32"])
                     .selected_index(self.segments_index())
                     .on_change(cx.listener(|this, value, _, cx| {
-                        this.settings.max_segments_per_download = [1, 2, 4, 8][*value];
+                        this.settings.max_segments_per_download = [1, 2, 4, 8, 16, 32][*value];
+                        this.persist_settings();
+                        cx.notify();
+                    })),
+            )
+            .child(
+                Checkbox::new("adaptive-connections")
+                    .label("Adaptive connections (ramp up only when throughput improves)")
+                    .checked(self.settings.adaptive_connections)
+                    .on_change(cx.listener(|this, value, _, cx| {
+                        this.settings.adaptive_connections = *value;
+                        this.persist_settings();
+                        cx.notify();
+                    })),
+            )
+            .child(div().text_sm().child("Global active-connection ceiling"))
+            .child(
+                RadioGroup::new("max-global-connections")
+                    .children(["16", "32", "64", "128", "256"])
+                    .selected_index(self.global_connections_index())
+                    .on_change(cx.listener(|this, value, _, cx| {
+                        this.settings.max_global_connections = [16, 32, 64, 128, 256][*value];
                         this.persist_settings();
                         cx.notify();
                     })),
@@ -75,7 +96,7 @@ impl NexusView {
             )
             .child(
                 Checkbox::new("delete-temp-on-cancel")
-                    .label("Remove the temporary file when a download is cancelled")
+                    .label("Remove the partial file when a download is cancelled")
                     .checked(self.settings.delete_temp_on_cancel)
                     .on_change(cx.listener(|this, value, _, cx| {
                         this.settings.delete_temp_on_cancel = *value;
@@ -94,7 +115,7 @@ impl NexusView {
             );
         page = page.child(Self::settings_section(
             "Downloads",
-            "Segment count, retries and recovery apply to downloads started afterwards.",
+            "Connection limits, retries and recovery apply to downloads started afterwards.",
             palette,
             downloads.into_any_element(),
         ));
@@ -930,9 +951,15 @@ impl NexusView {
     }
 
     fn segments_index(&self) -> Option<usize> {
-        [1, 2, 4, 8]
+        [1, 2, 4, 8, 16, 32]
             .into_iter()
             .position(|segments| segments == self.settings.max_segments_per_download)
+    }
+
+    fn global_connections_index(&self) -> Option<usize> {
+        [16, 32, 64, 128, 256]
+            .into_iter()
+            .position(|connections| connections == self.settings.max_global_connections)
     }
 
     fn retries_index(&self) -> Option<usize> {

@@ -93,6 +93,48 @@ async fn task_metadata_round_trips_and_status_is_validated() {
 }
 
 #[tokio::test]
+async fn adaptive_resume_metadata_round_trips() {
+    use nexus_core::{ResumeMetadata, Segment};
+
+    let database = Database::connect(":memory:").await.unwrap();
+    let repository = DownloadRepository::new(database.clone());
+    let mut task = task();
+    task.total_size = 1_000;
+    task.downloaded_bytes = 250;
+    task.resume = ResumeMetadata {
+        final_url: Some("https://cdn.example.com/example.iso?signature=abc".to_owned()),
+        final_path: Some("/tmp/example.iso".to_owned()),
+        expected_sha256: Some("ab".repeat(32)),
+        server_connection_limit: Some(3),
+        segments: vec![Segment {
+            index: 7,
+            start: 0,
+            end: 999,
+            downloaded_bytes: 250,
+            retry_count: 2,
+            ..Segment::default()
+        }],
+        ..ResumeMetadata::default()
+    };
+    repository.insert_task(&task).await.unwrap();
+    repository.save_resume_metadata(&task).await.unwrap();
+
+    let stored = repository
+        .get_task_with_segments(task.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.resume.final_url, task.resume.final_url);
+    assert_eq!(stored.resume.final_path, task.resume.final_path);
+    assert_eq!(stored.resume.expected_sha256, task.resume.expected_sha256);
+    assert_eq!(stored.resume.server_connection_limit, Some(3));
+    assert_eq!(stored.resume.segments.len(), 1);
+    assert_eq!(stored.resume.segments[0].index, 7);
+    assert_eq!(stored.resume.segments[0].retry_count, 2);
+    database.close().await;
+}
+
+#[tokio::test]
 async fn corrupt_database_is_reported_without_overwriting_it() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("corrupt.db");
@@ -127,14 +169,17 @@ async fn phase2_resume_metadata_and_segments_round_trip() {
                 start: 0,
                 end: 499_999,
                 downloaded_bytes: 499_999,
+                ..Segment::default()
             },
             Segment {
                 index: 1,
                 start: 500_000,
                 end: 999_999,
                 downloaded_bytes: 0,
+                ..Segment::default()
             },
         ],
+        ..ResumeMetadata::default()
     };
     task.downloaded_bytes = 499_999;
     repository.insert_task(&task).await.unwrap();
