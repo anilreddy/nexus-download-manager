@@ -105,7 +105,18 @@ async fn benchmark_pause_resume_overhead_and_startup_recovery() {
         .start_url(&format!("{}/large-slow", server.base_url), dir.path(), None)
         .await
         .unwrap();
-    sleep(Duration::from_millis(300)).await;
+    let active_deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let current = engine.inspect(task.id).await.unwrap();
+        if !current.resume.segments.is_empty() && current.downloaded_bytes > 0 {
+            break;
+        }
+        assert!(
+            Instant::now() < active_deadline,
+            "adaptive benchmark made no segmented progress"
+        );
+        sleep(Duration::from_millis(25)).await;
+    }
     let pause_started = Instant::now();
     engine.pause(task.id).await.unwrap();
     loop {
