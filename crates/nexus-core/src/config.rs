@@ -771,9 +771,11 @@ level = "debug"
 
     #[test]
     fn adaptive_connection_limits_validate_and_legacy_defaults() {
-        let mut config = DownloadsConfig::default();
-        config.max_segments_per_download = 32;
-        config.max_global_connections = 64;
+        let mut config = DownloadsConfig {
+            max_segments_per_download: 32,
+            max_global_connections: 64,
+            ..DownloadsConfig::default()
+        };
         config.validate().unwrap();
         config.max_segments_per_download = 33;
         assert!(matches!(
