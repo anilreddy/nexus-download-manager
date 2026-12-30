@@ -1036,7 +1036,15 @@ impl HttpEngine {
                 .clone()
                 .unwrap_or_else(|| task.source_uri.clone());
             let saved_downloaded = task.downloaded_bytes;
-            (url, path, resume_from, task.total_size, direct, if_range, saved_downloaded)
+            (
+                url,
+                path,
+                resume_from,
+                task.total_size,
+                direct,
+                if_range,
+                saved_downloaded,
+            )
         };
         let worker_slots = self.worker_slots.clone();
         let global_permit = tokio::select! {
