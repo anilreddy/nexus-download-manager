@@ -36,6 +36,7 @@ impl NexusView {
         page = page.child(
             h_flex()
                 .gap_2()
+                .flex_wrap()
                 .child(self.stat_card(
                     "Total downloads",
                     statistics.total_tasks.to_string(),
@@ -81,7 +82,7 @@ impl NexusView {
     ) -> impl IntoElement + use<> {
         v_flex()
             .flex_1()
-            .min_w_0()
+            .min_w(px(140.))
             .gap_1()
             .p_2()
             .rounded(px(4.))

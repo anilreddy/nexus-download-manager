@@ -200,6 +200,20 @@ mod tests {
     }
 
     #[test]
+    fn strict_network_defaults_to_legacy_compatibility_and_round_trips() {
+        let legacy: ResumeMetadata = serde_json::from_str("{}").unwrap();
+        assert!(!legacy.strict_network);
+
+        let strict = ResumeMetadata {
+            strict_network: true,
+            ..ResumeMetadata::default()
+        };
+        let encoded = serde_json::to_string(&strict).unwrap();
+        let decoded: ResumeMetadata = serde_json::from_str(&encoded).unwrap();
+        assert!(decoded.strict_network);
+    }
+
+    #[test]
     fn validator_matching_requires_the_same_identity() {
         let base = ResumeMetadata {
             etag: Some("\"abc\"".to_owned()),

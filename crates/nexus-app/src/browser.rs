@@ -39,6 +39,16 @@ pub struct DesktopBrowserHandler {
     submissions: Mutex<()>,
 }
 
+fn ensure_strict_duplicate(task: &DownloadTask) -> Result<(), BridgeError> {
+    if task.resume.strict_network {
+        Ok(())
+    } else {
+        Err(BridgeError::InvalidPayload(
+            "existing download does not use the strict network policy".to_owned(),
+        ))
+    }
+}
+
 impl DesktopBrowserHandler {
     pub fn new(
         engine: Arc<WorkerEngines>,
@@ -117,6 +127,13 @@ impl BrowserHandler for DesktopBrowserHandler {
             .await
             .map_err(|_| BridgeError::SubmissionFailed)?
         {
+            let existing = self
+                .downloads
+                .get_task(task_id)
+                .await
+                .map_err(|_| BridgeError::SubmissionFailed)?
+                .ok_or(BridgeError::SubmissionFailed)?;
+            ensure_strict_duplicate(&existing)?;
             return Ok(SubmissionResponse {
                 task_id,
                 duplicate: true,
@@ -133,6 +150,7 @@ impl BrowserHandler for DesktopBrowserHandler {
             .iter()
             .find(|task| normalized_duplicate_key(task.source_uri.as_str()) == key)
         {
+            ensure_strict_duplicate(existing)?;
             let _ = self
                 .phase4
                 .record_browser_submission(&key, existing.id)
@@ -433,6 +451,20 @@ fn valid_token(token: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn duplicate_submission_requires_an_already_strict_task() {
+        let mut task = DownloadTask::new(
+            "file.bin",
+            "https://example.com/file.bin",
+            DownloadProtocol::Https,
+            "/tmp",
+        )
+        .unwrap();
+        assert!(ensure_strict_duplicate(&task).is_err());
+        task.resume.strict_network = true;
+        assert!(ensure_strict_duplicate(&task).is_ok());
+    }
 
     #[test]
     fn token_validation_matches_bridge_constraints() {

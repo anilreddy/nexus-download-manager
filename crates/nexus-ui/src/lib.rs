@@ -15,6 +15,19 @@ pub mod state;
 pub mod theme;
 
 pub use state::{
-    NexusView, RemoteConnectionState, RemoteConnectionStatus, SettingsSaveResult, UiCommand,
-    UiCommandSink, UiSnapshot,
+    NexusView, PauseSelected, RemoteConnectionState, RemoteConnectionStatus, ResumeSelected,
+    RetrySelected, SettingsSaveResult, UiCommand, UiCommandSink, UiSnapshot,
 };
+
+/// Register application-wide, non-destructive download commands once.
+/// Element handlers still decide whether the selected task can perform them.
+pub fn init_keyboard(cx: &mut gpui_kit::App) {
+    use gpui_kit::KeyBinding;
+    use state::{PauseSelected, ResumeSelected, RetrySelected};
+
+    cx.bind_keys([
+        KeyBinding::new("alt-p", PauseSelected, None),
+        KeyBinding::new("alt-r", ResumeSelected, None),
+        KeyBinding::new("alt-t", RetrySelected, None),
+    ]);
+}

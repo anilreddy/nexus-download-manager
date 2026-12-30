@@ -72,6 +72,29 @@ fn read_final(dir: &Path, filename: &str) -> Vec<u8> {
 }
 
 #[tokio::test]
+async fn strict_task_creation_rejects_loopback_before_persistence() {
+    let (engine, repository, _dir, _bus) = engine_with_repo(test_config()).await;
+    let mut task = DownloadTask::new(
+        "local.bin",
+        "http://127.0.0.1:9/local.bin",
+        DownloadProtocol::Http,
+        "/tmp",
+    )
+    .unwrap();
+    task.status = DownloadStatus::Paused;
+    task.resume.strict_network = true;
+
+    assert!(engine.create_task(task.clone()).await.is_err());
+    assert!(repository.list_tasks().await.unwrap().is_empty());
+
+    task.source_uri = "https://example.com/public.bin".to_owned();
+    task.protocol = DownloadProtocol::Https;
+    engine.create_task(task.clone()).await.unwrap();
+    let stored = repository.get_task(task.id).await.unwrap().unwrap();
+    assert!(stored.resume.strict_network);
+}
+
+#[tokio::test]
 async fn normal_single_stream_download() {
     let server = start_server().await;
     let (engine, _repo, dir, _bus) = engine_with_repo({

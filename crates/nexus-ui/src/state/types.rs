@@ -5,7 +5,7 @@ use nexus_core::{
 use std::path::PathBuf;
 use uuid::Uuid;
 
-gpui_kit::actions!(nexus_ui, [RemoveDownload]);
+gpui_kit::actions!(nexus_ui, [RemoveDownload, PauseSelected, ResumeSelected, RetrySelected]);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NavigationDestination {

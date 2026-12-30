@@ -25,7 +25,7 @@ use std::io::Write as _;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
-    net::{IpAddr, Ipv4Addr, SocketAddr},
+    net::{Ipv4Addr, SocketAddr},
     path::{Component, PathBuf},
     sync::Arc,
 };
@@ -298,17 +298,8 @@ impl DownloadPayload {
         if !url.username().is_empty() || url.password().is_some() {
             return Err(invalid("URL credentials are not supported"));
         }
-        if let Some(address) = url.host_str().and_then(|host| host.parse::<IpAddr>().ok()) {
-            if !nexus_core::is_public_address(address) {
-                return Err(invalid("private and local download URLs are not allowed"));
-            }
-        } else if url.host_str().is_some_and(|host| {
-            host.eq_ignore_ascii_case("localhost")
-                || host.ends_with(".localhost")
-                || host.ends_with(".local")
-                || host.ends_with(".internal")
-        }) {
-            return Err(invalid("local download hosts are not allowed"));
+        if !nexus_core::is_public_http_url(&url) {
+            return Err(invalid("private, local, or ambiguous download URLs are not allowed"));
         }
         let core_request = nexus_core::BrowserDownloadRequest {
             url: self.url.clone(),
@@ -752,6 +743,24 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn bracketed_private_ip_literals_are_rejected() {
+        for source in [
+            "http://[::1]:8080/file",
+            "http://[::ffff:127.0.0.1]:8080/file",
+            "http://[2001:db8::1]/file",
+        ] {
+            let mut value: serde_json::Value = serde_json::from_str(&payload()).unwrap();
+            value["url"] = serde_json::Value::String(source.to_owned());
+            let response = bridge()
+                .router()
+                .oneshot(request(&value.to_string(), true))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "accepted {source}");
+        }
     }
 
     #[tokio::test]

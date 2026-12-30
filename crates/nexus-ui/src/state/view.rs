@@ -1,10 +1,10 @@
 use super::{
-    NavigationDestination, RemoteConnectionStatus, RemoveDownload, TaskOrigin, UiCommand,
-    UiCommandSink, UiSnapshot,
+    NavigationDestination, PauseSelected, RemoteConnectionStatus, RemoveDownload, ResumeSelected,
+    RetrySelected, TaskOrigin, UiCommand, UiCommandSink, UiSnapshot,
 };
 use crate::theme::{apply_theme, system_appearance_is_dark};
 use gpui_kit::component::{
-    ActiveTheme as _, h_flex,
+    ActiveTheme as _, WindowExt as _, h_flex,
     input::{InputEvent, InputState},
     v_flex,
 };
@@ -679,6 +679,68 @@ impl NexusView {
         cx.notify();
     }
 
+    fn selected_saved_task(&self) -> Option<DownloadTask> {
+        let id = self.selected_task?;
+        self.tasks.iter().find(|task| task.id == id).cloned()
+    }
+
+    pub(crate) fn pause_selected_action(
+        &mut self,
+        _: &PauseSelected,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if window.has_focused_input(cx) {
+            cx.propagate();
+            return;
+        }
+        if let Some(task) = self.selected_saved_task()
+            && matches!(
+                task.status,
+                DownloadStatus::Pending
+                    | DownloadStatus::Queued
+                    | DownloadStatus::Initializing
+                    | DownloadStatus::Downloading
+            )
+        {
+            self.pause_task(task.id, cx);
+        }
+    }
+
+    pub(crate) fn resume_selected_action(
+        &mut self,
+        _: &ResumeSelected,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if window.has_focused_input(cx) {
+            cx.propagate();
+            return;
+        }
+        if let Some(task) = self.selected_saved_task()
+            && matches!(task.status, DownloadStatus::Paused | DownloadStatus::Failed)
+        {
+            self.resume_task(task.id, cx);
+        }
+    }
+
+    pub(crate) fn retry_selected_action(
+        &mut self,
+        _: &RetrySelected,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if window.has_focused_input(cx) {
+            cx.propagate();
+            return;
+        }
+        if let Some(task) = self.selected_saved_task()
+            && task.status == DownloadStatus::Failed
+        {
+            self.retry_task(task.id, cx);
+        }
+    }
+
     pub(crate) fn remove_download_action(
         &mut self,
         _: &RemoveDownload,
@@ -748,6 +810,9 @@ impl Render for NexusView {
                     )
                     .child(status),
             )
+            .on_action(cx.listener(Self::pause_selected_action))
+            .on_action(cx.listener(Self::resume_selected_action))
+            .on_action(cx.listener(Self::retry_selected_action))
             .on_action(cx.listener(Self::remove_download_action));
         if self.show_add_dialog {
             let dialog = self.render_add_dialog(cx).into_any_element();

@@ -20,6 +20,9 @@ pub struct NexusPalette {
     pub accent: Hsla,
     pub accent_foreground: Hsla,
     pub border: Hsla,
+    /// High-contrast boundary for selected rows, table rules and other
+    /// meaningful graphical controls. Decorative borders use `border`.
+    pub border_strong: Hsla,
     pub success: Hsla,
     pub warning: Hsla,
     pub error: Hsla,
@@ -58,6 +61,7 @@ impl NexusPalette {
             accent: color(0x7C9CFF),
             accent_foreground: color(0x09111F),
             border: color(0x2A3850),
+            border_strong: color(0x6B7F9E),
             success: color(0x65D6A6),
             warning: color(0xF2C66D),
             error: color(0xFF8D98),
@@ -76,8 +80,9 @@ impl NexusPalette {
             accent: color(0x3457D5),
             accent_foreground: color(0xFFFFFF),
             border: color(0xD7E0EB),
-            success: color(0x16845B),
-            warning: color(0x9A6500),
+            border_strong: color(0x66758A),
+            success: color(0x147A52),
+            warning: color(0x875800),
             error: color(0xB4232F),
             overlay: color(0xDCE3ED),
         }
@@ -180,7 +185,8 @@ pub fn apply_theme(
         theme.secondary = palette.surface_muted;
         theme.secondary_foreground = palette.text;
         theme.border = palette.border;
-        theme.input = palette.border;
+        theme.input = palette.border_strong;
+        theme.ring = palette.accent;
         theme.sidebar = palette.sidebar;
         theme.sidebar_foreground = palette.text;
         theme.sidebar_primary = palette.accent;
@@ -205,6 +211,49 @@ pub fn system_appearance_is_dark(appearance: WindowAppearance) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn luminance(color: Hsla) -> f32 {
+        fn channel(value: f32) -> f32 {
+            if value <= 0.04045 {
+                value / 12.92
+            } else {
+                ((value + 0.055) / 1.055).powf(2.4)
+            }
+        }
+        let color = color.to_rgb();
+        0.2126 * channel(color.r) + 0.7152 * channel(color.g) + 0.0722 * channel(color.b)
+    }
+
+    fn contrast(first: Hsla, second: Hsla) -> f32 {
+        let (lighter, darker) = if luminance(first) >= luminance(second) {
+            (luminance(first), luminance(second))
+        } else {
+            (luminance(second), luminance(first))
+        };
+        (lighter + 0.05) / (darker + 0.05)
+    }
+
+    #[test]
+    fn semantic_text_colors_meet_readable_contrast() {
+        for palette in [NexusPalette::dark(), NexusPalette::light()] {
+            for background in [palette.background, palette.surface, palette.surface_muted] {
+                for foreground in [
+                    palette.text,
+                    palette.text_muted,
+                    palette.accent,
+                    palette.success,
+                    palette.warning,
+                    palette.error,
+                ] {
+                    assert!(
+                        contrast(foreground, background) >= 4.5,
+                        "insufficient contrast: {foreground:?} on {background:?}"
+                    );
+                }
+            }
+            assert!(contrast(palette.accent, palette.accent_foreground) >= 4.5);
+        }
+    }
 
     #[test]
     fn both_palettes_have_distinct_semantic_surfaces() {

@@ -77,23 +77,9 @@ impl CreateDownloadRequest {
                     "credentials in source URLs are not supported",
                 ));
             }
-            if let Some(address) = url
-                .host_str()
-                .and_then(|host| host.parse::<std::net::IpAddr>().ok())
-            {
-                if !nexus_core::is_public_address(address) {
-                    return Err(ManagementError::invalid(
-                        "private and local download URLs are not allowed",
-                    ));
-                }
-            } else if url.host_str().is_some_and(|host| {
-                host.eq_ignore_ascii_case("localhost")
-                    || host.ends_with(".localhost")
-                    || host.ends_with(".local")
-                    || host.ends_with(".internal")
-            }) {
+            if !nexus_core::is_public_http_url(&url) {
                 return Err(ManagementError::invalid(
-                    "local download hosts are not allowed",
+                    "private, local, or ambiguous download URLs are not allowed",
                 ));
             }
         }
@@ -478,6 +464,26 @@ mod tests {
             request.validate(),
             Err(ManagementError::Invalid(_))
         ));
+    }
+
+    #[test]
+    fn http_sources_reject_bracketed_private_ipv6() {
+        for source in [
+            "http://[::1]/file",
+            "http://[::ffff:127.0.0.1]/file",
+            "http://[2001:db8::1]/file",
+        ] {
+            let request = CreateDownloadRequest {
+                source: source.to_owned(),
+                filename: None,
+                destination: None,
+                protocol: None,
+            };
+            assert!(
+                matches!(request.validate(), Err(ManagementError::Invalid(_))),
+                "accepted {source}"
+            );
+        }
     }
 
     #[test]

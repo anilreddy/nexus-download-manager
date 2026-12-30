@@ -182,6 +182,20 @@ pub(crate) fn network_error(error: &reqwest::Error) -> String {
 
 type DnsBoxError = Box<dyn std::error::Error + Send + Sync>;
 
+fn validate_dns_answer(addresses: &[SocketAddr]) -> Result<(), std::io::Error> {
+    if addresses.is_empty()
+        || addresses
+            .iter()
+            .any(|address| !is_public_address(address.ip()))
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "destination resolves to a private or local network address",
+        ));
+    }
+    Ok(())
+}
+
 /// Resolve through the system resolver and reject the entire answer if any
 /// address is outside the public untrusted-download boundary. Reqwest uses
 /// these exact addresses for the connection, so a later DNS rebinding cannot
@@ -192,11 +206,7 @@ impl Resolve for PublicDnsResolver {
     fn resolve(&self, name: Name) -> Resolving {
         let host = name.as_str().to_ascii_lowercase();
         Box::pin(async move {
-            if host == "localhost"
-                || host.ends_with(".localhost")
-                || host.ends_with(".local")
-                || host.ends_with(".internal")
-            {
+            if nexus_core::is_local_hostname(&host) {
                 return Err(DnsBoxError::from(std::io::Error::new(
                     std::io::ErrorKind::PermissionDenied,
                     "local destination hostname is not allowed",
@@ -210,16 +220,9 @@ impl Resolve for PublicDnsResolver {
                     address
                 })
                 .collect::<Vec<SocketAddr>>();
-            if addresses.is_empty()
-                || addresses
-                    .iter()
-                    .any(|address| !is_public_address(address.ip()))
-            {
-                return Err(DnsBoxError::from(std::io::Error::new(
-                    std::io::ErrorKind::PermissionDenied,
-                    "destination resolves to a private or local network address",
-                )));
-            }
+            validate_dns_answer(&addresses).map_err(|error| -> DnsBoxError {
+                Box::new(error)
+            })?;
             Ok(Box::new(addresses.into_iter()) as Addrs)
         })
     }
@@ -323,6 +326,9 @@ impl HttpClient {
                 next_headers.remove(reqwest::header::AUTHORIZATION);
                 next_headers.remove(reqwest::header::COOKIE);
                 next_headers.remove(reqwest::header::PROXY_AUTHORIZATION);
+                // A cached Host header would address the old virtual host even
+                // though the connection and URL now use the redirect target.
+                next_headers.remove(reqwest::header::HOST);
             }
             let next_method = if status.as_u16() == 303 && method != Method::HEAD {
                 Method::GET
@@ -381,6 +387,9 @@ pub fn build_client(config: &DownloadsConfig) -> Result<HttpClient, HttpError> {
         .build()
         .map_err(|error| HttpError::Network(network_error(&error)))?;
     let strict_client = client_builder(config)
+        // A proxy would resolve the destination itself, bypassing the
+        // validated direct-DNS path. Strict downloads always connect directly.
+        .no_proxy()
         .dns_resolver(Arc::new(PublicDnsResolver))
         .build()
         .map_err(|error| HttpError::Network(network_error(&error)))?;
@@ -517,6 +526,39 @@ mod tests {
     fn client_builds_with_defaults() {
         let config = DownloadsConfig::default();
         assert!(build_client(&config).is_ok());
+    }
+
+    #[test]
+    fn dns_answer_rejects_empty_and_mixed_public_private_results() {
+        let public: SocketAddr = "8.8.8.8:0".parse().unwrap();
+        let private: SocketAddr = "127.0.0.1:0".parse().unwrap();
+        assert!(validate_dns_answer(&[]).is_err());
+        assert!(validate_dns_answer(&[public, private]).is_err());
+        assert!(validate_dns_answer(&[public]).is_ok());
+    }
+
+    #[tokio::test]
+    async fn dns_resolver_rejects_local_hostnames() {
+        let result = PublicDnsResolver
+            .resolve("localhost".parse().unwrap())
+            .await;
+        assert!(result.is_err());
+    }
+
+    #[tokio::test]
+    async fn strict_transport_rejects_loopback_literals_before_connecting() {
+        let client = build_client(&DownloadsConfig::default()).unwrap();
+        for url in [
+            "http://127.0.0.1:9/file",
+            "http://[::1]:9/file",
+            "http://[::ffff:127.0.0.1]:9/file",
+        ] {
+            let result = client.get_with_policy(url, true).send().await;
+            assert!(
+                matches!(result, Err(ClientError::Policy(_))),
+                "strict transport accepted {url}"
+            );
+        }
     }
 
     #[test]

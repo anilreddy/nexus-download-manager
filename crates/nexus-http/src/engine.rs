@@ -18,7 +18,7 @@ use crate::client::{
 };
 use crate::limiter::SharedLimiter;
 use crate::range::{parse_content_length, parse_content_range, validate_content_range};
-use crate::url::{redacted_url, validate_url};
+use crate::url::{redacted_url, validate_url, validate_url_strict};
 use async_trait::async_trait;
 use nexus_core::{
     DownloadEngine, DownloadProtocol, DownloadStatus, DownloadTask, DownloadsConfig, EngineError,
@@ -2557,6 +2557,14 @@ impl DownloadEngine for HttpEngine {
         ) {
             return Err(EngineError::UnsupportedProtocol(task.protocol));
         }
+        let source_validation = if task.resume.strict_network {
+            validate_url_strict(&task.source_uri)
+        } else {
+            validate_url(&task.source_uri)
+        };
+        source_validation.map_err(|error| {
+            EngineError::Internal(format!("download source failed validation: {error}"))
+        })?;
         if self.shutting_down.load(Ordering::SeqCst) {
             return Err(EngineError::Shutdown("engine is shutting down".into()));
         }

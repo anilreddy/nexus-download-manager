@@ -5,6 +5,37 @@
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
+/// Validate an HTTP(S) URL's credentials and literal destination without the
+/// IPv6 bracket ambiguity of `Url::host_str()`. DNS answers and redirects
+/// require separate checks; this is for untrusted transport boundaries.
+pub fn is_public_http_url(url: &url::Url) -> bool {
+    if !matches!(url.scheme(), "http" | "https")
+        || url.host_str().is_none_or(str::is_empty)
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return false;
+    }
+    let Some(host) = url.host() else {
+        return false;
+    };
+    match host {
+        url::Host::Ipv4(address) => {
+            if !is_public_address(IpAddr::V4(address)) {
+                return false;
+            }
+        }
+        url::Host::Ipv6(address) => {
+            if !is_public_address(IpAddr::V6(address)) {
+                return false;
+            }
+        }
+        url::Host::Domain(hostname) if is_local_hostname(hostname) => return false,
+        url::Host::Domain(_) => {}
+    }
+    true
+}
+
 /// Return true only for addresses that are not local, private, reserved, or
 /// otherwise unsafe for an untrusted download destination.
 pub fn is_public_address(address: IpAddr) -> bool {
@@ -12,6 +43,19 @@ pub fn is_public_address(address: IpAddr) -> bool {
         IpAddr::V4(address) => is_public_ipv4(address),
         IpAddr::V6(address) => is_public_ipv6(address),
     }
+}
+
+/// Return whether a hostname is reserved for local or otherwise non-public
+/// name resolution. A trailing DNS root dot does not change the name's
+/// meaning, so it is ignored for this policy check.
+pub fn is_local_hostname(host: &str) -> bool {
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    host == "localhost"
+        || host.ends_with(".localhost")
+        || host.ends_with(".local")
+        || host.ends_with(".internal")
+        || host == "home.arpa"
+        || host.ends_with(".home.arpa")
 }
 
 fn is_public_ipv4(address: Ipv4Addr) -> bool {
@@ -46,10 +90,16 @@ fn is_public_ipv6(address: Ipv6Addr) -> bool {
     }
     let segments = address.segments();
     let documentation = segments[0] == 0x2001 && segments[1] == 0x0db8;
+    let documentation_3fff = segments[0] == 0x3fff && segments[1] & 0xf000 == 0;
     let site_local = segments[0] & 0xffc0 == 0xfec0;
-    let teredo = segments[0] == 0x2001 && segments[1] == 0;
+    // Block the IETF protocol-assignment /23 as a whole. It includes
+    // benchmarking, anycast and transition services that must not become an
+    // untrusted download relay merely because they are not loopback/private.
+    let ietf_protocol_assignments = segments[0] == 0x2001 && segments[1] <= 0x01ff;
     let six_to_four = segments[0] == 0x2002;
-    let nat64 = segments[0] == 0x0064 && segments[1] == 0xff9b && segments[2] == 0;
+    // Both the well-known and local-use NAT64 prefixes can embed an IPv4
+    // destination, so reject the broader 64:ff9b::/32 family.
+    let nat64 = segments[0] == 0x0064 && segments[1] == 0xff9b;
     let discard_only = segments[0] == 0x0100 && segments[1] == 0 && segments[2] == 0;
     // IPv4-compatible and other unspecified IPv6 transition forms are not
     // needed for HTTP downloads and can obscure an embedded destination.
@@ -60,8 +110,9 @@ fn is_public_ipv6(address: Ipv6Addr) -> bool {
         && !address.is_unique_local()
         && !address.is_unicast_link_local()
         && !documentation
+        && !documentation_3fff
         && !site_local
-        && !teredo
+        && !ietf_protocol_assignments
         && !six_to_four
         && !nat64
         && !discard_only
@@ -71,6 +122,44 @@ fn is_public_ipv6(address: Ipv6Addr) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_hostname_policy_ignores_case_and_root_dot() {
+        for host in [
+            "localhost",
+            "LOCALHOST.",
+            "printer.local",
+            "service.internal.",
+            "host.home.arpa",
+        ] {
+            assert!(is_local_hostname(host), "accepted {host}");
+        }
+        for host in ["example.com", "localhost.example.com", "internal.example"] {
+            assert!(!is_local_hostname(host), "rejected {host}");
+        }
+    }
+
+    #[test]
+    fn parsed_url_host_policy_rejects_ipv6_literals_and_local_names() {
+        for raw in [
+            "http://[::1]/file",
+            "http://[::ffff:127.0.0.1]/file",
+            "http://[2001:db8::1]/file",
+            "http://LOCALHOST./file",
+            "http://printer.local/file",
+        ] {
+            let url = url::Url::parse(raw).unwrap();
+            assert!(!is_public_http_url(&url), "accepted {raw}");
+        }
+        for raw in [
+            "https://example.com/file",
+            "https://[2606:4700:4700::1111]/file",
+            "https://localhost.example.com/file",
+        ] {
+            let url = url::Url::parse(raw).unwrap();
+            assert!(is_public_http_url(&url), "rejected {raw}");
+        }
+    }
 
     #[test]
     fn rejects_non_public_and_ambiguous_destinations() {
@@ -87,6 +176,9 @@ mod tests {
             "::1",
             "::ffff:127.0.0.1",
             "2001:db8::1",
+            "2001:2::1",
+            "3fff::1",
+            "64:ff9b:1::7f00:1",
             "fc00::1",
             "fe80::1",
         ] {

@@ -40,6 +40,99 @@ pub struct DesktopRemoteHandler {
     submissions: Mutex<()>,
 }
 
+fn ensure_strict_duplicate(task: &DownloadTask) -> Result<(), ManagementError> {
+    if task.resume.strict_network {
+        Ok(())
+    } else {
+        Err(ManagementError::Conflict(
+            "existing download does not use the strict network policy".to_owned(),
+        ))
+    }
+}
+
+fn prepare_imported_tasks(tasks: &mut [DownloadTask]) -> Result<(), ManagementError> {
+    for task in tasks {
+        if !task.protocol.accepts_source(&task.source_uri) {
+            return Err(ManagementError::invalid(
+                "import contains a mismatched source and protocol",
+            ));
+        }
+        if matches!(
+            task.protocol,
+            nexus_core::DownloadProtocol::Http | nexus_core::DownloadProtocol::Https
+        ) {
+            let source = url::Url::parse(&task.source_uri)
+                .map_err(|_| ManagementError::invalid("import contains an invalid source"))?;
+            if !nexus_core::is_public_http_url(&source) {
+                return Err(ManagementError::invalid(
+                    "import contains an unsafe download source",
+                ));
+            }
+        }
+        if nexus_remote::redact_source(&task.source_uri).1 {
+            return Err(ManagementError::invalid(
+                "import contains a redacted source",
+            ));
+        }
+        if !task.status.is_terminal() {
+            // Imported partial metadata is never resumed automatically.
+            task.status = DownloadStatus::Paused;
+            task.resume = Default::default();
+            task.updated_at = Timestamp::now();
+        }
+        // Resetting imported resume metadata must not reset the trust
+        // boundary either. Every remote-imported task remains strict,
+        // including terminal history that may be resumed later.
+        task.resume.strict_network = true;
+    }
+    Ok(())
+}
+
+fn ensure_import_is_new(tasks: &[DownloadTask], existing: &[DownloadTask]) -> Result<(), ManagementError> {
+    let ids = existing.iter().map(|task| task.id).collect::<HashSet<_>>();
+    let keys = existing
+        .iter()
+        .map(|task| duplicate_key(&task.source_uri))
+        .collect::<HashSet<_>>();
+    let mut planned_ids = HashSet::new();
+    let mut planned_keys = HashSet::new();
+    for task in tasks {
+        let key = duplicate_key(&task.source_uri);
+        if ids.contains(&task.id)
+            || keys.contains(&key)
+            || !planned_ids.insert(task.id)
+            || !planned_keys.insert(key)
+        {
+            return Err(ManagementError::Conflict(
+                "the import now contains a duplicate; preview it again".to_owned(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+async fn validate_import_destinations(
+    tasks: &[DownloadTask],
+    root: &Path,
+) -> Result<(), ManagementError> {
+    for task in tasks {
+        let relative = task.destination.strip_prefix(root).map_err(|_| {
+            ManagementError::invalid("import destination escapes the download root")
+        })?;
+        let resolved = if relative.as_os_str().is_empty() {
+            root.to_path_buf()
+        } else {
+            resolve_destination(root, Some(relative.to_path_buf())).await?
+        };
+        if resolved != task.destination {
+            return Err(ManagementError::Conflict(
+                "import destination changed or contains a symlink; preview it again".to_owned(),
+            ));
+        }
+    }
+    Ok(())
+}
+
 impl DesktopRemoteHandler {
     pub fn new(
         engine: Arc<WorkerEngines>,
@@ -125,6 +218,11 @@ impl DesktopRemoteHandler {
                 .await
                 .map_err(|error| error.to_string()),
             RemoteOperation::Resume => {
+                if !task.resume.strict_network {
+                    return Err(ManagementError::Conflict(
+                        "legacy downloads must be resumed from the desktop explicitly".to_owned(),
+                    ));
+                }
                 let global_limit =
                     u32::from(self.current_settings().await.max_concurrent_downloads);
                 resume_task(
@@ -202,6 +300,7 @@ impl ManagementHandler for DesktopRemoteHandler {
             .into_iter()
             .find(|task| duplicate_key(&task.source_uri) == key);
         if let Some(existing) = existing {
+            ensure_strict_duplicate(&existing)?;
             return Ok((existing, true));
         }
         let destination = self.destination(request.destination).await?;
@@ -306,29 +405,10 @@ impl ManagementHandler for DesktopRemoteHandler {
             ));
         }
         let existing = self.list_downloads().await?;
-        let ids = existing.iter().map(|task| task.id).collect::<HashSet<_>>();
-        let keys = existing
-            .iter()
-            .map(|task| duplicate_key(&task.source_uri))
-            .collect::<HashSet<_>>();
-        if plan
-            .tasks
-            .iter()
-            .any(|task| ids.contains(&task.id) || keys.contains(&duplicate_key(&task.source_uri)))
-        {
-            return Err(ManagementError::Conflict(
-                "the import now contains a duplicate; preview it again".to_owned(),
-            ));
-        }
+        ensure_import_is_new(&plan.tasks, &existing)?;
         let mut tasks = plan.tasks.clone();
-        for task in &mut tasks {
-            if !task.status.is_terminal() {
-                // Imported partial metadata is never resumed automatically.
-                task.status = DownloadStatus::Paused;
-                task.resume = Default::default();
-                task.updated_at = Timestamp::now();
-            }
-        }
+        prepare_imported_tasks(&mut tasks)?;
+        validate_import_destinations(&tasks, &root).await?;
         let next_settings = plan.settings.clone();
         self.downloads
             .import_tasks_and_settings(&tasks, &next_settings)
@@ -578,6 +658,101 @@ impl Drop for RemoteRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn duplicate_submission_requires_an_already_strict_task() {
+        let mut task = DownloadTask::new(
+            "file.bin",
+            "https://example.com/file.bin",
+            nexus_core::DownloadProtocol::Https,
+            "/tmp",
+        )
+        .unwrap();
+        assert!(ensure_strict_duplicate(&task).is_err());
+        task.resume.strict_network = true;
+        assert!(ensure_strict_duplicate(&task).is_ok());
+    }
+
+    #[test]
+    fn import_rejects_existing_and_internal_duplicates() {
+        let task = DownloadTask::new(
+            "file.bin",
+            "https://example.com/file.bin",
+            nexus_core::DownloadProtocol::Https,
+            "/tmp",
+        )
+        .unwrap();
+        assert!(ensure_import_is_new(std::slice::from_ref(&task), &[task.clone()]).is_err());
+        assert!(ensure_import_is_new(&[task.clone(), task], &[]).is_err());
+    }
+
+    #[test]
+    fn imported_tasks_keep_strict_network_after_resume_metadata_reset() {
+        let mut task = DownloadTask::new(
+            "file.bin",
+            "https://example.com/file.bin",
+            nexus_core::DownloadProtocol::Https,
+            "/tmp",
+        )
+        .unwrap();
+        task.status = DownloadStatus::Downloading;
+        task.resume.etag = Some("\"old\"".to_owned());
+        let mut tasks = vec![task];
+
+        prepare_imported_tasks(&mut tasks).unwrap();
+
+        assert_eq!(tasks[0].status, DownloadStatus::Paused);
+        assert!(tasks[0].resume.strict_network);
+        assert!(tasks[0].resume.etag.is_none());
+    }
+
+    #[test]
+    fn imported_tasks_reject_unsafe_or_redacted_sources() {
+        for source in [
+            "https://127.0.0.1/file.bin",
+            "https://[::1]/file.bin",
+            "https://user:secret@example.com/file.bin",
+            "https://example.com/file.bin?token=secret",
+        ] {
+            let mut task = DownloadTask::new(
+                "file.bin",
+                source,
+                nexus_core::DownloadProtocol::Https,
+                "/tmp",
+            )
+            .unwrap();
+            task.resume.strict_network = false;
+            let mut tasks = vec![task];
+            assert!(
+                prepare_imported_tasks(&mut tasks).is_err(),
+                "accepted {source}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn import_destinations_are_rechecked_against_the_root() {
+        let directory = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let mut task = DownloadTask::new(
+            "file.bin",
+            "https://example.com/file.bin",
+            nexus_core::DownloadProtocol::Https,
+            outside.path(),
+        )
+        .unwrap();
+        task.resume.strict_network = true;
+        assert!(
+            validate_import_destinations(std::slice::from_ref(&task), directory.path())
+                .await
+                .is_err()
+        );
+
+        task.destination = directory.path().join("nested");
+        validate_import_destinations(std::slice::from_ref(&task), directory.path())
+            .await
+            .unwrap();
+    }
 
     #[tokio::test]
     async fn destination_resolution_creates_only_relative_subdirectories() {

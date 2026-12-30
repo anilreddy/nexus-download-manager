@@ -108,6 +108,7 @@ pub fn run() -> anyhow::Result<()> {
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            nexus_ui::init_keyboard(cx);
             cx.bind_keys([
                 #[cfg(target_os = "macos")]
                 KeyBinding::new("cmd-q", Quit, None),

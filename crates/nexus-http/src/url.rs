@@ -22,6 +22,8 @@ pub enum UrlValidationError {
     MissingHost,
     #[error("URL host is not allowed")]
     DisallowedHost,
+    #[error("URL credentials are not allowed for strict downloads")]
+    CredentialsNotAllowed,
     #[error("URL resolves to a private or local network address")]
     PrivateNetwork,
 }
@@ -42,16 +44,16 @@ pub fn validate_url(raw: &str) -> Result<Url, UrlValidationError> {
 /// not treat this function alone as DNS-rebinding protection.
 pub fn validate_url_strict(raw: &str) -> Result<Url, UrlValidationError> {
     let url = parse_http_url(raw)?;
-    if let Some(host) = url.host_str() {
-        if let Ok(address) = host.parse::<IpAddr>() {
-            ensure_public_address(address)?;
-        } else if host.eq_ignore_ascii_case("localhost")
-            || host.ends_with(".localhost")
-            || host.ends_with(".local")
-            || host.ends_with(".internal")
-        {
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(UrlValidationError::CredentialsNotAllowed);
+    }
+    match url.host() {
+        Some(url::Host::Ipv4(address)) => ensure_public_address(IpAddr::V4(address))?,
+        Some(url::Host::Ipv6(address)) => ensure_public_address(IpAddr::V6(address))?,
+        Some(url::Host::Domain(host)) if nexus_core::is_local_hostname(host) => {
             return Err(UrlValidationError::DisallowedHost);
         }
+        Some(url::Host::Domain(_)) | None => {}
     }
     Ok(url)
 }
@@ -85,6 +87,16 @@ fn ensure_public_address(address: IpAddr) -> Result<(), UrlValidationError> {
     }
 }
 
+/// Return a literal IP without relying on `host_str()`, whose IPv6 form
+/// includes brackets and therefore is not accepted by `IpAddr::from_str`.
+fn literal_ip(url: &Url) -> Option<IpAddr> {
+    match url.host()? {
+        url::Host::Ipv4(address) => Some(IpAddr::V4(address)),
+        url::Host::Ipv6(address) => Some(IpAddr::V6(address)),
+        url::Host::Domain(_) => None,
+    }
+}
+
 /// Remove userinfo, the complete query, and the fragment from a URL before it
 /// is logged, stored in an error, or rendered. Signed query parameters are
 /// credentials even when they do not appear in the userinfo component.
@@ -113,18 +125,22 @@ pub fn redirect_is_safe(from: &Url, to: &Url) -> bool {
     if to.host_str().is_none() {
         return false;
     }
-    let credentialed = !from.username().is_empty() || from.password().is_some();
+    let credentialed = !from.username().is_empty()
+        || from.password().is_some()
+        || !to.username().is_empty()
+        || to.password().is_some();
     if credentialed && !same_origin(from, to) {
         return false;
     }
-    if let (Some(from_ip), Some(to_ip)) = (
-        from.host_str().and_then(|host| host.parse::<IpAddr>().ok()),
-        to.host_str().and_then(|host| host.parse::<IpAddr>().ok()),
-    ) {
-        // Literal private/loopback targets are allowed only for an explicit
-        // same-origin local desktop transfer. Untrusted callers must use the
-        // strict transport policy instead.
-        if from_ip != to_ip && !is_public_address(to_ip) {
+    if let Some(to_ip) = literal_ip(to)
+        && !is_public_address(to_ip)
+    {
+        // A compatibility-mode desktop transfer may remain on its explicit
+        // local origin. A public hostname must never redirect to a private
+        // literal merely because the source was not itself a literal IP.
+        let local_same_origin = same_origin(from, to)
+            && literal_ip(from).is_some_and(|address| !is_public_address(address));
+        if !local_same_origin {
             return false;
         }
     }
@@ -172,12 +188,25 @@ mod tests {
             "http://192.168.1.8/file",
             "http://169.254.169.254/latest/meta-data",
             "http://[::1]/file",
+            "http://[::ffff:127.0.0.1]/file",
             "http://[fc00::1]/file",
+            "http://localhost./file",
+            "http://printer.local./file",
         ] {
             assert!(validate_url_strict(raw).is_err(), "accepted {raw}");
         }
         assert!(validate_url_strict("https://example.com/file").is_ok());
+        assert!(validate_url_strict("https://[2606:4700:4700::1111]/file").is_ok());
         assert!(validate_url("http://127.0.0.1/file").is_ok());
+    }
+
+    #[test]
+    fn strict_policy_rejects_embedded_credentials_but_desktop_mode_allows_them() {
+        assert!(matches!(
+            validate_url_strict("https://user:secret@example.com/file"),
+            Err(UrlValidationError::CredentialsNotAllowed)
+        ));
+        assert!(validate_url("https://user:secret@example.com/file").is_ok());
     }
 
     #[test]
@@ -204,5 +233,12 @@ mod tests {
         assert!(!redirect_is_safe(&from, &other));
         let anonymous = validate_url("https://example.com/a").unwrap();
         assert!(redirect_is_safe(&anonymous, &other));
+        let private_ipv6 = validate_url("http://[::1]/private").unwrap();
+        assert!(!redirect_is_safe(&anonymous, &private_ipv6));
+        let credentialed_target = validate_url("https://user:pass@other.example.com/file").unwrap();
+        assert!(!redirect_is_safe(&anonymous, &credentialed_target));
+        let local = validate_url("http://127.0.0.1:8080/start").unwrap();
+        let local_redirect = local.join("/next").unwrap();
+        assert!(redirect_is_safe(&local, &local_redirect));
     }
 }

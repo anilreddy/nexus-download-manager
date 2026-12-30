@@ -453,6 +453,11 @@ pub struct RemoteBackupDownload {
     pub updated_at: Timestamp,
     #[serde(default)]
     pub source_redacted: bool,
+    /// Trust boundary associated with the task when this backup was created.
+    /// Older backups omit it and therefore use the legacy default. Remote
+    /// import planning explicitly upgrades every imported task to strict mode.
+    #[serde(default)]
+    pub strict_network: bool,
 }
 
 impl RemoteBackupDownload {
@@ -469,6 +474,7 @@ impl RemoteBackupDownload {
             created_at: task.created_at,
             updated_at: task.updated_at,
             source_redacted: false,
+            strict_network: task.resume.strict_network,
         }
     }
 
@@ -491,6 +497,7 @@ impl RemoteBackupDownload {
             destination,
         )
         .map_err(|error| Phase6Error::Invalid(error.to_string()))?;
+        task.resume.strict_network = self.strict_network;
         task.total_size = self.total_size;
         task.downloaded_bytes = self.downloaded_bytes;
         task.status = self.status;
@@ -654,6 +661,21 @@ mod tests {
         }];
         let error = evaluate_remote_rules(&task, &[rule.clone(), rule]).unwrap_err();
         assert!(matches!(error, Phase6Error::DuplicateId(_)));
+    }
+
+    #[test]
+    fn backup_download_preserves_strict_network_and_defaults_legacy_payloads() {
+        let mut task = task();
+        task.resume.strict_network = true;
+        let download = RemoteBackupDownload::from_task(&task);
+        assert!(download.strict_network);
+        let restored = download.to_task(PathBuf::from("/tmp")).unwrap();
+        assert!(restored.resume.strict_network);
+
+        let mut value = serde_json::to_value(download).unwrap();
+        value.as_object_mut().unwrap().remove("strict_network");
+        let legacy: RemoteBackupDownload = serde_json::from_value(value).unwrap();
+        assert!(!legacy.strict_network);
     }
 
     #[test]

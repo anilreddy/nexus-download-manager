@@ -93,6 +93,50 @@ async fn task_metadata_round_trips_and_status_is_validated() {
 }
 
 #[tokio::test]
+async fn strict_network_defaults_for_legacy_rows_and_survives_reopen() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("nexus.db");
+    let database = Database::connect(&path).await.unwrap();
+    let repository = DownloadRepository::new(database.clone());
+    let mut strict = task();
+    strict.resume.strict_network = true;
+    repository.insert_task(&strict).await.unwrap();
+
+    // Omit the new column to exercise SQLite's legacy-row default. All other
+    // required fields are those from the original download_tasks schema.
+    let legacy_id = uuid::Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO download_tasks (id, filename, source_uri, protocol, destination, total_size, downloaded_bytes, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(legacy_id.to_string())
+    .bind("legacy.iso")
+    .bind("https://example.com/legacy.iso")
+    .bind("https")
+    .bind("/tmp")
+    .bind(0_i64)
+    .bind(0_i64)
+    .bind("pending")
+    .bind(0_i64)
+    .bind(0_i64)
+    .execute(database.pool())
+    .await
+    .unwrap();
+    database.close().await;
+
+    let database = Database::connect(&path).await.unwrap();
+    let repository = DownloadRepository::new(database.clone());
+    let stored_strict = repository.get_task(strict.id).await.unwrap().unwrap();
+    assert!(stored_strict.resume.strict_network);
+    let stored_legacy = repository
+        .get_task(legacy_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!stored_legacy.resume.strict_network);
+    database.close().await;
+}
+
+#[tokio::test]
 async fn adaptive_resume_metadata_round_trips() {
     use nexus_core::{ResumeMetadata, Segment};
 
@@ -102,6 +146,7 @@ async fn adaptive_resume_metadata_round_trips() {
     task.total_size = 1_000;
     task.downloaded_bytes = 250;
     task.resume = ResumeMetadata {
+        strict_network: true,
         final_url: Some("https://cdn.example.com/example.iso?signature=abc".to_owned()),
         final_path: Some("/tmp/example.iso".to_owned()),
         expected_sha256: Some("ab".repeat(32)),
@@ -139,6 +184,7 @@ async fn adaptive_resume_metadata_round_trips() {
     assert_eq!(stored.resume.final_path, task.resume.final_path);
     assert_eq!(stored.resume.expected_sha256, task.resume.expected_sha256);
     assert_eq!(stored.resume.server_connection_limit, Some(3));
+    assert!(stored.resume.strict_network);
     assert_eq!(stored.resume.segments.len(), 1);
     assert_eq!(stored.resume.segments[0].index, 7);
     assert_eq!(stored.resume.segments[0].retry_count, 2);

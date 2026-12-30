@@ -4,8 +4,8 @@
 //! desktop worker applies a validated plan only after an explicit user action.
 
 use nexus_core::{
-    DownloadTask, Phase6Error, REMOTE_BACKUP_VERSION, RemoteBackup, RemoteBackupDownload,
-    RemoteBackupPreview, UserSettings, duplicate_key,
+    DownloadProtocol, DownloadTask, Phase6Error, REMOTE_BACKUP_VERSION, RemoteBackup,
+    RemoteBackupDownload, RemoteBackupPreview, UserSettings, duplicate_key,
 };
 use std::{
     collections::HashSet,
@@ -199,6 +199,14 @@ pub fn plan_import(
             ));
             continue;
         }
+        if !import_source_is_allowed(download) {
+            preview.skipped_count += 1;
+            preview.warnings.push(format!(
+                "Skipped {} because its source is not safe for a strict import.",
+                download.filename
+            ));
+            continue;
+        }
         let key = duplicate_key(&download.source_uri);
         if ids.contains(&download.id) || keys.contains(&key) {
             preview.duplicate_count += 1;
@@ -212,7 +220,11 @@ pub fn plan_import(
             ));
             continue;
         };
-        let task = download.to_task(destination)?;
+        let mut task = download.to_task(destination)?;
+        // Backup import arrives through the remote management boundary. Do
+        // not let an imported legacy record silently select compatibility
+        // networking when the user later resumes it.
+        task.resume.strict_network = true;
         ids.insert(task.id);
         keys.insert(duplicate_key(&task.source_uri));
         tasks.push(task);
@@ -248,6 +260,27 @@ pub fn plan_import(
         preview,
         current_root: current_root.to_path_buf(),
     })
+}
+
+fn import_source_is_allowed(download: &RemoteBackupDownload) -> bool {
+    if !matches!(
+        download.protocol,
+        DownloadProtocol::Http | DownloadProtocol::Https
+    ) {
+        return true;
+    }
+    let Ok(url) = url::Url::parse(&download.source_uri) else {
+        return false;
+    };
+    if !url.username().is_empty()
+        || url.password().is_some()
+        || !nexus_core::is_public_http_url(&url)
+    {
+        return false;
+    }
+    // A crafted backup can clear `source_redacted`; never trust that flag as
+    // proof that userinfo or a recognized sensitive query is absent.
+    !redact_source(&download.source_uri).1
 }
 
 fn import_destination(download: &RemoteBackupDownload, root: &Path) -> Option<PathBuf> {
@@ -382,6 +415,34 @@ mod tests {
     }
 
     #[test]
+    fn crafted_backup_cannot_bypass_source_redaction_or_public_policy() {
+        for source in [
+            "http://127.0.0.1/file.zip",
+            "http://[::1]/file.zip",
+            "https://user:secret@example.com/file.zip",
+            "https://example.com/file.zip?token=secret",
+        ] {
+            let mut task = task();
+            task.source_uri = source.to_owned();
+            let mut backup = create_backup(&[task], &UserSettings::default(), None, true);
+            let download = &mut backup.downloads[0];
+            download.source_uri = source.to_owned();
+            download.source_redacted = false;
+
+            let plan = plan_import(
+                &backup,
+                &[],
+                Path::new("/downloads"),
+                &UserSettings::default(),
+            )
+            .unwrap();
+            assert_eq!(plan.preview.skipped_count, 1, "accepted {source}");
+            assert!(plan.tasks.is_empty());
+            assert!(!plan.preview.warnings.join(" ").contains("secret"));
+        }
+    }
+
+    #[test]
     fn import_preserves_safe_relative_destinations_and_reports_duplicates() {
         let root = std::env::temp_dir().join("nexus-remote-import-test");
         let destination = root.join("nested");
@@ -408,6 +469,7 @@ mod tests {
         let plan = plan_import(&backup, &[], &root, &UserSettings::default()).unwrap();
         assert_eq!(plan.tasks.len(), 1);
         assert_eq!(plan.tasks[0].destination, destination);
+        assert!(plan.tasks[0].resume.strict_network);
     }
 
     #[test]
