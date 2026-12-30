@@ -1503,22 +1503,24 @@ mod tests {
 
     #[test]
     fn queue_and_global_torrent_caps_compose_by_using_the_tighter_limit() {
-        let mut config = TorrentConfig::default();
-        config.max_download_speed_bps = 100;
+        let limited = TorrentConfig {
+            max_download_speed_bps: 100,
+            ..TorrentConfig::default()
+        };
         assert_eq!(
-            transfer_limits(&config, 40).unwrap().download_bps,
+            transfer_limits(&limited, 40).unwrap().download_bps,
             NonZeroU32::new(40)
         );
         assert_eq!(
-            transfer_limits(&config, 120).unwrap().download_bps,
+            transfer_limits(&limited, 120).unwrap().download_bps,
             NonZeroU32::new(100)
         );
-        config.max_download_speed_bps = 0;
+        let unlimited = TorrentConfig::default();
         assert_eq!(
-            transfer_limits(&config, 40).unwrap().download_bps,
+            transfer_limits(&unlimited, 40).unwrap().download_bps,
             NonZeroU32::new(40)
         );
-        assert_eq!(transfer_limits(&config, 0).unwrap().download_bps, None);
+        assert_eq!(transfer_limits(&unlimited, 0).unwrap().download_bps, None);
     }
 
     #[tokio::test]
