@@ -159,8 +159,6 @@ struct TaskHandle {
     control: Arc<Control>,
     running: AtomicBool,
     join: Mutex<Option<JoinHandle<()>>>,
-    tracker: Mutex<SpeedTracker>,
-    last_progress_emit: Mutex<Instant>,
     per_download_limiter: Arc<SharedLimiter>,
     queue_limiter: Arc<SharedLimiter>,
     queue_rate_bps: AtomicU64,
@@ -523,8 +521,6 @@ impl HttpEngine {
                     control: Arc::new(Control::default()),
                     running: AtomicBool::new(false),
                     join: Mutex::new(None),
-                    tracker: Mutex::new(SpeedTracker::default()),
-                    last_progress_emit: Mutex::new(Instant::now()),
                     per_download_limiter: Arc::new(SharedLimiter::new(
                         self.dynamic
                             .per_download_speed_limit_bps
@@ -1166,9 +1162,10 @@ impl HttpEngine {
                 )
             })?;
             if range.start != 0 || range.end.checked_add(1) != Some(response_total) {
-                return Err(HttpError::InvalidContentRange(format!(
+                return Err(HttpError::InvalidContentRange(
                     "206 response to an un-ranged request is not the complete representation"
-                )));
+                        .to_string(),
+                ));
             }
             validate_content_range(range, 0, response_total - 1, Some(response_total))?;
         }
@@ -1422,8 +1419,7 @@ impl HttpEngine {
             .dynamic
             .max_segments_per_download
             .load(Ordering::SeqCst)
-            .min(32)
-            .max(1);
+            .clamp(1, 32);
         if segments.is_empty() || !SegmentTable::new(segments.clone()).covers(total) {
             segments =
                 segment_boundaries(total, max_connections, self.config.min_segment_size_bytes);
@@ -1576,6 +1572,7 @@ impl HttpEngine {
         Ok(RunOutcome::Completed)
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn adaptive_worker(
         &self,
         handle: Arc<TaskHandle>,
@@ -1696,6 +1693,7 @@ impl HttpEngine {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn download_adaptive_assignment(
         &self,
         handle: &Arc<TaskHandle>,

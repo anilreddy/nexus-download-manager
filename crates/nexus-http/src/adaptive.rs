@@ -338,7 +338,7 @@ pub struct AdaptiveController {
 
 impl AdaptiveController {
     pub fn new(max: u32, adaptive: bool) -> Self {
-        let max = max.max(1).min(32);
+        let max = max.clamp(1, 32);
         let target = if adaptive { max.min(2) } else { max };
         Self {
             max,
@@ -355,7 +355,7 @@ impl AdaptiveController {
     }
 
     pub fn set_max(&mut self, max: u32) {
-        self.max = max.max(1).min(32);
+        self.max = max.clamp(1, 32);
         self.target = self.target.min(self.max).max(1);
         if !self.adaptive {
             self.target = self.max;
