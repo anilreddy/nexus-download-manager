@@ -480,6 +480,7 @@ async fn pause_and_resume_single_stream() {
 #[tokio::test]
 async fn active_resume_is_idempotent_without_rewriting_checkpoint() {
     let server = start_server().await;
+    server.state.lock().unwrap().stall_once = true;
     let (engine, repository, dir, _bus) = engine_with_repo({
         let mut config = test_config();
         config.max_segments_per_download = 1;
