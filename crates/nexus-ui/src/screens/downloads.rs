@@ -314,11 +314,12 @@ fn download_table_header(palette: NexusPalette) -> impl IntoElement + use<> {
                         .child("Progress / speed"),
                 )
                 .child(
-                    h_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .justify_end()
-                        .child(div().text_xs().text_color(palette.text_muted).child("Actions")),
+                    h_flex().flex_1().min_w_0().justify_end().child(
+                        div()
+                            .text_xs()
+                            .text_color(palette.text_muted)
+                            .child("Actions"),
+                    ),
                 ),
         )
 }

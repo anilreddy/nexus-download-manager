@@ -299,7 +299,9 @@ impl DownloadPayload {
             return Err(invalid("URL credentials are not supported"));
         }
         if !nexus_core::is_public_http_url(&url) {
-            return Err(invalid("private, local, or ambiguous download URLs are not allowed"));
+            return Err(invalid(
+                "private, local, or ambiguous download URLs are not allowed",
+            ));
         }
         let core_request = nexus_core::BrowserDownloadRequest {
             url: self.url.clone(),
@@ -759,7 +761,11 @@ mod tests {
                 .oneshot(request(&value.to_string(), true))
                 .await
                 .unwrap();
-            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "accepted {source}");
+            assert_eq!(
+                response.status(),
+                StatusCode::BAD_REQUEST,
+                "accepted {source}"
+            );
         }
     }
 

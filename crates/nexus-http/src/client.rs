@@ -220,9 +220,7 @@ impl Resolve for PublicDnsResolver {
                     address
                 })
                 .collect::<Vec<SocketAddr>>();
-            validate_dns_answer(&addresses).map_err(|error| -> DnsBoxError {
-                Box::new(error)
-            })?;
+            validate_dns_answer(&addresses).map_err(|error| -> DnsBoxError { Box::new(error) })?;
             Ok(Box::new(addresses.into_iter()) as Addrs)
         })
     }

@@ -88,7 +88,10 @@ fn prepare_imported_tasks(tasks: &mut [DownloadTask]) -> Result<(), ManagementEr
     Ok(())
 }
 
-fn ensure_import_is_new(tasks: &[DownloadTask], existing: &[DownloadTask]) -> Result<(), ManagementError> {
+fn ensure_import_is_new(
+    tasks: &[DownloadTask],
+    existing: &[DownloadTask],
+) -> Result<(), ManagementError> {
     let ids = existing.iter().map(|task| task.id).collect::<HashSet<_>>();
     let keys = existing
         .iter()

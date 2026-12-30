@@ -127,11 +127,7 @@ async fn strict_network_defaults_for_legacy_rows_and_survives_reopen() {
     let repository = DownloadRepository::new(database.clone());
     let stored_strict = repository.get_task(strict.id).await.unwrap().unwrap();
     assert!(stored_strict.resume.strict_network);
-    let stored_legacy = repository
-        .get_task(legacy_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let stored_legacy = repository.get_task(legacy_id).await.unwrap().unwrap();
     assert!(!stored_legacy.resume.strict_network);
     database.close().await;
 }
