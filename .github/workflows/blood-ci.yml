@@ -63,13 +63,13 @@ jobs:
             echo "::error::Reproduce locally with: curl -fsSL $release/$BLOOD_ASSET | tar -xz -C ~/.local/bin"
             exit 1
           fi
-          if ! curl -fsSL --retry 3 --retry-delay 5 -o "$tools/SHA256SUMS" "$release/SHA256SUMS"; then
+          if ! curl -fsSL --retry 3 --retry-delay 5 -o "$tools/SHA256SUMS.txt" "$release/SHA256SUMS.txt"; then
             echo "::error title=Blood checksum unavailable::Could not download SHA256SUMS from $release; refusing to use an unverified compiler."
             exit 1
           fi
           # Verify against the release's own manifest; `--ignore-missing` skips the platform
           # assets this job did not download, and any checksum mismatch fails the step.
-          ( cd "$tools" && sha256sum -c --ignore-missing SHA256SUMS )
+          ( cd "$tools" && sha256sum -c --ignore-missing SHA256SUMS.txt )
           mkdir -p "$tools/unpacked"
           tar -xzf "$tools/$BLOOD_ASSET" -C "$tools/unpacked"
           binary="$(find "$tools/unpacked" -maxdepth 3 -type f -name blood -perm -u+x | head -n 1)"
@@ -132,6 +132,12 @@ jobs:
 
       - name: Report the outcome
         if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
         run: |
-          echo "::notice::Blood: check, lint, test, bootstrap, conformance (deterministic) and build ran on ubuntu-24.04."
+          if [ "$JOB_STATUS" = "success" ]; then
+            echo "::notice::Blood: toolchain verification, check, lint, test, bootstrap, conformance and build all passed on ubuntu-24.04."
+          else
+            echo "::error::Blood foundation job did not complete successfully; inspect the failed step above. No claim is made that later checks ran."
+          fi
           echo "Rust checks live in ci.yml and were not modified by this workflow."
