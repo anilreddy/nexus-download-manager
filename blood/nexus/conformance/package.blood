@@ -14,6 +14,6 @@ Package {
         Dep { name: "nexus.core", caps: [] }
         Dep { name: "nexus.engine", caps: [] }
         Dep { name: "nexus.runtime", caps: [.Clock, .Stdio] }
-        Dep { name: "nexus.app", caps: [.Clock, .Env, .Stdio] }
+        Dep { name: "nexus.app", caps: [.Clock, .Stdio] }
     ]
 }
