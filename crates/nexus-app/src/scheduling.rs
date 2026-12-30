@@ -44,7 +44,7 @@ struct QueueRatePlan {
     pause: Vec<Uuid>,
 }
 
-fn queue_items_in_order<'a>(queue_id: Uuid, items: &'a [QueueItem]) -> Vec<&'a QueueItem> {
+fn queue_items_in_order(queue_id: Uuid, items: &[QueueItem]) -> Vec<&QueueItem> {
     let mut items = items
         .iter()
         .filter(|item| item.queue_id == queue_id)

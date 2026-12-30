@@ -39,9 +39,12 @@ not orphaned. The pinned upstream deletion implementation can panic for an
 unresolved magnet. NEXUS checks metadata first and returns a controlled error
 for that case instead of invoking the panic path.
 
-Runtime speed-limit changes update the session limiter and future torrents.
-Existing upstream handles retain their original speed-limiter configuration;
-runtime connection-limit changes are not applied retroactively to those handles.
+NEXUS's focused `librqbit` backport shares one limiter between managed and live
+torrent state. Runtime queue-rate changes therefore update existing active
+handles as well as future torrents; the limiter composition includes NEXUS's
+session cap and the assigned queue share. Queue rates are derived from the
+persisted queue on each resume, not saved as independent unlimited defaults.
+Connection-limit changes are not applied retroactively to existing handles.
 
 ## Implementation and validation status
 

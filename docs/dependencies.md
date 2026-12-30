@@ -30,12 +30,26 @@ dependency.
 `[patch.crates-io]` entry. The maintained GPUI/AccessKit dependency line still
 requires zbus 5, while its zbus 6 migration is not released. The patch addresses
 RUSTSEC-2026-0724 with focused received-message decoding changes and regression
-tests. A separate zbus 6.9.0 registry package remains in the lockfile.
+tests. A separate zbus 6.10.0 registry package remains in the lockfile.
 
 `cargo-audit` scans registry sources, not this local path package. CI therefore
 checks the lockfile source explicitly, runs the backport tests and does not hide
 the patch with an advisory ignore. See [Security](security.md) and
 [`vendor/zbus/BACKPORT.md`](../vendor/zbus/BACKPORT.md).
+
+### Live torrent rate-limit backport
+
+`vendor/rqbit` contains the library crates from `rqbit` `v9.1.0` (commit
+`4309d38769ef93f6ee4f01a1ab147009a197fa8f`). The focused backport stores one
+shared limiter per managed torrent and exposes live rate updates, including
+after pause/resume. The root patch entries keep NEXUS's direct bencode/core
+dependencies on the same crate identities. See
+[`vendor/rqbit/BACKPORT.md`](../vendor/rqbit/BACKPORT.md); the Apache-2.0 license
+is retained in that directory.
+
+The locked registry `zbus` and `zvariant` packages are `6.10.0` and `5.15.2`
+respectively, covering RUSTSEC-2026-0740 and RUSTSEC-2026-0741. The zbus 5
+path backport is still tested separately; no advisory is ignored.
 
 ### `librqbit-utp` source revision
 

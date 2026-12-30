@@ -12,7 +12,7 @@ Phase 3 concern and is not implemented here.
 | `url` | Validate HTTP/HTTPS URLs; redact credentials for logs; redirect safety (no HTTPS-to-HTTP downgrade) |
 | `filename` | Content-Disposition parsing (RFC 5987 `filename*` first, then `filename`), URL fallback, Unicode |
 | `range` | Content-Range parsing/validation and Content-Length parsing |
-| `limiter` | Token-bucket speed limiter (global + per-download), live rate changes |
+| `limiter` | Shared token-bucket limiters for global, per-download and queue-assigned rates, with live rate changes |
 | `client` | reqwest client (rustls, TLS validation never disabled), HEAD probe with ranged-GET fallback, redirect policy |
 | `engine` | DownloadEngine implementation: lifecycle, retries, single-stream and segmented transfers, pause/resume/cancel, persistence and recovery |
 
@@ -26,6 +26,8 @@ Phase 3 concern and is not implemented here.
 - Interrupted active tasks are recovered as Paused. Missing or inconsistent
   partial-file state is reset rather than trusted.
 - A global semaphore bounds downloads; segment workers are bounded per task.
+- Single-stream and segmented workers share the task's queue limiter, so a
+  queue allocation covers all segments rather than multiplying by segment count.
 - Progress events are throttled and emitted through a bounded non-blocking
   event channel.
 
