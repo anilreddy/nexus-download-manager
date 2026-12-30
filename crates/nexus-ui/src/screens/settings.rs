@@ -666,12 +666,9 @@ impl NexusView {
                     .child("Listening port (0 selects an available port)"),
             )
             .child(Input::new(&self.remote_port_input).w_full())
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(palette.warning)
-                    .child("Non-loopback listeners are disabled until the remote service supports TLS."),
-            )
+            .child(div().text_xs().text_color(palette.warning).child(
+                "Non-loopback listeners are disabled until the remote service supports TLS.",
+            ))
             .child(
                 Button::new("save-remote-management")
                     .label("Save remote management settings")
