@@ -628,22 +628,14 @@ mod tests {
         downloads.insert_task(&failed).await.unwrap();
         let failed_position = if with_active_task { 1 } else { 0 };
         phase4
-            .put_queue_item(&QueueItem::new(
-                failed.id,
-                queue.id,
-                failed_position,
-            ))
+            .put_queue_item(&QueueItem::new(failed.id, queue.id, failed_position))
             .await
             .unwrap();
 
         if with_active_task {
-            let mut active = DownloadTask::new(
-                "active",
-                source,
-                DownloadProtocol::Http,
-                directory.path(),
-            )
-            .unwrap();
+            let mut active =
+                DownloadTask::new("active", source, DownloadProtocol::Http, directory.path())
+                    .unwrap();
             active.status = DownloadStatus::Downloading;
             downloads.insert_task(&active).await.unwrap();
             phase4
@@ -790,8 +782,7 @@ mod tests {
 
     #[tokio::test]
     async fn failed_retry_respects_queue_concurrency_before_engine_resume() {
-        let harness = scheduler_harness("http://127.0.0.1:9/file".to_owned(), true, 0)
-            .await;
+        let harness = scheduler_harness("http://127.0.0.1:9/file".to_owned(), true, 0).await;
         let error = resume_task(
             &harness.worker,
             harness.task.id,
@@ -840,7 +831,12 @@ mod tests {
             if current.status == DownloadStatus::Completed {
                 break;
             }
-            assert_ne!(current.status, DownloadStatus::Failed, "{:?}", current.error);
+            assert_ne!(
+                current.status,
+                DownloadStatus::Failed,
+                "{:?}",
+                current.error
+            );
             assert!(Instant::now() < deadline, "scheduled retry did not finish");
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
