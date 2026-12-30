@@ -788,8 +788,8 @@ impl HttpEngine {
         {
             tracing::warn!(task_id = %task_id, "could not deliver terminal download event: {error}");
         }
-        if let Some(error) = persistence_failure {
-            tracing::warn!(task_id = %task.id, error = %error, "terminal persistence requires attention");
+        if persistence_failure.is_some() {
+            tracing::warn!(task_id = %task.id, "terminal persistence requires attention");
         }
     }
 
@@ -2724,7 +2724,7 @@ impl DownloadEngine for HttpEngine {
         let _operation = handle.operation.lock().await;
         handle.control.request_cancel();
         if !handle.running.load(Ordering::SeqCst) {
-            let task = {
+            {
                 let mut task = handle.task.lock().await;
                 if task.status == DownloadStatus::Cancelled {
                     return Ok(());
@@ -2732,8 +2732,7 @@ impl DownloadEngine for HttpEngine {
                 task.transition_to(DownloadStatus::Cancelled)
                     .map_err(|error| EngineError::Internal(error.to_string()))?;
                 task.updated_at = nexus_core::Timestamp::now();
-                task.clone()
-            };
+            }
             self.cleanup_temp(&handle).await;
             let task = handle.task.lock().await.clone();
             if let Some(repository) = &self.repository {

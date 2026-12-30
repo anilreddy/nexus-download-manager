@@ -290,7 +290,7 @@ impl HttpClient {
             };
             let method = request.method().clone();
             let headers = request.headers().clone();
-            let response = client.send(request).await.map_err(ClientError::Reqwest)?;
+            let response = client.execute(request).await.map_err(ClientError::Reqwest)?;
             let status = response.status();
             if !matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308) {
                 return Ok(response);
