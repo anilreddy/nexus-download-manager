@@ -1,6 +1,7 @@
 # NEXUS browser extensions
 
-The extension packages can intercept actual HTTP/HTTPS browser download events and submit them to NEXUS when interception is enabled. They also provide an explicit context-menu action. Chrome and Edge use the
+The extension packages capture HTTP/HTTPS URL and request metadata and submit
+links to NEXUS after an explicit context-menu action. Chrome and Edge use the
 same Manifest V3 package; Firefox uses a separate Manifest V2 package.
 
 ## Build and validate
@@ -34,15 +35,18 @@ the OS-assigned port rather than zero.
 
 ## Permissions and data flow
 
-- `downloads` observes actual browser download creation events. When interception is enabled, the extension submits the URL and suggested filename to NEXUS, then cancels the browser transfer only after NEXUS accepts it.
-- If the local bridge is unavailable or rejects a submission, the browser download is left running.
+- `webRequest` observes `onBeforeRequest` for HTTP/HTTPS navigation captures.
+  The extension does **not** register `onBeforeSendHeaders` or
+  `onHeadersReceived`, and does not read cookies or authorization headers.
 - `contextMenus` provides the explicit **Send link to NEXUS** action.
 - `storage` stores bridge settings in the extension only.
 - Host permissions allow capture of HTTP/HTTPS pages and requests to the
   loopback bridge. The native bridge binds only to `127.0.0.1`; it is never
   exposed on a LAN or public interface.
 
-Download interception is optional and controlled by the extension setting. A context-menu submission is a separate user action. The extension sends an empty header map and never sets `approve_sensitive_headers`.
+Navigation capture is optional and bounded. A context-menu submission is a
+separate user action. The extension sends an empty header map and never sets
+`approve_sensitive_headers`.
 
 ## Native bridge protocol
 

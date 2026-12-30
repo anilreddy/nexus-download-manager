@@ -3,7 +3,7 @@
   "name": "NEXUS Download Manager",
   "version": "1.0.0",
   "description": "Capture HTTP and HTTPS links and submit them to the authenticated local NEXUS bridge after explicit user action.",
-  "permissions": ["contextMenus", "storage", "downloads"],
+  "permissions": ["contextMenus", "storage", "webRequest"],
   "host_permissions": [
     "http://127.0.0.1/*",
     "http://localhost/*",

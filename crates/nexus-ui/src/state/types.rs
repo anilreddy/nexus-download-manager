@@ -281,7 +281,12 @@ mod tests {
         let snapshot = UiSnapshot::demo();
         assert!(!snapshot.storage_ready);
         assert!(snapshot.tasks.is_empty());
-        assert!(snapshot.demo_tasks.is_empty());
-        assert!(snapshot.demo_tasks.is_empty());
+        assert!(!snapshot.demo_tasks.is_empty());
+        assert!(
+            snapshot
+                .demo_tasks
+                .iter()
+                .all(|task| task.progress_percent() <= 100)
+        );
     }
 }

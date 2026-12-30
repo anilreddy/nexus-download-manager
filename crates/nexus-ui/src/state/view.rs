@@ -39,6 +39,7 @@ pub struct NexusView {
     pub(crate) search_query: SharedString,
     pub(crate) show_add_dialog: bool,
     pub(crate) dialog_error: Option<String>,
+    pub(crate) adding_source: Option<String>,
     pub(crate) notice: Option<String>,
     pub(crate) error: Option<String>,
     pub(crate) directory_draft: SharedString,
@@ -175,6 +176,7 @@ impl NexusView {
             search_query: SharedString::default(),
             show_add_dialog: false,
             dialog_error: None,
+            adding_source: None,
             notice,
             error,
             directory_draft: directory.into(),
@@ -244,6 +246,17 @@ impl NexusView {
 
         self.settings = snapshot.settings;
         self.tasks = snapshot.tasks;
+        if let Some(source) = self.adding_source.as_ref() {
+            if self.tasks.iter().any(|task| task.source_uri == *source) {
+                self.adding_source = None;
+                self.show_add_dialog = false;
+                self.dialog_error = None;
+                self.notice = Some("Download accepted and initialized.".to_owned());
+            } else if let Some(error) = snapshot.error.as_ref() {
+                self.adding_source = None;
+                self.dialog_error = Some(error.clone());
+            }
+        }
         self.schedules = snapshot.schedules;
         self.phase4_settings = snapshot.phase4_settings;
         self.update = snapshot.update;
@@ -485,6 +498,9 @@ impl NexusView {
     }
 
     pub(crate) fn close_add_dialog(&mut self, cx: &mut Context<Self>) {
+        if self.adding_source.is_some() {
+            return;
+        }
         self.show_add_dialog = false;
         self.dialog_error = None;
         cx.notify();
@@ -534,9 +550,9 @@ impl NexusView {
             cx.notify();
             return;
         }
-        self.show_add_dialog = false;
+        self.adding_source = Some(source.to_owned());
         self.dialog_error = None;
-        self.notice = Some("Download started.".to_owned());
+        self.notice = Some("Resolving source metadata and preparing the download…".to_owned());
         cx.notify();
     }
 
