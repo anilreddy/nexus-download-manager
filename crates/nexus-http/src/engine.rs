@@ -1041,8 +1041,9 @@ impl HttpEngine {
                 .unwrap_or_else(|| task.source_uri.clone());
             (url, path, resume_from, task.total_size, direct, if_range)
         };
+        let worker_slots = self.worker_slots.clone();
         let global_permit = tokio::select! {
-            permit = self.worker_slots.clone().acquire() => permit,
+            permit = worker_slots.acquire() => permit,
             _ = handle.control.stopped() => return Ok(stopped_run_outcome(handle)),
         };
         let mut global_permit = Some(global_permit);
@@ -1729,8 +1730,9 @@ impl HttpEngine {
             request = request.basic_auth(parsed.username(), Some(password));
         }
 
+        let worker_slots = self.worker_slots.clone();
         let _global_permit: GlobalConnectionPermit = tokio::select! {
-            permit = self.worker_slots.clone().acquire() => permit,
+            permit = worker_slots.acquire() => permit,
             _ = handle.control.stopped() => {
                 return Ok(stopped_assignment(handle));
             }
