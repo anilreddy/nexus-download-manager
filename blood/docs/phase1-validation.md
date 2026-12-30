@@ -88,9 +88,12 @@ list rather than a surprise:
    in `test_caps`).
 10. Whether a non-`entry` function can wire host layers. It cannot: `blood check` refuses
     `provide { std.sys.SystemStdio, ... }` outside a package's `main` or a test root, so the
-    walkthrough lives in `nexus.app.run_conformance` and the program that runs it is
-    `nexus.conformance.main`. Whether `blood run` can still launch a non-`entry` function stays
-    open; the walkthrough is also reachable as a test, so the behaviour is verified either way.
+    walkthrough lives in `nexus.session.run_conformance` and the program that runs it is
+    `nexus.conformance.main`.
+11. Which member a program may live in. Only a *program root* — a member with no incoming `deps`
+    edge — may wire host layers, and a package owns one `entry`, so two programs need two root
+    members and a shared library beneath them. That is why `nexus.session` exists and why
+    `nexus.app` must not be depended on.
 
 ## 5. Reproducing verification
 

@@ -23,12 +23,12 @@ Status vocabulary: **built** (written in Blood, not yet compiled here), **planne
 | Errors | `nexus-core::engine::EngineError` (5 variants) | `nexus.core.EngineError` with 17 stable codes + `describe` | none | none | every code has stable text and a retryability rule | **built** |
 | Requests | `nexus-core` create validation | `nexus.core.CreateRequest` + `validate` | none | none | traversal/device-name/scheme/size/digest rejection tested | **built** |
 | Capabilities | implied by engine presence | `nexus.core.Capabilities` + `ProviderInfo` + contract version | none | none | a provider cannot advertise a capability by omission | **built** |
-| Configuration | `nexus-core` config structs + `nexus-app` loading | `nexus.core.Config` + `nexus.app.from_env` | `.Env` | none (file source deferred to `pkg/config`) | defaults valid, every rejected field named | **built** |
+| Configuration | `nexus-core` config structs + `nexus-app` loading | `nexus.core.Config` + `nexus.session.from_env` | `.Env` | none (file source deferred to `pkg/config`) | defaults valid, every rejected field named | **built** |
 | Logging | `tracing` subscriber in `nexus-app` | `nexus.runtime.Stderr` (`std.Log` layer) | `.Clock`, `.Stdio` | none | level filtering, redaction, one record per emit, spans answered honestly | **built** |
 | Events | `nexus-core::events::EngineEvent` | `nexus.runtime.Event`/`EventKind` + `Bus` | none | none | coalescing, counted drops, closed-bus refusal | **built** |
 | Shutdown | application watch signal + engine shutdown | `nexus.runtime.ShutdownCoordinator` + `Session.stop_with_engine` | none | none | idempotent request, ordered phases, saturating deadline, event-then-close ordering | **built** |
 | Engine contract | `nexus-core::engine::DownloadEngine` trait + `EngineRegistry` | `nexus.engine.DownloadEngine` service | none | none | 15 conformance tests over the fixture | **built** |
-| App lifecycle | `crates/nexus-app` main + Tokio worker | `nexus.app.Session` + `main` | `.Clock`, `.Env`, `.Stdio` | none | config → sink → start → stop, exit codes stable | **built** |
+| App lifecycle | `crates/nexus-app` main + Tokio worker | `nexus.session.Session` + `nexus.app.main` | `.Clock`, `.Env`, `.Stdio` | none | config → sink → start → stop, exit codes stable | **built** |
 
 ## 2. Transfer engines
 

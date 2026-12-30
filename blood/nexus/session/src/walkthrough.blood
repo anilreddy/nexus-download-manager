@@ -1,5 +1,5 @@
 /// A deterministic, end-to-end walkthrough of the foundation.
-namespace nexus.app;
+namespace nexus.session;
 
 /// The same lifecycle as `main`, driven with the fixture provider instead of no provider.
 ///

@@ -9,6 +9,6 @@ namespace nexus.conformance;
 pub fn main() -> u8 {
     let config = nexus.core.Config.default()
     provide { std.sys.SystemStdio, std.sys.Clock.Fixed, nexus.engine.DownloadEngine.Memory, nexus.runtime.Stderr(config.logging) } {
-        nexus.app.run_conformance()
+        nexus.session.run_conformance()
     }
 }

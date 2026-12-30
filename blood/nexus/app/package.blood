@@ -1,16 +1,9 @@
-/// `nexus.app`: the Blood-native application lifecycle.
+/// `nexus.app`: the foundation bootstrap program.
 ///
-/// The program and the lifecycle behind it:
-///
-/// - `nexus.app.main` — the foundation bootstrap. It validates configuration, opens the log
-///   sink, runs start-up and shutdown, and reports plainly that no download provider is compiled
-///   into this build yet.
-/// - `run_conformance` — the same lifecycle driven end to end against the deterministic fixture
-///   provider. It is not a program: `nexus.conformance` owns the `main` that wires the hosts, and
-///   this package keeps the walkthrough so a plain `blood test` can drive it too.
-///
-/// The package reads environment variables and the clock, and writes diagnostics to standard
-/// error; it opens no file and no socket.
+/// It is a program root: nothing depends on it, which is what lets its `main` wire the environment,
+/// the standard stream and a live clock. Everything it drives — the session, configuration loading,
+/// the exit codes and the diagnostics — lives in `nexus.session`, and the deterministic walkthrough
+/// program is `nexus.conformance`, so this package contains only the bootstrap.
 Package {
     name: "nexus.app"
     entry: "nexus.app.main"
@@ -18,7 +11,7 @@ Package {
     test_caps: [.Clock, .Env, .Stdio]
     deps: [
         Dep { name: "nexus.core", caps: [] }
-        Dep { name: "nexus.engine", caps: [] }
+        Dep { name: "nexus.session", caps: [.Clock, .Env, .Stdio] }
         Dep { name: "nexus.runtime", caps: [.Clock, .Stdio] }
     ]
 }

@@ -4,7 +4,7 @@
 /// A variable that is unset keeps the default; a variable that is set to something unparsable is
 /// a start-up failure naming the variable, never a silently ignored typo. A file-backed
 /// configuration source lands with `pkg/config` and `pkg/toml` in Phase 2.
-namespace nexus.app;
+namespace nexus.session;
 
 /// Concurrent downloads.
 pub const MAX_CONCURRENT_ENV: str = "NEXUS_MAX_CONCURRENT_DOWNLOADS";

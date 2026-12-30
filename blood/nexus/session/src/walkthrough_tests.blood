@@ -1,6 +1,6 @@
 /// The deterministic end-to-end walkthrough, run as a test so a plain `blood test` exercises the
 /// whole lifecycle instead of only its parts.
-namespace nexus.app;
+namespace nexus.session;
 
 test "the conformance program walks one download from create to shutdown" {
     provide { std.sys.Stdio.Capture, std.sys.Clock.Fixed, nexus.engine.DownloadEngine.Memory } {

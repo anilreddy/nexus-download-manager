@@ -19,10 +19,13 @@ them has not been validated for production use yet.
 | `nexus.core` | identifiers, protocol/state enums, structured errors, redaction, the create request and its validation, status/statistics snapshots, capabilities, configuration | none | — |
 | `nexus.engine` | the `DownloadEngine` service contract, command answers, shutdown reports, and two providers: the deterministic `Memory` fixture and the `Absent` default | none | `nexus.core` |
 | `nexus.runtime` | the event vocabulary, the bounded lossy event bus, shutdown coordination, the `std.Log` sink | `.Clock`, `.Stdio` | `nexus.core` |
-| `nexus.app` | the session lifecycle and `NEXUS_*` environment configuration; owns the bootstrap `main` | `.Clock`, `.Env`, `.Stdio` | `nexus.core`, `nexus.engine`, `nexus.runtime` |
-| `nexus.conformance` | the deterministic end-to-end program over the fixture provider; owns the second `main` | `.Clock`, `.Stdio` | `nexus.app`, `nexus.core`, `nexus.engine`, `nexus.runtime` |
+| `nexus.session` | the application session, `NEXUS_*` environment configuration, shared exit codes and diagnostics, and the deterministic walkthrough | `.Clock`, `.Env`, `.Stdio` | `nexus.core`, `nexus.engine`, `nexus.runtime` |
+| `nexus.app` | the foundation bootstrap program — a program root | `.Clock`, `.Env`, `.Stdio` | `nexus.core`, `nexus.session`, `nexus.runtime` |
+| `nexus.conformance` | the deterministic end-to-end program over the fixture provider — the second program root | `.Clock`, `.Env`, `.Stdio` | `nexus.core`, `nexus.engine`, `nexus.runtime`, `nexus.session` |
 
-Four packages, not ten. `blood/docs/phase1-storage-compatibility.md` and
+Six packages, not ten, and two of them are program roots: a workspace lets only a member with no
+incoming `deps` edge wire host layers, so the bootstrap and the conformance program are separate
+packages over the shared `nexus.session` library. `blood/docs/phase1-storage-compatibility.md` and
 `blood/docs/phase1-desktop-ui-feasibility.md` explain why `storage`, `platform`, `ui`,
 `integration` and `benchmarks` are not members yet: Phase 1 cannot populate them without dead
 code, and an empty package is a promise the repository cannot keep. Each one lands in the phase
@@ -34,9 +37,9 @@ that gives it a validated host capability.
 blood check          # type-check every member
 blood lint           # lint every member
 blood test           # run every *_tests.blood suite
-blood run nexus.app                    # foundation bootstrap: config → log sink → start → stop
-blood run nexus.conformance            # the same lifecycle over the deterministic fixture
-blood build nexus.app   # link the bootstrap program
+blood run nexus.app          # foundation bootstrap: config → log sink → start → stop
+blood run nexus.conformance  # the same lifecycle over the deterministic fixture
+blood build nexus.app        # link the bootstrap program
 ```
 
 `nexus.app.main` reports `provider=none`: Phase 1 ships no transfer provider, and saying so is

@@ -1,5 +1,5 @@
 /// Environment overrides: defaults, replacement, and a named failure per bad value.
-namespace nexus.app;
+namespace nexus.session;
 
 /// An environment map with one override.
 fn with_override(name: str, value: str) -> std.sys.EnvMap fails { std.Malformed } {

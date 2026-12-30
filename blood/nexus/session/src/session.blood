@@ -1,5 +1,5 @@
 /// The application session: start-up validation, provider wiring, events and shutdown.
-namespace nexus.app;
+namespace nexus.session;
 
 /// How many events the session keeps before it starts counting drops.
 pub const EVENT_QUEUE_CAPACITY: u64 = 256u64;

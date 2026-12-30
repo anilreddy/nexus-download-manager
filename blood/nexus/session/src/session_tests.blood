@@ -1,5 +1,5 @@
 /// Session lifecycle: validation, event order, provider wiring and shutdown.
-namespace nexus.app;
+namespace nexus.session;
 
 /// A configuration whose per-download concurrency ceiling is rejected.
 ///

@@ -11,7 +11,7 @@ exists so a start-up can validate and report the storage settings a migrated bui
 | `checkpoint_interval_ms` | `2000` | `250..=60000` |
 | `verify_on_complete` | `true` | — |
 
-`NEXUS_DATABASE_PATH` overrides `database_path` through `nexus.app.from_env`, so the value a future
+`NEXUS_DATABASE_PATH` overrides `database_path` through `nexus.session.from_env`, so the value a future
 Blood storage layer receives is already configurable, validated and reportable. The path is
 configuration, not a secret: it may be logged, unlike a credential.
 

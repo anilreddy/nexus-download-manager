@@ -1,12 +1,15 @@
 /// NEXUS Blood-native foundation workspace (migration Phase 1).
 ///
-/// Five members, each with one responsibility:
+/// Six members, each with one responsibility:
 ///
 /// - `nexus.core`     provider-neutral models, validation and configuration; no capabilities.
 /// - `nexus.engine`   the `DownloadEngine` service contract and its deterministic fixture.
 /// - `nexus.runtime`  events, the bounded event bus, shutdown coordination and the log sink.
-/// - `nexus.app`      application lifecycle and environment configuration.
-/// - `nexus.conformance`  the deterministic end-to-end program over the fixture provider.
+/// - `nexus.session`  the application session, `NEXUS_*` environment configuration and the
+///                    deterministic walkthrough both programs share.
+/// - `nexus.app`      the foundation bootstrap program (a program root).
+/// - `nexus.conformance`  the deterministic end-to-end program over the fixture provider
+///                    (the second program root).
 ///
 /// The Phase 1 report explains why storage, platform and UI are not members yet:
 /// `blood/docs/phase1-storage-compatibility.md` and
@@ -17,6 +20,13 @@
 /// without a floating version. Only workspace members are used: there are no fetched packages,
 /// so there is no `package.lock` to pin until the first fetched dependency is added.
 Workspace {
-    members: ["nexus/core", "nexus/engine", "nexus/runtime", "nexus/app", "nexus/conformance"]
+    members: [
+        "nexus/core",
+        "nexus/engine",
+        "nexus/runtime",
+        "nexus/session",
+        "nexus/app",
+        "nexus/conformance",
+    ]
     toolchain: "0.0.28"
 }
