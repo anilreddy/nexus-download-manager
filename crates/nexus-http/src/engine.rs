@@ -109,6 +109,8 @@ struct TaskHandle {
     join: Mutex<Option<JoinHandle<()>>>,
     tracker: Mutex<SpeedTracker>,
     last_progress_emit: Mutex<Instant>,
+    queue_limiter: Arc<SharedLimiter>,
+    queue_rate_bps: AtomicU64,
 }
 
 enum RunOutcome {
@@ -309,6 +311,8 @@ impl HttpEngine {
                     join: Mutex::new(None),
                     tracker: Mutex::new(SpeedTracker::default()),
                     last_progress_emit: Mutex::new(Instant::now()),
+                    queue_limiter: Arc::new(SharedLimiter::unlimited()),
+                    queue_rate_bps: AtomicU64::new(0),
                 })
             })
             .clone()
@@ -710,6 +714,7 @@ impl HttpEngine {
             }
             self.global_limiter.acquire(chunk.len() as u64).await;
             per_download_limiter.acquire(chunk.len() as u64).await;
+            handle.queue_limiter.acquire(chunk.len() as u64).await;
             file.write_all(&chunk)
                 .await
                 .map_err(|error| HttpError::Io(error.to_string()))?;
@@ -986,6 +991,7 @@ impl HttpEngine {
             }
             self.global_limiter.acquire(chunk.len() as u64).await;
             per_download_limiter.acquire(chunk.len() as u64).await;
+            handle.queue_limiter.acquire(chunk.len() as u64).await;
             file.write_all(&chunk)
                 .await
                 .map_err(|error| HttpError::Io(error.to_string()))?;
@@ -1243,14 +1249,15 @@ impl DownloadEngine for HttpEngine {
             ) {
                 return Err(EngineError::InvalidState);
             }
-            // Recovery from Failed/Paused: reset to Queued directly; the
-            // domain table keeps Failed terminal for ordinary transitions.
-            // A scheduler-selected Queued task becomes active immediately so
-            // the next scheduler tick cannot start it a second time.
-            task.status = if task.status == DownloadStatus::Queued {
-                DownloadStatus::Initializing
-            } else {
-                DownloadStatus::Queued
+            // Recovery from Failed/Paused and scheduler-selected queued work
+            // becomes active immediately. Active resumes remain idempotent so
+            // the next scheduler tick cannot start or regress a running task.
+            task.status = match task.status {
+                DownloadStatus::Pending
+                | DownloadStatus::Queued
+                | DownloadStatus::Paused
+                | DownloadStatus::Failed => DownloadStatus::Initializing,
+                other => other,
             };
             task.error = None;
             task.resume.retry_count = 0;
@@ -1262,6 +1269,18 @@ impl DownloadEngine for HttpEngine {
         }
         self.spawn_run(handle).await;
         Ok(())
+    }
+
+    async fn set_task_rate_limit(&self, task_id: Uuid, rate_bps: u64) -> Result<(), EngineError> {
+        let handle = self.ensure_handle(task_id).await?;
+        handle.queue_limiter.set_rate(rate_bps).await;
+        handle.queue_rate_bps.store(rate_bps, Ordering::SeqCst);
+        Ok(())
+    }
+
+    async fn task_rate_limit(&self, task_id: Uuid) -> Result<u64, EngineError> {
+        let handle = self.ensure_handle(task_id).await?;
+        Ok(handle.queue_rate_bps.load(Ordering::SeqCst))
     }
 
     async fn cancel(&self, task_id: Uuid) -> Result<(), EngineError> {

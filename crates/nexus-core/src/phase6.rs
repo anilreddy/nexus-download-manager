@@ -610,8 +610,12 @@ mod tests {
         assert_eq!(evaluation.destination, Some(PathBuf::from("documents")));
         assert_eq!(evaluation.bandwidth_limit_bps, Some(1_000));
         assert_eq!(evaluation.priority, Some(Priority::High));
-        assert_eq!(evaluation.audit.len(), 3);
+        // Every action is audited, including non-conflicting actions from the
+        // lower-priority rule. The low rule contributes destination and
+        // priority entries after the high rule's two entries.
+        assert_eq!(evaluation.audit.len(), 4);
         assert!(evaluation.audit[2].conflict);
+        assert!(!evaluation.audit[3].conflict);
         assert_eq!(evaluation.matched_rule_ids, vec![high_id, low_id]);
     }
 

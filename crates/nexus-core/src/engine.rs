@@ -15,6 +15,11 @@ pub trait DownloadEngine: Send + Sync {
     async fn inspect(&self, task_id: Uuid) -> Result<DownloadTask, EngineError>;
     async fn pause(&self, task_id: Uuid) -> Result<(), EngineError>;
     async fn resume(&self, task_id: Uuid) -> Result<(), EngineError>;
+    /// Assign the download-rate budget for a task. Queue schedulers call this
+    /// before resuming a queued task; zero removes the queue-assigned limit.
+    async fn set_task_rate_limit(&self, task_id: Uuid, rate_bps: u64) -> Result<(), EngineError>;
+    /// Return the currently assigned queue rate, or zero when unlimited.
+    async fn task_rate_limit(&self, task_id: Uuid) -> Result<u64, EngineError>;
     async fn cancel(&self, task_id: Uuid) -> Result<(), EngineError>;
     async fn shutdown(&self) -> Result<(), EngineError>;
 }

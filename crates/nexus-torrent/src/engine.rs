@@ -63,6 +63,7 @@ pub struct TorrentEngine {
     tasks: RwLock<HashMap<Uuid, DownloadTask>>,
     speeds: RwLock<HashMap<Uuid, u64>>,
     last_persist: RwLock<HashMap<Uuid, Instant>>,
+    rate_limits: RwLock<HashMap<Uuid, u64>>,
     shutting_down: AtomicBool,
 }
 
@@ -202,6 +203,7 @@ impl TorrentEngine {
             tasks: RwLock::new(HashMap::new()),
             speeds: RwLock::new(HashMap::new()),
             last_persist: RwLock::new(HashMap::new()),
+            rate_limits: RwLock::new(HashMap::new()),
             shutting_down: AtomicBool::new(false),
         }))
     }
@@ -396,6 +398,19 @@ impl TorrentEngine {
 
     async fn add_task_with_metainfo(
         &self,
+        task: DownloadTask,
+        overwrite: bool,
+        start_paused: bool,
+        persist: bool,
+        recovered_metainfo: Option<Vec<u8>>,
+    ) -> Result<(), EngineError> {
+        let _add_guard = self.add_lock.lock().await;
+        self.add_task_with_metainfo_inner(task, overwrite, start_paused, persist, recovered_metainfo)
+            .await
+    }
+
+    async fn add_task_with_metainfo_inner(
+        &self,
         mut task: DownloadTask,
         overwrite: bool,
         start_paused: bool,
@@ -408,7 +423,6 @@ impl TorrentEngine {
         if self.shutting_down.load(Ordering::Acquire) {
             return Err(EngineError::Shutdown("engine is shutting down".to_owned()));
         }
-        let _add_guard = self.add_lock.lock().await;
         let config = self.config.read().await.clone();
         if self.handles.read().await.contains_key(&task.id) {
             return Err(EngineError::InvalidState);
@@ -517,13 +531,26 @@ impl TorrentEngine {
                 }
             }
         }
+        let mut transfer_limits = limits_config(&config)
+            .map_err(|error| EngineError::Internal(error.to_string()))?;
+        let queue_rate = self.rate_limits.read().await.get(&task.id).copied().unwrap_or(0);
+        if queue_rate > 0 {
+            let queue_limit = rate_limit(queue_rate)
+                .map_err(|error| EngineError::Internal(error.to_string()))?;
+            transfer_limits.download_bps = match (transfer_limits.download_bps, queue_limit) {
+                (Some(configured), Some(queue)) => {
+                    NonZeroU32::new(configured.get().min(queue.get()))
+                }
+                (Some(configured), None) => Some(configured),
+                (None, queue) => queue,
+            };
+        }
         let options = AddTorrentOptions {
             output_folder: Some(destination),
             overwrite,
             paused: start_paused || task.status == DownloadStatus::Paused,
             peer_limit: Some(config.max_connections_per_torrent as usize),
-            ratelimits: limits_config(&config)
-                .map_err(|error| EngineError::Internal(error.to_string()))?,
+            ratelimits: transfer_limits,
             storage_factory: Some(self.storage.clone().boxed()),
             only_files,
             ..Default::default()
@@ -926,12 +953,11 @@ impl DownloadEngine for TorrentEngine {
         }
         self.session.unpause(&handle).await.map_err(engine_error)?;
         let mut task = original;
-        if matches!(task.status, DownloadStatus::Paused | DownloadStatus::Queued) {
-            task.status = if task.status == DownloadStatus::Queued {
-                DownloadStatus::Initializing
-            } else {
-                DownloadStatus::Queued
-            };
+        if matches!(
+            task.status,
+            DownloadStatus::Pending | DownloadStatus::Paused | DownloadStatus::Queued
+        ) {
+            task.status = DownloadStatus::Initializing;
             task.error = None;
             task.updated_at = nexus_core::Timestamp::now();
         }
@@ -947,6 +973,88 @@ impl DownloadEngine for TorrentEngine {
             ))
             .await;
         Ok(())
+    }
+
+    async fn set_task_rate_limit(&self, task_id: Uuid, rate_bps: u64) -> Result<(), EngineError> {
+        if rate_bps > u64::from(u32::MAX) {
+            return Err(EngineError::Internal(
+                "BitTorrent queue rate exceeds u32::MAX".to_owned(),
+            ));
+        }
+        let current = self
+            .rate_limits
+            .read()
+            .await
+            .get(&task_id)
+            .copied()
+            .unwrap_or(0);
+        if current == rate_bps {
+            return Ok(());
+        }
+        let task = self.task(task_id).await?;
+        if !matches!(
+            task.status,
+            DownloadStatus::Queued | DownloadStatus::Paused
+        ) {
+            return Err(EngineError::InvalidState);
+        }
+        let _add_guard = self.add_lock.lock().await;
+        let handle = self.handles.read().await.get(&task_id).cloned();
+        let Some(handle) = handle else {
+            self.rate_limits.write().await.insert(task_id, rate_bps);
+            return Ok(());
+        };
+        if !handle.is_paused() {
+            return Err(EngineError::InvalidState);
+        }
+        let stored_bytes = if let Some(repository) = &self.repository {
+            repository
+                .load_torrent_metadata(task_id)
+                .await
+                .map_err(engine_error)?
+                .and_then(|stored| stored.metainfo)
+        } else {
+            None
+        };
+        let bytes = match stored_bytes {
+            Some(bytes) => bytes,
+            None => handle
+                .with_metadata(|metadata| metadata.torrent_bytes.clone().to_vec())
+                .map_err(engine_error)?,
+        };
+        self.delete_handle(&handle).await?;
+        self.handles.write().await.remove(&task_id);
+        self.rate_limits.write().await.insert(task_id, rate_bps);
+        let result = self
+            .add_task_with_metainfo_inner(
+                task.clone(),
+                true,
+                true,
+                false,
+                Some(bytes.clone()),
+            )
+            .await;
+        if result.is_err() {
+            self.rate_limits.write().await.insert(task_id, current);
+            if let Err(rollback_error) = self
+                .add_task_with_metainfo_inner(task, true, true, false, Some(bytes))
+                .await
+            {
+                tracing::warn!(task_id = %task_id, error = %rollback_error, "could not restore torrent after rate-limit rollback");
+            }
+        }
+        result
+    }
+
+    async fn task_rate_limit(&self, task_id: Uuid) -> Result<u64, EngineError> {
+        self.task(task_id).await?;
+        Ok(self
+            .rate_limits
+            .read()
+            .await
+            .get(&task_id)
+            .copied()
+            .unwrap_or(0))
     }
 
     async fn cancel(&self, task_id: Uuid) -> Result<(), EngineError> {

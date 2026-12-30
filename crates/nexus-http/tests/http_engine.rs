@@ -312,6 +312,10 @@ async fn queued_create_waits_for_scheduler_resume() {
     let mut task = DownloadTask::new("file", source, DownloadProtocol::Http, dir.path()).unwrap();
     task.status = DownloadStatus::Queued;
     engine.create_task(task.clone()).await.unwrap();
+    engine.set_task_rate_limit(task.id, 1_024).await.unwrap();
+    assert_eq!(engine.task_rate_limit(task.id).await.unwrap(), 1_024);
+    engine.set_task_rate_limit(task.id, 0).await.unwrap();
+    assert_eq!(engine.task_rate_limit(task.id).await.unwrap(), 0);
 
     assert_eq!(
         engine.inspect(task.id).await.unwrap().status,

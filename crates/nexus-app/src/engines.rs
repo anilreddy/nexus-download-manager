@@ -90,6 +90,31 @@ impl WorkerEngines {
             .await
     }
 
+    pub async fn set_task_rate_limit(
+        &self,
+        task_id: Uuid,
+        tasks: &[DownloadTask],
+        repository: &DownloadRepository,
+        rate_bps: u64,
+    ) -> Result<(), EngineError> {
+        self.engine_for_task(task_id, tasks, repository)
+            .await?
+            .set_task_rate_limit(task_id, rate_bps)
+            .await
+    }
+
+    pub async fn task_rate_limit(
+        &self,
+        task_id: Uuid,
+        tasks: &[DownloadTask],
+        repository: &DownloadRepository,
+    ) -> Result<u64, EngineError> {
+        self.engine_for_task(task_id, tasks, repository)
+            .await?
+            .task_rate_limit(task_id)
+            .await
+    }
+
     pub async fn cancel(
         &self,
         task_id: Uuid,

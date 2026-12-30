@@ -237,7 +237,7 @@ impl BrowserHandler for DesktopBrowserHandler {
             .validate_references(&evaluation)
             .await
             .map_err(|_| BridgeError::InvalidPayload("invalid rule reference".to_owned()))?;
-        if evaluation.priority_queue_id.is_some() || evaluation.bandwidth_queue_id.is_some() {
+        if queue_id.is_some() {
             task.status = DownloadStatus::Queued;
         }
         let task_id = task.id;
