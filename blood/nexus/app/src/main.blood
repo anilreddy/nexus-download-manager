@@ -1,0 +1,92 @@
+/// The foundation bootstrap program and its diagnostics.
+namespace nexus.app;
+
+/// The lifecycle completed.
+pub const EXIT_OK: u8 = 0u8;
+/// The configuration was rejected; nothing was started.
+pub const EXIT_CONFIG: u8 = 2u8;
+/// Start-up failed after the configuration was accepted.
+pub const EXIT_STARTUP: u8 = 3u8;
+
+/// The default program of `nexus.app`.
+///
+/// Phase 1 ships no download provider, so this program proves exactly what the foundation can
+/// prove today: environment configuration is loaded and validated, the log sink is wired, the
+/// session starts, publishes its events and stops cleanly. It says that no provider is compiled
+/// in instead of pretending to transfer anything. `nexus.app.conformance_main` runs the same
+/// lifecycle with the deterministic fixture so the provider path is exercised before Phase 2.
+pub fn main() -> u8 {
+    provide { std.sys.SystemStdio, std.sys.SystemEnv, std.sys.Clock.Live } {
+        run_foundation()
+    }
+}
+
+/// Loads, validates and reports the foundation lifecycle, returning its exit code.
+pub fn run_foundation() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Stdio, std.Log } {
+    let stamp: u64 = nexus.runtime.now_ms()
+    let loaded: Option<nexus.core.Config> = try {
+        .Some(from_env(nexus.core.Config.default())?)
+    } catch {
+        issue => {
+            report_issue(issue)
+            .None
+        }
+    }
+    let .Some(config) = loaded else { return EXIT_CONFIG }
+
+    let issues = nexus.core.Config.issues(config)
+    if !issues.is_empty() {
+        report_issues(issues)
+        return EXIT_CONFIG
+    }
+
+    let started: Option<Session> = try {
+        .Some(Session.begin(config, stamp)?)
+    } catch {
+        e => {
+            report_startup(e)
+            .None
+        }
+    }
+    let .Some(session) = started else { return EXIT_STARTUP }
+
+    let code: u8 = provide { nexus.runtime.Stderr(config.logging) } {
+        session.ready()
+        std.Log.info("no download provider is compiled into this build", [
+            .Str("phase", "1"),
+            .Str("next", "phase 2 adds the HTTP provider"),
+        ])
+        std.sys.Stdio.eprintln(
+            "nexus: ready app=${config.application.name} provider=none queue=${EVENT_QUEUE_CAPACITY}",
+        )
+        session.stop()
+        std.sys.Stdio.eprintln(
+            "nexus: stopped phase=${session.phase()} pending=${session.pending_events()}",
+        )
+        EXIT_OK
+    }
+    code
+}
+
+/// Prints one rejected configuration value.
+pub fn report_issue(issue: nexus.core.ConfigError) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("nexus: invalid configuration: ${issue.describe()}")
+}
+
+/// Prints every rejected configuration value, after a count.
+pub fn report_issues(issues: Vec<nexus.core.ConfigError>) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("nexus: invalid configuration: ${issues.len()} value(s) rejected")
+    for issue in issues {
+        report_issue(issue)
+    }
+}
+
+/// Prints a start-up failure.
+pub fn report_startup(e: StartupError) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("nexus: startup failed: ${e.describe()}")
+}
+
+/// Prints a provider failure.
+pub fn report_engine(e: nexus.core.EngineError) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("nexus: engine error: ${e.describe()}")
+}

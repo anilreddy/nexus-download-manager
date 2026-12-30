@@ -1,0 +1,137 @@
+name: Blood foundation
+
+# Blood-only checks for the migration workspace in `blood/`.
+#
+# This workflow is deliberately separate from `ci.yml`, which owns every Rust check for the
+# shipping product: no step is shared, no job is duplicated, and nothing here can turn a Rust
+# failure into a pass. It runs only for migration branches (`blood` and the `arena/*` working
+# branches), never for `main`, so a merge of the experimental tree cannot ship on a green Blood run.
+#
+# The toolchain is pinned to the exact release the workspace declares in `blood/workspace.blood`
+# and is verified against the release's own `SHA256SUMS` before use. A missing or unverifiable
+# toolchain fails the job with an annotation: this workflow never skips its checks silently.
+#
+# It has not been executed yet: no runner has run it, and the container this tree was written in
+# could not reach the release CDN (see `blood/docs/phase1-validation.md`).
+
+on:
+  push:
+    branches:
+      - blood
+      - "arena/**"
+    paths:
+      - "blood/**"
+      - ".github/workflows/blood-ci.yml"
+  pull_request:
+    paths:
+      - "blood/**"
+      - ".github/workflows/blood-ci.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: blood-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  BLOOD_VERSION: "0.0.28"
+  BLOOD_ASSET: "blood-0.0.28-linux-x86_64.tar.gz"
+  WORKSPACE_DIR: blood
+
+jobs:
+  foundation:
+    name: "Blood ${{ github.workflow }} · ubuntu-24.04"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Install the pinned Blood toolchain
+        # Fails loudly: no `continue-on-error`, no `|| true`, no fallback to an unverified binary.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          release="https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}"
+          tools="$RUNNER_TEMP/blood-toolchain"
+          mkdir -p "$tools"
+          if ! curl -fsSL --retry 3 --retry-delay 5 -o "$tools/$BLOOD_ASSET" "$release/$BLOOD_ASSET"; then
+            echo "::error title=Blood toolchain unavailable::Could not download $BLOOD_ASSET from $release."
+            echo "::error::Reproduce locally with: curl -fsSL $release/$BLOOD_ASSET | tar -xz -C ~/.local/bin"
+            exit 1
+          fi
+          if ! curl -fsSL --retry 3 --retry-delay 5 -o "$tools/SHA256SUMS" "$release/SHA256SUMS"; then
+            echo "::error title=Blood checksum unavailable::Could not download SHA256SUMS from $release; refusing to use an unverified compiler."
+            exit 1
+          fi
+          # Verify against the release's own manifest; `--ignore-missing` skips the platform
+          # assets this job did not download, and any checksum mismatch fails the step.
+          ( cd "$tools" && sha256sum -c --ignore-missing SHA256SUMS )
+          mkdir -p "$tools/unpacked"
+          tar -xzf "$tools/$BLOOD_ASSET" -C "$tools/unpacked"
+          binary="$(find "$tools/unpacked" -maxdepth 3 -type f -name blood -perm -u+x | head -n 1)"
+          if [ -z "$binary" ]; then
+            echo "::error title=Blood binary missing::The release archive extracted, but no executable named 'blood' was found inside it."
+            find "$tools/unpacked" -maxdepth 3 -type f | head -n 20
+            exit 1
+          fi
+          mkdir -p "$HOME/.local/bin"
+          install -m 0755 "$binary" "$HOME/.local/bin/blood"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Confirm the toolchain before any check
+        run: |
+          set -euo pipefail
+          if ! command -v blood >/dev/null 2>&1; then
+            echo "::error title=Blood missing::The compiler is not on PATH; every Blood check below would be a false pass, so the job stops here."
+            exit 1
+          fi
+          blood --version
+
+      - name: Type-check the workspace
+        working-directory: ${{ env.WORKSPACE_DIR }}
+        run: blood check
+
+      - name: Lint the workspace
+        working-directory: ${{ env.WORKSPACE_DIR }}
+        run: blood lint
+
+      - name: Run the foundation test suites
+        working-directory: ${{ env.WORKSPACE_DIR }}
+        run: blood test
+
+      - name: Run the foundation bootstrap
+        working-directory: ${{ env.WORKSPACE_DIR }}
+        # Phase 1 ships no transfer provider, so `main` must report that state and exit 0.
+        run: |
+          set -euo pipefail
+          blood run nexus.app 2> bootstrap.log
+          cat bootstrap.log
+          grep -q "provider=none" bootstrap.log
+          grep -q "nexus: stopped" bootstrap.log
+
+      - name: Run the conformance program twice and compare
+        working-directory: ${{ env.WORKSPACE_DIR }}
+        # The clock is fixed, ids come from a counter and the provider is in memory, so the same
+        # command must print the same bytes. A difference means non-determinism crept in.
+        run: |
+          set -euo pipefail
+          blood run nexus.app.conformance_main 2> conformance-1.log
+          blood run nexus.app.conformance_main 2> conformance-2.log
+          cat conformance-1.log
+          diff -u conformance-1.log conformance-2.log
+          grep -q "events=6 dropped=0 coalesced=0" conformance-1.log
+          grep -q "step=complete applied state=completed" conformance-1.log
+
+      - name: Build the bootstrap program
+        working-directory: ${{ env.WORKSPACE_DIR }}
+        run: blood build nexus.app
+
+      - name: Report the outcome
+        if: always()
+        run: |
+          echo "::notice::Blood: check, lint, test, bootstrap, conformance (deterministic) and build ran on ubuntu-24.04."
+          echo "Rust checks live in ci.yml and were not modified by this workflow."

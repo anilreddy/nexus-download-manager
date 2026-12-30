@@ -1,0 +1,181 @@
+/// Command answers and shutdown reports.
+namespace nexus.engine;
+
+/// How the provider answered one command.
+///
+/// The four outcomes are stated by the contract rather than inferred from an error: "nothing
+/// failed" is never the only success signal, and a repeated command is distinguishable from a
+/// fresh one.
+@derive(std.Eq, std.Ord, Copy, Show)
+pub enum Outcome {
+    /// The command changed the task.
+    Applied,
+    /// The command asked for a state the task already had, or replayed an accepted request.
+    AlreadyApplied,
+    /// The command was accepted and will settle asynchronously; read `status` for the result.
+    Accepted,
+    /// The command was refused; `error` says why and the task kept its state.
+    Rejected,
+}
+
+/// Stable snake_case text for diagnostics.
+pub fn Outcome.as_str(outcome: Outcome) -> str {
+    match outcome {
+        .Applied => "applied",
+        .AlreadyApplied => "already_applied",
+        .Accepted => "accepted",
+        .Rejected => "rejected",
+    }
+}
+
+/// The provider's answer to one command.
+///
+/// `revision` and `state` are the task's values after the command. For a task the provider does
+/// not know, the answer is [[CommandResult.not_found]]: revision `0` and state `created`, which
+/// is the state such a task would have had.
+@derive(std.Eq, Show)
+pub struct CommandResult {
+    pub outcome: Outcome,
+    pub revision: u64,
+    pub state: nexus.core.State,
+    pub error: Option<nexus.core.EngineError> = .None,
+}
+
+/// The command changed the task.
+pub fn CommandResult.applied(revision: u64, state: nexus.core.State) -> CommandResult {
+    CommandResult { outcome: .Applied, revision, state }
+}
+
+/// The task was already in the state the command asks for, or the request was replayed.
+pub fn CommandResult.already_applied(revision: u64, state: nexus.core.State) -> CommandResult {
+    CommandResult { outcome: .AlreadyApplied, revision, state }
+}
+
+/// The command was accepted and settles asynchronously.
+pub fn CommandResult.accepted(revision: u64, state: nexus.core.State) -> CommandResult {
+    CommandResult { outcome: .Accepted, revision, state }
+}
+
+/// The command was refused and the task kept its state.
+pub fn CommandResult.rejected(
+    revision: u64,
+    state: nexus.core.State,
+    error: nexus.core.EngineError,
+) -> CommandResult {
+    CommandResult { outcome: .Rejected, revision, state, error: .Some(error) }
+}
+
+/// The task is not registered with this provider.
+pub fn CommandResult.not_found(error: nexus.core.EngineError) -> CommandResult {
+    CommandResult.rejected(0u64, .Created, error)
+}
+
+/// Whether the provider did or will do what the command asked.
+pub fn CommandResult.is_accepted(r: CommandResult) -> bool {
+    !(r.outcome is .Rejected)
+}
+
+/// Whether the command both succeeded and changed the task.
+pub fn CommandResult.is_fresh(r: CommandResult) -> bool {
+    r.outcome is .Applied
+}
+
+/// A one-line answer for diagnostics: `outcome state=running revision=4`.
+pub fn CommandResult.describe(r: CommandResult) -> str {
+    "${r.outcome.as_str()} state=${r.state.as_str()} revision=${r.revision}"
+}
+
+/// How a provider is asked to stop.
+@derive(std.Eq, Copy, Show)
+pub enum ShutdownMode {
+    /// Stop accepting work, checkpoint what can be resumed, and report every task.
+    Graceful,
+    /// Discard work immediately. Tests and emergencies only.
+    Abort,
+}
+
+/// What happened to one task during shutdown.
+@derive(std.Eq, std.Ord, Copy, Show)
+pub enum Settlement {
+    /// Recoverable state was written; the task can be resumed later.
+    Checkpointed,
+    /// The task had already finished successfully.
+    Completed,
+    /// The task was cancelled, so its partial output is not resumable.
+    Cancelled,
+    /// The task stopped with a failure recorded in its own snapshot.
+    Failed,
+}
+
+/// Stable snake_case text for diagnostics.
+pub fn Settlement.as_str(settlement: Settlement) -> str {
+    match settlement {
+        .Checkpointed => "checkpointed",
+        .Completed => "completed",
+        .Cancelled => "cancelled",
+        .Failed => "failed",
+    }
+}
+
+/// One task's outcome in a shutdown report.
+@derive(std.Eq, Copy, Show)
+pub struct TaskSettlement {
+    pub task_id: nexus.core.TaskId,
+    pub settlement: Settlement,
+}
+
+/// Per-task outcome of a provider shutdown.
+///
+/// A provider may not report success while a worker can still write output, so every task the
+/// provider knows appears here exactly once.
+pub struct ShutdownReport {
+    /// Whether the provider refused new creates and starts before settling tasks.
+    pub stopped_accepting: bool,
+    priv settlements: Vec<TaskSettlement>,
+}
+
+/// A report with nothing settled yet.
+pub fn ShutdownReport.empty() -> ShutdownReport {
+    ShutdownReport { stopped_accepting: false, settlements: Vec.new() }
+}
+
+/// Records one task's settlement.
+pub fn ShutdownReport.push(
+    mut report: ShutdownReport,
+    task_id: nexus.core.TaskId,
+    settlement: Settlement,
+) {
+    report.settlements.push(TaskSettlement { task_id, settlement })
+}
+
+/// How many tasks the report covers.
+pub fn ShutdownReport.len(report: ShutdownReport) -> u64 {
+    report.settlements.len()
+}
+
+/// The settlement at `index`, in the order the provider settled tasks.
+pub fn ShutdownReport.at(report: ShutdownReport, index: u64) -> Option<TaskSettlement> {
+    if index >= report.settlements.len() {
+        return .None
+    }
+    .Some(report.settlements[index])
+}
+
+/// The settlement recorded for `task_id`, if any.
+pub fn ShutdownReport.settlement_for(
+    report: ShutdownReport,
+    task_id: nexus.core.TaskId,
+) -> Option<Settlement> {
+    for task in report.settlements {
+        if task.task_id == task_id {
+            return .Some(task.settlement)
+        }
+    }
+    .None
+}
+
+/// Whether every task is settled without a live worker, which is the only state a provider may
+/// report as a successful shutdown.
+pub fn ShutdownReport.is_complete(report: ShutdownReport) -> bool {
+    report.stopped_accepting
+}

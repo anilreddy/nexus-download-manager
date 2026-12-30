@@ -1,0 +1,170 @@
+/// The create request: everything a provider needs to register a download without starting it.
+namespace nexus.core;
+
+/// Highest connection/segment ceiling a single task may request.
+pub const MAX_CONNECTIONS: u64 = 64;
+
+/// Longest file name, in bytes, that NEXUS accepts for a downloaded output.
+pub const MAX_FILENAME_BYTES: u64 = 255;
+
+/// A download registration.
+///
+/// The request is deliberately about *this* transfer only: queue position, category, schedule
+/// and notification policy stay in the application. A provider validates the request and never
+/// reinterprets product policy.
+@derive(std.Eq, Show)
+pub struct CreateRequest {
+    pub task_id: TaskId,
+    pub request_id: RequestId,
+    pub protocol: Protocol,
+    pub source_uri: str,
+    pub destination: str,
+    pub filename: Option<str> = .None,
+    pub expected_size: Option<u64> = .None,
+    pub expected_sha256: Option<str> = .None,
+    pub max_connections: u64 = 1,
+    pub rate_limit_bps: u64 = 0,
+    pub queued: bool = false,
+}
+
+/// The state a task starts in: `created` when the caller wants it dormant, `queued` when
+/// application policy has already decided the start is deferred.
+pub fn CreateRequest.initial_state(r: CreateRequest) -> State {
+    if r.queued {
+        .Queued
+    } else {
+        .Created
+    }
+}
+
+/// Whether a rate limit asks for unlimited transfer.
+pub fn CreateRequest.is_unlimited(r: CreateRequest) -> bool {
+    r.rate_limit_bps == 0u64
+}
+
+/// Rejects a request a provider must not accept, before any state changes.
+///
+/// Validation is pure and total: the same request always produces the same verdict, so a caller
+/// can validate at the UI boundary, in the provider, and again on recovery without disagreement.
+pub fn CreateRequest.validate(r: CreateRequest) fails { EngineError } {
+    if r.task_id.is_nil() {
+        fail EngineError {
+            code: .InvalidArgument,
+            message: "task identifier must not be the nil UUID",
+        }
+    }
+    if r.source_uri.len() == 0u64 {
+        fail EngineError { code: .InvalidArgument, message: "source URI must not be empty" }
+    }
+    if !Protocol.matches_uri(r.protocol, r.source_uri) {
+        fail EngineError {
+            code: .InvalidArgument,
+            message: "source URI does not use the ${r.protocol.as_str()} scheme",
+        }
+    }
+    if r.destination.len() == 0u64 {
+        fail EngineError { code: .InvalidArgument, message: "destination must not be empty" }
+    }
+    if r.filename is .Some(name) {
+        if !is_safe_filename(name) {
+            fail EngineError {
+                code: .InvalidArgument,
+                message: "requested file name is not a plain file name",
+            }
+        }
+    }
+    if r.expected_size is .Some(size) {
+        if size == 0u64 {
+            fail EngineError {
+                code: .InvalidArgument,
+                message: "expected size must be greater than zero when stated",
+            }
+        }
+    }
+    if r.expected_sha256 is .Some(digest) {
+        if !is_lower_hex(digest, 64u64) {
+            fail EngineError {
+                code: .InvalidArgument,
+                message: "expected SHA-256 must be 64 lowercase hexadecimal digits",
+            }
+        }
+    }
+    if r.max_connections == 0u64 || r.max_connections > MAX_CONNECTIONS {
+        fail EngineError {
+            code: .InvalidArgument,
+            message: "connection ceiling must be between 1 and $MAX_CONNECTIONS",
+        }
+    }
+}
+
+/// Whether `name` is a plain file name that cannot escape the destination directory on any of
+/// the three supported platforms.
+///
+/// The rule rejects path separators, drive and stream separators, reserved Windows characters,
+/// `.` and `..`, control characters, a leading or trailing space or dot, and the Windows device
+/// names, so an output file cannot become a different path on another operating system.
+pub fn is_safe_filename(name: str) -> bool {
+    let n: u64 = name.len()
+    if n == 0u64 || n > MAX_FILENAME_BYTES {
+        return false
+    }
+    if name == "." || name == ".." {
+        return false
+    }
+    if name.byte(0u64) == ' ' || name.byte(0u64) == '.' {
+        return false
+    }
+    if name.byte(n - 1u64) == ' ' || name.byte(n - 1u64) == '.' {
+        return false
+    }
+    for i in 0..n {
+        if !is_safe_filename_byte(name.byte(i)) {
+            return false
+        }
+    }
+    if is_device_name(name) {
+        return false
+    }
+    true
+}
+
+/// Whether one byte may appear in a file name on every supported platform.
+priv fn is_safe_filename_byte(c: u8) -> bool {
+    if c < 32u8 {
+        return false
+    }
+    if c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|' {
+        return false
+    }
+    true
+}
+
+/// Whether `name` is a reserved Windows device name, with or without an extension.
+priv fn is_device_name(name: str) -> bool {
+    for device in ["CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "LPT1", "LPT2", "LPT3"] {
+        let d: u64 = device.len()
+        if name.len() >= d && equals_ci_at(name, 0u64, device) {
+            let rest: u64 = name.len() - d
+            if rest == 0u64 || name.byte(d) == '.' {
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// Whether `text` is exactly `digits` lowercase hexadecimal digits.
+pub fn is_lower_hex(text: str, digits: u64) -> bool {
+    if text.len() != digits {
+        return false
+    }
+    for i in 0..digits {
+        let c: u8 = text.byte(i)
+        let is_digit: bool = c >= '0' && c <= '9'
+        let is_letter: bool = c >= 'a' && c <= 'f'
+        if !is_digit && !is_letter {
+            return false
+        }
+    }
+    true
+}

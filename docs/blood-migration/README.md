@@ -7,6 +7,17 @@
 
 Phase 0 does **not** replace any Rust implementation. Blood remains experimental, optional, and disabled by default. No Blood workspace is checked in because no Blood compiler could be installed and executed in the audit environment; the exact blocker is in the validation report.
 
+## Phase 1
+
+Phase 1 is implemented on the migration branch under `blood/`, and its reports live there:
+[`blood/docs`](../../blood/docs/README.md) holds the validation report, the runtime/concurrency
+assessment, the cross-platform report, the storage compatibility plan, the desktop UI feasibility
+report, the Rust migration register and the Phase 2 plan. The earlier statement above still holds
+for the product: no Rust code was replaced, no database changed, and the Blood workspace is not
+built in a release. Unlike Phase 0, the workspace is now checked in — and it is still unbuilt here,
+because the pinned toolchain could not be downloaded. `.github/workflows/blood-ci.yml` is the
+verification path, and it runs only for migration branches.
+
 ## Decision
 
 Keep the GPUI application, SQLite schema/repositories, browser and remote bridges, release packaging, and both working Rust engines unchanged. Treat the app worker as the orchestration and policy owner. Define a transport-neutral engine contract now, but add no FFI, subprocess, or network bridge until a later feasibility gate proves that an official pinned Blood toolchain can build and test a trivial library on every required desktop target.

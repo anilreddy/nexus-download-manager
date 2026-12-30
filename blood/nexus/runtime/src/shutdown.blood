@@ -1,0 +1,149 @@
+/// Graceful-shutdown coordination.
+namespace nexus.runtime;
+
+/// Why the application is stopping.
+@derive(std.Eq, std.Ord, Copy, Show)
+pub enum ShutdownReason {
+    /// The user asked to quit, or the window closed.
+    UserRequest,
+    /// Start-up validation or provider initialization failed, so the application never started.
+    StartupFailure,
+    /// An unrecoverable internal failure.
+    FatalError,
+}
+
+/// Where a shutdown is in its own small lifecycle.
+///
+/// `Requested` means something asked to stop; `Draining` means the application began settling
+/// tasks; `Stopped` means every participant reported finished. The distinction matters because a
+/// provider may only claim a clean shutdown after `Draining` has actually run.
+@derive(std.Eq, std.Ord, Copy, Show)
+pub enum ShutdownPhase {
+    Running,
+    Requested,
+    Draining,
+    Stopped,
+}
+
+/// Stable snake_case text for diagnostics.
+pub fn ShutdownReason.as_str(reason: ShutdownReason) -> str {
+    match reason {
+        .UserRequest => "user_request",
+        .StartupFailure => "startup_failure",
+        .FatalError => "fatal_error",
+    }
+}
+
+/// Stable snake_case text for diagnostics.
+pub fn ShutdownPhase.as_str(phase: ShutdownPhase) -> str {
+    match phase {
+        .Running => "running",
+        .Requested => "requested",
+        .Draining => "draining",
+        .Stopped => "stopped",
+    }
+}
+
+/// Tracks one shutdown from request to completion.
+///
+/// Every step is idempotent and reports whether it changed anything, so a double Ctrl-C, a
+/// window close during shutdown and a startup failure racing each other cannot produce two
+/// shutdowns or a claim of success before the work is settled.
+pub struct ShutdownCoordinator {
+    priv phase: ShutdownPhase,
+    priv reason: Option<ShutdownReason>,
+    priv deadline_ms: u64,
+    priv requested_at_ms: u64,
+    priv deadline_at_ms: u64,
+}
+
+/// A coordinator that has not been asked to stop, with `deadline_ms` to settle once it is.
+pub fn ShutdownCoordinator.new(deadline_ms: u64) -> ShutdownCoordinator {
+    ShutdownCoordinator {
+        phase: .Running,
+        reason: .None,
+        deadline_ms,
+        requested_at_ms: 0u64,
+        deadline_at_ms: 0u64,
+    }
+}
+
+/// Asks to stop once. Returns `false` when a shutdown was already requested.
+pub fn ShutdownCoordinator.request(
+    mut coordinator: ShutdownCoordinator,
+    reason: ShutdownReason,
+    at_ms: u64,
+) -> bool {
+    if !(coordinator.phase is .Running) {
+        return false
+    }
+    coordinator.phase = .Requested
+    coordinator.reason = .Some(reason)
+    coordinator.requested_at_ms = at_ms
+    coordinator.deadline_at_ms = if coordinator.deadline_ms > std.u64.MAX - at_ms {
+        std.u64.MAX
+    } else {
+        at_ms + coordinator.deadline_ms
+    }
+    true
+}
+
+/// Starts settling work. Returns `false` unless a stop was requested and had not begun.
+pub fn ShutdownCoordinator.begin_drain(mut coordinator: ShutdownCoordinator) -> bool {
+    if !(coordinator.phase is .Requested) {
+        return false
+    }
+    coordinator.phase = .Draining
+    true
+}
+
+/// Records that every participant finished. Returns `false` unless draining was in progress.
+pub fn ShutdownCoordinator.finish(mut coordinator: ShutdownCoordinator) -> bool {
+    if !(coordinator.phase is .Draining) {
+        return false
+    }
+    coordinator.phase = .Stopped
+    true
+}
+
+/// The current phase.
+pub fn ShutdownCoordinator.phase(coordinator: ShutdownCoordinator) -> ShutdownPhase {
+    coordinator.phase
+}
+
+/// Whether a stop was requested at all.
+pub fn ShutdownCoordinator.is_requested(coordinator: ShutdownCoordinator) -> bool {
+    !(coordinator.phase is .Running)
+}
+
+/// Whether the shutdown finished.
+pub fn ShutdownCoordinator.is_stopped(coordinator: ShutdownCoordinator) -> bool {
+    coordinator.phase is .Stopped
+}
+
+/// Why the application stopped, once something asked it to.
+pub fn ShutdownCoordinator.reason(coordinator: ShutdownCoordinator) -> Option<ShutdownReason> {
+    coordinator.reason
+}
+
+/// The settle budget in milliseconds.
+pub fn ShutdownCoordinator.deadline_ms(coordinator: ShutdownCoordinator) -> u64 {
+    coordinator.deadline_ms
+}
+
+/// The wall-clock millisecond by which settling must have finished.
+pub fn ShutdownCoordinator.deadline_at_ms(coordinator: ShutdownCoordinator) -> u64 {
+    coordinator.deadline_at_ms
+}
+
+/// Whether `now_ms` is past the settle budget, so a provider that has not answered must be
+/// reported as failed rather than waited for.
+pub fn ShutdownCoordinator.is_past_deadline(coordinator: ShutdownCoordinator, now_ms: u64) -> bool {
+    if coordinator.phase is .Running {
+        return false
+    }
+    if coordinator.phase is .Stopped {
+        return false
+    }
+    now_ms > coordinator.deadline_at_ms
+}

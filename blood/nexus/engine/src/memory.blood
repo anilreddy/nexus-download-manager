@@ -1,0 +1,609 @@
+/// A deterministic in-memory `DownloadEngine`: the conformance fixture for the contract.
+///
+/// The fixture transfers nothing. It owns task state in memory, answers every command with the
+/// semantics the contract states, and lets a test drive progress, failure and shutdown through
+/// [[MemoryControl]]. It is never registered by the application: `nexus.app.main` runs with no
+/// provider at all until Phase 2 adds the HTTP engine, and the fixture exists so that the
+/// lifecycle, transition and event rules are executable today instead of asserted in prose.
+namespace nexus.engine;
+
+/// How the fixture's `start` behaves.
+@derive(std.Eq, Copy, Show)
+pub enum StartMode {
+    /// Accept the start and stay `running`, so a test drives progress and later commands.
+    Stall,
+    /// Accept the start and complete at once at the stated total size.
+    AutoComplete,
+}
+
+/// Test-only control of the fixture, provided by the same layer as [[DownloadEngine.Memory]].
+///
+/// Blood's own fixtures follow this shape (`Gpu.Sim` beside `SimGpuTape`, `Stdio.Capture` beside
+/// `Stdio.CaptureControl`): the service under test stays honest, and a separate sealed service
+/// lets a test observe and drive it.
+pub service MemoryControl {
+    /// Chooses how the next `start` behaves. `.Stall` is the default.
+    fn set_start_mode(mode: StartMode)
+
+    /// Records `bytes` of progress for a running task, completing it at its stated total.
+    fn advance(task_id: nexus.core.TaskId, bytes: u64) -> CommandResult
+
+    /// Fails a running task with `error`.
+    fn fail_task(task_id: nexus.core.TaskId, error: nexus.core.EngineError) -> CommandResult
+
+    /// Transfer workers the fixture holds for this task: `0` or `1`, never more.
+    fn worker_count(task_id: nexus.core.TaskId) -> u64
+
+    /// How many times `initialize` ran, which shows the call is idempotent.
+    fn initialize_calls() -> u64
+
+    /// How many cancels asked for the partial output to be deleted.
+    fn partial_deletes() -> u64
+
+    /// Whether the provider still accepts creates and starts.
+    fn is_accepting() -> bool
+}
+
+/// One task as the fixture holds it.
+priv struct MemoryTask {
+    priv request: nexus.core.CreateRequest,
+    priv state: nexus.core.State,
+    priv revision: u64,
+    priv downloaded: u64,
+    priv total: Option<u64>,
+    priv workers: u64,
+    priv retry_count: u64,
+    priv last_accepted: nexus.core.RequestId,
+    priv last_error: Option<nexus.core.EngineError>,
+    priv integrity: nexus.core.IntegrityState,
+}
+
+/// Everything the fixture remembers for one `provide { DownloadEngine.Memory }` scope.
+priv struct MemoryState {
+    priv tasks: Vec<MemoryTask>,
+    priv initialized: bool,
+    priv initialize_calls: u64,
+    priv start_mode: StartMode,
+    priv accepting: bool,
+    priv partial_deletes: u64,
+    priv shutdowns: u64,
+}
+
+/// An empty fixture: initialized nowhere, accepting work, stalling on start.
+priv fn MemoryState.empty() -> MemoryState {
+    let tasks: Vec<MemoryTask> = Vec.new()
+    MemoryState {
+        tasks,
+        initialized: false,
+        initialize_calls: 0u64,
+        start_mode: .Stall,
+        accepting: true,
+        partial_deletes: 0u64,
+        shutdowns: 0u64,
+    }
+}
+
+/// The provider identity the fixture reports. It advertises plain HTTP and nothing else: the
+/// fixture is not production-ready and must not claim so.
+priv fn memory_provider() -> nexus.core.ProviderInfo {
+    nexus.core.ProviderInfo {
+        provider_id: "nexus.memory",
+        provider_version: "phase-1",
+        capabilities: nexus.core.Capabilities.default(),
+    }
+}
+
+/// A not-found failure naming the task.
+priv fn memory_not_found(task_id: nexus.core.TaskId) -> nexus.core.EngineError {
+    nexus.core.EngineError.not_found("task $task_id is not registered with the memory provider")
+}
+
+/// The failure a provider reports once it stopped accepting work.
+priv fn memory_shutdown() -> nexus.core.EngineError {
+    nexus.core.EngineError.shutdown("the provider is shutting down and accepts no new work")
+}
+
+/// Where `task_id` sits in the task list, if it is registered at all.
+priv fn MemoryState.index_of(state: MemoryState, task_id: nexus.core.TaskId) -> Option<u64> {
+    for i in 0..state.tasks.len() {
+        if state.tasks[i].request.task_id == task_id {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// The authoritative snapshot of the task at `index`.
+priv fn MemoryState.snapshot(state: MemoryState, index: u64) -> nexus.core.TaskSnapshot {
+    nexus.core.TaskSnapshot {
+        task_id: state.tasks[index].request.task_id,
+        state: state.tasks[index].state,
+        revision: state.tasks[index].revision,
+        downloaded_bytes: state.tasks[index].downloaded,
+        total_bytes: state.tasks[index].total,
+        retry_count: state.tasks[index].retry_count,
+        last_error: state.tasks[index].last_error.clone(),
+        integrity: state.tasks[index].integrity,
+    }
+}
+
+/// The statistics the fixture can honestly report: byte progress and live connections, with no
+/// rate, estimate or peer figures it cannot measure.
+priv fn MemoryState.statistics(state: MemoryState, index: u64) -> nexus.core.Statistics {
+    nexus.core.Statistics {
+        task_id: state.tasks[index].request.task_id,
+        revision: state.tasks[index].revision,
+        downloaded_bytes: state.tasks[index].downloaded,
+        active_connections: state.tasks[index].workers,
+    }
+}
+
+/// Whether two requests describe the same immutable transfer.
+priv fn same_transfer(a: nexus.core.CreateRequest, b: nexus.core.CreateRequest) -> bool {
+    a.protocol == b.protocol && a.source_uri == b.source_uri && a.destination == b.destination
+}
+
+/// Registers a task, or explains why it cannot be registered.
+priv fn MemoryState.create(mut st: MemoryState, request: nexus.core.CreateRequest) -> CommandResult {
+    if !st.initialized {
+        return CommandResult.rejected(
+            0u64,
+            .Created,
+            nexus.core.EngineError.provider_unavailable("initialize the provider before creating tasks"),
+        )
+    }
+    if !st.accepting {
+        return CommandResult.rejected(0u64, .Created, memory_shutdown())
+    }
+    let index = st.index_of(request.task_id)
+    match index {
+        .Some(existing) => st.create_existing(existing, request),
+        .None => st.create_new(request),
+    }
+}
+
+/// A create for a task identifier that is already registered.
+priv fn MemoryState.create_existing(
+    state: MemoryState,
+    index: u64,
+    request: nexus.core.CreateRequest,
+) -> CommandResult {
+    let revision: u64 = state.tasks[index].revision
+    let state_of_task: nexus.core.State = state.tasks[index].state
+    if same_transfer(state.tasks[index].request, request) {
+        return CommandResult.already_applied(revision, state_of_task)
+    }
+    CommandResult.rejected(
+        revision,
+        state_of_task,
+        nexus.core.EngineError.conflict("the task identifier is registered with different input"),
+    )
+}
+
+/// A create for a task identifier that is new to this provider.
+priv fn MemoryState.create_new(
+    mut st: MemoryState,
+    request: nexus.core.CreateRequest,
+) -> CommandResult {
+    let initial: nexus.core.State = request.initial_state()
+    let total: Option<u64> = request.expected_size
+    let last_accepted: nexus.core.RequestId = request.request_id
+    st.tasks.push(MemoryTask {
+        request: request.clone(),
+        state: initial,
+        revision: 1u64,
+        downloaded: 0u64,
+        total,
+        workers: 0u64,
+        retry_count: 0u64,
+        last_accepted,
+        last_error: .None,
+        integrity: .NotChecked,
+    })
+    CommandResult.applied(1u64, initial)
+}
+
+/// Moves the task at `index` to `completed` at its stated total size.
+priv fn MemoryState.complete(mut st: MemoryState, index: u64) -> CommandResult {
+    let next: u64 = st.tasks[index].revision + 1u64
+    let total: Option<u64> = st.tasks[index].total
+    st.tasks[index].state = .Completed
+    st.tasks[index].workers = 0u64
+    st.tasks[index].revision = next
+    if total is .Some(size) {
+        st.tasks[index].downloaded = size
+    }
+    CommandResult.applied(next, .Completed)
+}
+
+/// Starts a dormant task.
+priv fn MemoryState.start(
+    mut st: MemoryState,
+    task_id: nexus.core.TaskId,
+    request_id: nexus.core.RequestId,
+) -> CommandResult {
+    let .Some(index) = st.index_of(task_id) else {
+        return CommandResult.not_found(memory_not_found(task_id))
+    }
+    let revision: u64 = st.tasks[index].revision
+    let current: nexus.core.State = st.tasks[index].state
+    let last: nexus.core.RequestId = st.tasks[index].last_accepted
+    if last == request_id {
+        return CommandResult.already_applied(revision, current)
+    }
+    if current is .Running || current is .Initializing {
+        // A worker already owns this task; a fresh request must not add a second one.
+        return CommandResult.already_applied(revision, current)
+    }
+    if !current.allows(.Start) {
+        return CommandResult.rejected(
+            revision,
+            current,
+            nexus.core.EngineError.invalid_state("start needs a created or queued task"),
+        )
+    }
+    if !st.accepting {
+        return CommandResult.rejected(revision, current, memory_shutdown())
+    }
+    st.tasks[index].last_accepted = request_id
+    st.tasks[index].state = .Running
+    st.tasks[index].workers = 1u64
+    st.tasks[index].revision = revision + 1u64
+    if st.start_mode is .AutoComplete {
+        return st.complete(index)
+    }
+    CommandResult.applied(revision + 1u64, .Running)
+}
+
+/// Pauses a running task. The fixture settles the pause durably before answering, so a caller
+/// that sees `Applied`/`paused` may rely on no further write.
+priv fn MemoryState.pause(
+    mut st: MemoryState,
+    task_id: nexus.core.TaskId,
+    request_id: nexus.core.RequestId,
+    deadline_ms: u64,
+) -> CommandResult {
+    let _ = deadline_ms
+    let .Some(index) = st.index_of(task_id) else {
+        return CommandResult.not_found(memory_not_found(task_id))
+    }
+    let revision: u64 = st.tasks[index].revision
+    let current: nexus.core.State = st.tasks[index].state
+    let last: nexus.core.RequestId = st.tasks[index].last_accepted
+    if last == request_id || current is .Paused {
+        return CommandResult.already_applied(revision, current)
+    }
+    if !(current is .Running || current is .Initializing) {
+        return CommandResult.rejected(
+            revision,
+            current,
+            nexus.core.EngineError.invalid_state("pause needs a running task"),
+        )
+    }
+    st.tasks[index].last_accepted = request_id
+    st.tasks[index].state = .Paused
+    st.tasks[index].workers = 0u64
+    st.tasks[index].revision = revision + 1u64
+    CommandResult.applied(revision + 1u64, .Paused)
+}
+
+/// Whether the task's recorded failure may be retried.
+priv fn MemoryState.is_retryable(state: MemoryState, index: u64) -> bool {
+    if state.tasks[index].last_error is .Some(e) {
+        return e.is_retryable()
+    }
+    false
+}
+
+/// Continues a paused task, or retries a failed one whose error is retryable.
+priv fn MemoryState.resume(
+    mut st: MemoryState,
+    task_id: nexus.core.TaskId,
+    request_id: nexus.core.RequestId,
+) -> CommandResult {
+    let .Some(index) = st.index_of(task_id) else {
+        return CommandResult.not_found(memory_not_found(task_id))
+    }
+    let revision: u64 = st.tasks[index].revision
+    let current: nexus.core.State = st.tasks[index].state
+    let last: nexus.core.RequestId = st.tasks[index].last_accepted
+    if last == request_id {
+        return CommandResult.already_applied(revision, current)
+    }
+    if current is .Running || current is .Initializing {
+        return CommandResult.already_applied(revision, current)
+    }
+    if current is .Failed {
+        if !st.is_retryable(index) {
+            return CommandResult.rejected(
+                revision,
+                current,
+                nexus.core.EngineError.invalid_state("the recorded failure is not retryable"),
+            )
+        }
+        st.tasks[index].last_error = .None
+        st.tasks[index].retry_count = st.tasks[index].retry_count + 1u64
+    } else if !(current is .Paused) {
+        return CommandResult.rejected(
+            revision,
+            current,
+            nexus.core.EngineError.invalid_state("resume needs a paused or failed task"),
+        )
+    }
+    if !st.accepting {
+        return CommandResult.rejected(revision, current, memory_shutdown())
+    }
+    st.tasks[index].last_accepted = request_id
+    st.tasks[index].state = .Running
+    st.tasks[index].workers = 1u64
+    st.tasks[index].revision = revision + 1u64
+    CommandResult.applied(revision + 1u64, .Running)
+}
+
+/// Cancels a task and applies the partial-output policy.
+priv fn MemoryState.cancel(
+    mut st: MemoryState,
+    task_id: nexus.core.TaskId,
+    request_id: nexus.core.RequestId,
+    delete_partial: bool,
+) -> CommandResult {
+    let .Some(index) = st.index_of(task_id) else {
+        return CommandResult.not_found(memory_not_found(task_id))
+    }
+    let revision: u64 = st.tasks[index].revision
+    let current: nexus.core.State = st.tasks[index].state
+    let last: nexus.core.RequestId = st.tasks[index].last_accepted
+    if last == request_id || current is .Cancelled {
+        return CommandResult.already_applied(revision, current)
+    }
+    if current is .Completed {
+        return CommandResult.rejected(
+            revision,
+            current,
+            nexus.core.EngineError.invalid_state("a completed output is never deleted by cancel"),
+        )
+    }
+    if !current.allows(.Cancel) {
+        return CommandResult.rejected(
+            revision,
+            current,
+            nexus.core.EngineError.invalid_state("cancel needs a task that has not finished"),
+        )
+    }
+    if delete_partial {
+        st.partial_deletes = st.partial_deletes + 1u64
+    }
+    st.tasks[index].last_accepted = request_id
+    st.tasks[index].state = .Cancelled
+    st.tasks[index].workers = 0u64
+    st.tasks[index].revision = revision + 1u64
+    CommandResult.applied(revision + 1u64, .Cancelled)
+}
+
+/// Chooses how the next start behaves.
+priv fn MemoryState.set_start_mode(mut st: MemoryState, mode: StartMode) {
+    st.start_mode = mode
+}
+
+/// Records fixture progress and completes the task when it reaches its total.
+priv fn MemoryState.advance(
+    mut st: MemoryState,
+    task_id: nexus.core.TaskId,
+    bytes: u64,
+) -> CommandResult {
+    let .Some(index) = st.index_of(task_id) else {
+        return CommandResult.not_found(memory_not_found(task_id))
+    }
+    let revision: u64 = st.tasks[index].revision
+    let current: nexus.core.State = st.tasks[index].state
+    if !(current is .Running) {
+        return CommandResult.rejected(
+            revision,
+            current,
+            nexus.core.EngineError.invalid_state("progress is reported by a running task only"),
+        )
+    }
+    let downloaded: u64 = st.tasks[index].downloaded
+    let next_downloaded: u64 = if bytes > std.u64.MAX - downloaded {
+        std.u64.MAX
+    } else {
+        downloaded + bytes
+    }
+    st.tasks[index].downloaded = next_downloaded
+    let total: Option<u64> = st.tasks[index].total
+    if total is .Some(size) {
+        if next_downloaded >= size {
+            return st.complete(index)
+        }
+    }
+    st.tasks[index].revision = revision + 1u64
+    CommandResult.applied(revision + 1u64, .Running)
+}
+
+/// Records a failure for a running task.
+priv fn MemoryState.fail(
+    mut st: MemoryState,
+    task_id: nexus.core.TaskId,
+    error: nexus.core.EngineError,
+) -> CommandResult {
+    let .Some(index) = st.index_of(task_id) else {
+        return CommandResult.not_found(memory_not_found(task_id))
+    }
+    let revision: u64 = st.tasks[index].revision
+    let current: nexus.core.State = st.tasks[index].state
+    if !(current is .Running || current is .Initializing) {
+        return CommandResult.rejected(
+            revision,
+            current,
+            nexus.core.EngineError.invalid_state("only a running task can fail"),
+        )
+    }
+    st.tasks[index].state = .Failed
+    st.tasks[index].workers = 0u64
+    st.tasks[index].revision = revision + 1u64
+    st.tasks[index].last_error = .Some(error)
+    CommandResult.applied(revision + 1u64, .Failed)
+}
+
+/// Stops accepting work and settles every task, once per task.
+priv fn MemoryState.settle(mut st: MemoryState, mode: ShutdownMode) -> ShutdownReport {
+    st.accepting = false
+    st.shutdowns = st.shutdowns + 1u64
+    let report = ShutdownReport.empty()
+    for i in 0..st.tasks.len() {
+        let task_id: nexus.core.TaskId = st.tasks[i].request.task_id
+        let current: nexus.core.State = st.tasks[i].state
+        let settlement: Settlement = if current is .Completed {
+            .Completed
+        } else if current is .Cancelled {
+            .Cancelled
+        } else if current is .Failed && mode is .Graceful {
+            .Failed
+        } else if mode is .Abort {
+            st.tasks[i].state = .Cancelled
+            st.tasks[i].workers = 0u64
+            st.tasks[i].revision = st.tasks[i].revision + 1u64
+            .Cancelled
+        } else {
+            st.tasks[i].state = .Paused
+            st.tasks[i].workers = 0u64
+            st.tasks[i].revision = st.tasks[i].revision + 1u64
+            .Checkpointed
+        }
+        report.push(task_id, settlement)
+    }
+    report.stopped_accepting = true
+    report
+}
+
+/// Deterministic in-memory provider: one `provide { DownloadEngine.Memory }` block owns one task
+/// table, released when the block ends.
+///
+/// The table sits behind a `std.sync.Mutex`, so every command sees one consistent view and a
+/// future worker can share it, but no command starts a thread: Phase 1 has no scheduler to own
+/// one. `Mutex.with` borrows the state in place, so a command costs no copy of the task table.
+pub layer DownloadEngine.Memory(): DownloadEngine, MemoryControl {
+    let store: std.sync.Mutex<MemoryState> = std.sync.Mutex.new<MemoryState>(MemoryState.empty())
+
+    // --- DownloadEngine ---
+
+    fn initialize() -> nexus.core.ProviderInfo fails { nexus.core.EngineError } {
+        std.sync.Mutex.with<MemoryState, nexus.core.ProviderInfo>(store, |mut st: MemoryState| -> nexus.core.ProviderInfo {
+            st.initialize_calls = st.initialize_calls + 1u64
+            st.initialized = true
+            memory_provider()
+        })
+    }
+
+    fn create_download(request: nexus.core.CreateRequest) -> CommandResult {
+        std.sync.Mutex.with<MemoryState, CommandResult>(store, |mut st: MemoryState| -> CommandResult {
+            st.create(request)
+        })
+    }
+
+    fn start(task_id: nexus.core.TaskId, request_id: nexus.core.RequestId) -> CommandResult {
+        std.sync.Mutex.with<MemoryState, CommandResult>(store, |mut st: MemoryState| -> CommandResult {
+            st.start(task_id, request_id)
+        })
+    }
+
+    fn pause(
+        task_id: nexus.core.TaskId,
+        request_id: nexus.core.RequestId,
+        deadline_ms: u64,
+    ) -> CommandResult {
+        std.sync.Mutex.with<MemoryState, CommandResult>(store, |mut st: MemoryState| -> CommandResult {
+            st.pause(task_id, request_id, deadline_ms)
+        })
+    }
+
+    fn resume(task_id: nexus.core.TaskId, request_id: nexus.core.RequestId) -> CommandResult {
+        std.sync.Mutex.with<MemoryState, CommandResult>(store, |mut st: MemoryState| -> CommandResult {
+            st.resume(task_id, request_id)
+        })
+    }
+
+    fn cancel(
+        task_id: nexus.core.TaskId,
+        request_id: nexus.core.RequestId,
+        delete_partial: bool,
+    ) -> CommandResult {
+        std.sync.Mutex.with<MemoryState, CommandResult>(store, |mut st: MemoryState| -> CommandResult {
+            st.cancel(task_id, request_id, delete_partial)
+        })
+    }
+
+    fn status(task_id: nexus.core.TaskId) -> nexus.core.TaskSnapshot fails { nexus.core.EngineError } {
+        let found: Option<u64> = std.sync.Mutex.with<MemoryState, Option<u64>>(store, |mut st: MemoryState| -> Option<u64> {
+            st.index_of(task_id)
+        })
+        let .Some(index) = found else { fail memory_not_found(task_id) }
+        std.sync.Mutex.with<MemoryState, nexus.core.TaskSnapshot>(store, |mut st: MemoryState| -> nexus.core.TaskSnapshot {
+            st.snapshot(index)
+        })
+    }
+
+    fn statistics(task_id: nexus.core.TaskId) -> nexus.core.Statistics fails { nexus.core.EngineError } {
+        let found: Option<u64> = std.sync.Mutex.with<MemoryState, Option<u64>>(store, |mut st: MemoryState| -> Option<u64> {
+            st.index_of(task_id)
+        })
+        let .Some(index) = found else { fail memory_not_found(task_id) }
+        std.sync.Mutex.with<MemoryState, nexus.core.Statistics>(store, |mut st: MemoryState| -> nexus.core.Statistics {
+            st.statistics(index)
+        })
+    }
+
+    fn shutdown(mode: ShutdownMode, deadline_ms: u64) -> ShutdownReport {
+        let _ = deadline_ms
+        std.sync.Mutex.with<MemoryState, ShutdownReport>(store, |mut st: MemoryState| -> ShutdownReport {
+            st.settle(mode)
+        })
+    }
+
+    // --- MemoryControl ---
+
+    fn set_start_mode(mode: StartMode) {
+        std.sync.Mutex.with<MemoryState, ()>(store, |mut st: MemoryState| -> () {
+            st.set_start_mode(mode)
+        })
+    }
+
+    fn advance(task_id: nexus.core.TaskId, bytes: u64) -> CommandResult {
+        std.sync.Mutex.with<MemoryState, CommandResult>(store, |mut st: MemoryState| -> CommandResult {
+            st.advance(task_id, bytes)
+        })
+    }
+
+    fn fail_task(task_id: nexus.core.TaskId, error: nexus.core.EngineError) -> CommandResult {
+        std.sync.Mutex.with<MemoryState, CommandResult>(store, |mut st: MemoryState| -> CommandResult {
+            st.fail(task_id, error)
+        })
+    }
+
+    fn worker_count(task_id: nexus.core.TaskId) -> u64 {
+        std.sync.Mutex.with<MemoryState, u64>(store, |mut st: MemoryState| -> u64 {
+            match st.index_of(task_id) {
+                .Some(index) => st.tasks[index].workers,
+                .None => 0u64,
+            }
+        })
+    }
+
+    fn initialize_calls() -> u64 {
+        std.sync.Mutex.with<MemoryState, u64>(store, |mut st: MemoryState| -> u64 {
+            st.initialize_calls
+        })
+    }
+
+    fn partial_deletes() -> u64 {
+        std.sync.Mutex.with<MemoryState, u64>(store, |mut st: MemoryState| -> u64 {
+            st.partial_deletes
+        })
+    }
+
+    fn is_accepting() -> bool {
+        std.sync.Mutex.with<MemoryState, bool>(store, |mut st: MemoryState| -> bool {
+            st.accepting
+        })
+    }
+}

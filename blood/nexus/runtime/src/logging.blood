@@ -1,0 +1,145 @@
+/// The NEXUS log sink: one structured record per line on standard error.
+namespace nexus.runtime;
+
+/// Wall-clock milliseconds since the Unix epoch, or `0` before it.
+pub fn now_ms() -> u64 needs { std.sys.Clock } {
+    let ns: i64 = std.time.wall_ns()
+    if ns <= 0i64 {
+        return 0u64
+    }
+    (ns / 1000000i64).to_u64()
+}
+
+/// Severity rank, so filtering states an order instead of relying on declaration order.
+priv fn level_rank(level: std.log.Level) -> u8 {
+    match level {
+        .Trace => 0u8,
+        .Debug => 1u8,
+        .Info => 2u8,
+        .Warn => 3u8,
+        .Error => 4u8,
+    }
+}
+
+/// Whether `level` is at or above `minimum`.
+pub fn level_at_least(level: std.log.Level, minimum: std.log.Level) -> bool {
+    level_rank(level) >= level_rank(minimum)
+}
+
+/// Whether a byte would break a single-line record.
+priv fn is_control(c: u8) -> bool {
+    c < 32u8 || c == 127u8
+}
+
+/// Appends `text`, replacing every control byte with a space.
+///
+/// This is what stops a download name, a provider message or a header echo from forging a second
+/// record: whatever a caller passes, one `emit` produces exactly one line. Slices are taken as
+/// views between control bytes, so multi-byte UTF-8 text keeps its boundaries.
+priv fn push_sanitized(mut out: str, text: str) {
+    let n: u64 = text.len()
+    let start: u64 = 0u64
+    let i: u64 = 0u64
+    while i < n {
+        if is_control(text.byte(i)) {
+            if i > start {
+                out.push(text[start..i])
+            }
+            out.push(" ")
+            start = i + 1u64
+        }
+        i = i + 1u64
+    }
+    if start < n {
+        out.push(text[start..n])
+    }
+}
+
+/// Appends one attribute value, redacting anything whose key names a secret.
+priv fn push_value(mut out: str, field: std.log.Field) {
+    if nexus.core.sensitive_key(field.key()) {
+        out.push(nexus.core.REDACTED)
+        return
+    }
+    match field {
+        .Str(_, value) => push_sanitized(mut out, value),
+        .Int(_, number) => out.push("$number"),
+        .Uint(_, number) => out.push("$number"),
+        .Float(_, number) => out.push("$number"),
+        .Bool(_, flag) => out.push("$flag"),
+    }
+}
+
+/// One record: `level ts=<ms> [target=<name>] msg=<text> key=value ...`.
+pub fn format_record(
+    level: std.log.Level,
+    target: str,
+    msg: str,
+    fields: [std.log.Field],
+) -> str needs { std.sys.Clock } {
+    let out: str = std.text.with_capacity(128u64)
+    out.push(level.as_str())
+    out.push(" ts=")
+    out.push("${now_ms()}")
+    if target.len() > 0u64 {
+        out.push(" target=")
+        push_sanitized(mut out, target)
+    }
+    out.push(" msg=")
+    push_sanitized(mut out, msg)
+    for field in fields {
+        out.push(" ")
+        push_sanitized(mut out, field.key())
+        out.push("=")
+        push_value(mut out, field)
+    }
+    out
+}
+
+/// The production log sink.
+///
+/// `std.Log` is Blood's structured logging seam: a `shareable service` with a `Null` default, so
+/// a program that provides nothing logs nothing. This layer is the whole sink for Phase 1: it
+/// filters by the configured minimum level, stamps wall-clock milliseconds, and writes one
+/// redacted, single-line record to standard error.
+///
+/// Spans are not implemented: the layer reports every `begin_span` as `None`, which is the
+/// documented "not recorded" answer, so `std.Log.span` callers keep working and pay nothing.
+pub layer Stderr(config: nexus.core.LoggingConfig): std.Log needs { std.sys.Clock, std.sys.Stdio } {
+    let min_level: std.log.Level = config.min_level
+
+    fn enabled(level: std.log.Level, _target: str) -> bool {
+        level_at_least(level, min_level)
+    }
+
+    fn emit(
+        level: std.log.Level,
+        target: str,
+        _ctx: Option<std.log.SpanContext>,
+        msg: str,
+        fields: [std.log.Field],
+    ) {
+        if !level_at_least(level, min_level) {
+            return
+        }
+        std.sys.Stdio.eprintln(format_record(level, target, msg, fields))
+    }
+
+    fn begin_span(
+        _level: std.log.Level,
+        _target: str,
+        _parent: Option<std.log.SpanContext>,
+        _name: str,
+        _fields: [std.log.Field],
+    ) -> Option<std.log.SpanOpen> {
+        .None
+    }
+
+    fn end_span(
+        move open: std.log.SpanOpen,
+        _status: std.log.SpanStatus,
+        _fields: [std.log.Field],
+    ) {
+        let _ = std.log.SpanOpen.into_parts(move open)
+    }
+}

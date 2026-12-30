@@ -1,0 +1,21 @@
+/// NEXUS Blood-native foundation workspace (migration Phase 1).
+///
+/// Four members, each with one responsibility:
+///
+/// - `nexus.core`     provider-neutral models, validation and configuration; no capabilities.
+/// - `nexus.engine`   the `DownloadEngine` service contract and its deterministic fixture.
+/// - `nexus.runtime`  events, the bounded event bus, shutdown coordination and the log sink.
+/// - `nexus.app`      application lifecycle, environment configuration and the two programs.
+///
+/// The Phase 1 report explains why storage, platform and UI are not members yet:
+/// `blood/docs/phase1-storage-compatibility.md` and
+/// `blood/docs/phase1-desktop-ui-feasibility.md`.
+///
+/// `toolchain` pins the exact compiler release this workspace is written against. Blood
+/// downloads the pinned compiler when it is not installed, so a runner reproduces the build
+/// without a floating version. Only workspace members are used: there are no fetched packages,
+/// so there is no `package.lock` to pin until the first fetched dependency is added.
+Workspace {
+    members: ["nexus/core", "nexus/engine", "nexus/runtime", "nexus/app"]
+    toolchain: "0.0.28"
+}

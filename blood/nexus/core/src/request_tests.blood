@@ -1,0 +1,132 @@
+/// Create-request defaults, validation and file-name safety.
+namespace nexus.core;
+
+/// A request for `uri` with only the required fields set, so the field defaults are exercised
+/// too.
+priv fn sample(uri: str) -> CreateRequest {
+    CreateRequest {
+        task_id: TaskId.from_uuid(std.Uuid.v7_from(1u64, 0u64, 1u64)),
+        request_id: RequestId.from_uuid(std.Uuid.v7_from(1u64, 0u64, 2u64)),
+        protocol: Protocol.Http,
+        source_uri: uri.clone(),
+        destination: "/tmp/nexus",
+    }
+}
+
+/// The rejection `validate` produced, or `None` when it accepted the request. Returning the
+/// failure keeps every test explicit about the fact that validation must refuse.
+priv fn rejection(request: CreateRequest) -> Option<EngineError> {
+    try {
+        request.validate()?
+        .None
+    } catch {
+        e => .Some(e),
+    }
+}
+
+test "a dormant request is accepted with the documented defaults" {
+    let request = sample("http://example.invalid/file.bin")
+    assert rejection(request) is .None
+    assert request.max_connections == 1u64
+    assert request.is_unlimited()
+    assert request.initial_state() is .Created
+}
+
+test "a queued request starts in the queued state" {
+    let base = sample("http://example.invalid/file.bin")
+    let queued = CreateRequest { queued: true, ..base }
+    assert queued.initial_state() is .Queued
+    assert rejection(queued) is .None
+}
+
+test "a source whose scheme does not match the protocol is rejected" {
+    let maybe = rejection(sample("https://example.invalid/file.bin"))
+    let .Some(e) = maybe else { return }
+    assert e.code is .InvalidArgument
+    assert !e.retryable
+}
+
+test "an empty source or destination is rejected" {
+    assert rejection(sample("")) is .Some(_)
+    let base = sample("http://example.invalid/file.bin")
+    let no_destination = CreateRequest { destination: "", ..base }
+    assert rejection(no_destination) is .Some(_)
+}
+
+test "the nil task identifier is rejected" {
+    let base = sample("http://example.invalid/file.bin")
+    let request = CreateRequest { task_id: TaskId.from_uuid(std.Uuid.nil()), ..base }
+    assert rejection(request) is .Some(_)
+}
+
+test "a traversal or platform-hostile file name is rejected" {
+    for name in ["../escape", "a/b", "a\\b", "CON", "con.txt", "trailing.", "a:b", "a?b"] {
+        let base = sample("http://example.invalid/file.bin")
+        let request = CreateRequest { filename: .Some(name.clone()), ..base }
+        assert rejection(request) is .Some(_)
+    }
+}
+
+test "a plain file name is accepted" {
+    let base = sample("http://example.invalid/file.bin")
+    let request = CreateRequest { filename: .Some("boot.iso"), ..base }
+    assert rejection(request) is .None
+}
+
+test "a stated expected size must be positive" {
+    let base = sample("http://example.invalid/file.bin")
+    let zero = CreateRequest { expected_size: .Some(0u64), ..base }
+    assert rejection(zero) is .Some(_)
+}
+
+test "a stated digest must be 64 lowercase hexadecimal digits" {
+    let upper_base = sample("http://example.invalid/file.bin")
+    let upper = CreateRequest {
+        expected_sha256: .Some("ABCDEF0000000000000000000000000000000000000000000000000000000000"),
+        ..upper_base
+    }
+    assert rejection(upper) is .Some(_)
+
+    let short_base = sample("http://example.invalid/file.bin")
+    let short = CreateRequest { expected_sha256: .Some("abc"), ..short_base }
+    assert rejection(short) is .Some(_)
+
+    let good_base = sample("http://example.invalid/file.bin")
+    let good = CreateRequest {
+        expected_sha256: .Some("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"),
+        ..good_base
+    }
+    assert rejection(good) is .None
+}
+
+test "the connection ceiling is bounded" {
+    let none_base = sample("http://example.invalid/file.bin")
+    let none = CreateRequest { max_connections: 0u64, ..none_base }
+    assert rejection(none) is .Some(_)
+
+    let many_base = sample("http://example.invalid/file.bin")
+    let too_many = CreateRequest { max_connections: 65u64, ..many_base }
+    assert rejection(too_many) is .Some(_)
+
+    let most_base = sample("http://example.invalid/file.bin")
+    let most = CreateRequest { max_connections: MAX_CONNECTIONS, ..most_base }
+    assert rejection(most) is .None
+}
+
+test "file-name safety accepts ordinary names and rejects separators" {
+    assert is_safe_filename("report.pdf")
+    assert is_safe_filename("archive.tar.gz")
+    assert is_safe_filename("東京.txt")
+    assert !is_safe_filename("")
+    assert !is_safe_filename(".")
+    assert !is_safe_filename("..")
+    assert !is_safe_filename("dir/name")
+    assert !is_safe_filename("NUL")
+}
+
+test "lowercase hex validation is strict" {
+    assert is_lower_hex("deadbeef", 8u64)
+    assert !is_lower_hex("DEADBEEF", 8u64)
+    assert !is_lower_hex("deadbee", 8u64)
+    assert !is_lower_hex("deadbeeg", 8u64)
+}

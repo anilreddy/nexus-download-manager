@@ -1,0 +1,98 @@
+# Phase 2 plan — a production Blood HTTP/HTTPS engine
+
+Phase 1 built the seam. Phase 2 fills it: one real provider, `nexus.engine.Http`, that implements
+the contract Phase 1 fixed and is measured against the same conformance cases the fixture passes
+today.
+
+## 1. Goal and non-goals
+
+**Goal:** a Blood download provider that transfers real HTTP(S) bytes — single-stream and
+ranged/segmented, resumable from a checkpoint, cancellable within a deadline, honest about its
+statistics — and that can be selected next to the Rust engine without changing a single caller.
+
+**Non-goals for Phase 2:** BitTorrent; database writes; the desktop window; installer changes;
+making Blood the default provider.
+
+## 2. What Phase 1 already gives this phase
+
+- `nexus.engine.DownloadEngine` — the contract, unchanged by Phase 2 except for the additions in
+  §5.
+- `CommandResult` with `Applied` / `AlreadyApplied` / `Accepted` / `Rejected`, so an asynchronous
+  accept is expressible without inventing a second answer type.
+- `ShutdownReport` with per-task `Settlement`, so a shutdown that leaves a worker writing bytes is
+  a contract violation rather than a judgement call.
+- `nexus.runtime.Bus` (bounded, lossy, counted) and `TaskSnapshot` as the authoritative state.
+- The deterministic harness pattern: `DownloadEngine.Memory` + `MemoryControl`, and
+  `Clock.Fixed` + counter identifiers, which the conformance suite already drives.
+
+## 3. Base: what Blood provides, and what must be assessed first
+
+| Candidate | Status | First task |
+| --- | --- | --- |
+| `pkg/http` (client and server) | ships in v0.0.28 | read its API and limits; record what it does **not** do (ranges, redirects, connection reuse, timeouts, body streaming) |
+| `std.sys.Net` | the socket layer under `pkg/http` | confirm it can be reached with `.Net` only, and that a connection can be cancelled |
+| `pkg/tls` | ships in v0.0.28, unaudited | Phase 0 rule: Blood TLS never carries production traffic until it passes a security review. Not usable to claim HTTPS |
+| `std.sys.Fs` | file, checkpoint writes | confirm partial-file writes are durable before a checkpoint is recorded |
+| `std.tasks` | workers, cancellation, deadlines | confirm `scope` + `CancelToken` semantics under the native runtime, not only the VM |
+
+The assessment is deliverable 1 of Phase 2, and it is a written document with signatures quoted,
+not a summary.
+
+## 4. Milestones
+
+| # | Milestone | Exit criteria |
+| --- | --- | --- |
+| M1 | `nexus.engine.Http.Skeleton`: initialize, create, start, cancel, status, statistics, shutdown — no bytes yet, one worker that immediately completes a zero-byte body | all Phase 1 conformance tests run against it, unchanged, with `DownloadEngine.Memory` removed from the file |
+| M2 | Single-stream GET with a loopback test server (`pkg/http` server in-process, byte-range scripted) | deterministic tests for: content length, chunked body, truncation, connection reset, 404/500, redirect chain, timeout, and cancel mid-stream; no test reaches a public host |
+| M3 | Ranges + segments: probe `Accept-Ranges`, plan segments, N workers through one `scope` | one worker per task invariant proven; segment boundaries and remainder bytes covered by scripted ranges; `max_connections` honoured |
+| M4 | Resume + integrity: checkpoint file, SHA-256 verification, retry with backoff, `pause(deadline_ms)` durability | kill -9 between every write pair leaves a resumable or cleanly-failed task, never a corrupt output; retry respects the category's retryability |
+| M5 | Production gates: statistics parity, rate limiting, shutdown settlement under load, benchmark against `nexus-http` | recorded numbers on every supported host; `ShutdownReport` complete with no live worker; a second `initialize` returns the same identity |
+
+## 5. Contract additions Phase 2 must justify
+
+Any change to `nexus.engine` is a contract version bump (`CONTRACT_MAJOR`/`CONTRACT_MINOR`), and
+`ProviderInfo.is_compatible` already refuses an unknown major. Anticipated additions, each added
+only when a test needs it:
+
+1. A checkpoint identity: what a provider must be able to say about resumable state
+   (`checkpointed`, `not_resumable`) — `Settlement` covers shutdown; per-task state may need a
+   parallel notion.
+2. A progress-hint channel for workers: today the session polls `status`; a worker may need to
+   *push* (`std.sync.Channel`), which changes who owns the bus.
+3. A source-revalidation answer: `resume` revalidates `ETag`/`Last-Modified`, so the provider needs
+   a rejection reason that says "the source changed" — `ErrorCode.SourceChanged` already exists for
+   exactly this.
+
+## 6. TLS decision (blocking for HTTPS)
+
+Three options, in order of preference; the decision must be recorded before any HTTPS claim:
+
+1. **Platform TLS through a reviewed FFI boundary** (SChannel/Secure Transport/OpenSSL): keeps
+   validation in audited code, at the cost of FFI and a per-host validation matrix.
+2. **`pkg/tls` after a security review**: removes FFI, requires the review to be real (constant
+   time, certificate chain validation, ALPN, no fallback) and recorded.
+3. **HTTPS stays in Rust**: legitimate and honest; the Blood provider advertises `https: false`,
+   and `Capabilities.is_production_ready` already treats "HTTP only, no TLS" as the only
+   production-ready combination it will claim.
+
+Until a decision exists, `nexus.engine.Http` must report `https: false` and refuse an `https`
+registration with `UnsupportedProtocol`. A silent downgrade to plain HTTP is never acceptable.
+
+## 7. Test strategy (Phase 1's rules, carried forward)
+
+- Deterministic: loopback `pkg/http` server with scripted bodies and faults; `Clock.Fixed`;
+  counter identifiers; `Tasks = Deterministic` where the scheduler is under test.
+- Independent of public hosts: no test downloads from the internet, ever.
+- Fixture-driven faults: truncation, stalls, connection reset, wrong digest, changed `ETag`,
+  slow-drip body, oversized headers.
+- Crash tests are process-level (spawn, kill, restart) and assert on files, not on logs.
+- Every conformance case in `docs/blood-migration/engine-contract.md` runs against
+  `DownloadEngine.Http` before Phase 2 closes.
+
+## 8. What Phase 2 must not do
+
+- Must not make Blood the default provider, and must not ship Blood bytes to users behind no flag.
+- Must not write to the production database; checkpoint files are engine-owned side files until the
+  storage phase lands.
+- Must not remove or modify `nexus-http`; the Rust engine is the rollback path.
+- Must not claim HTTPS, Windows or Intel macOS support that has not been recorded as verified.
