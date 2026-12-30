@@ -123,6 +123,14 @@ impl WorkerEngines {
         Ok(engine.inspect(task.id).await.unwrap_or(task))
     }
 
+    pub async fn inspect_task(
+        &self,
+        task_id: Uuid,
+        protocol: DownloadProtocol,
+    ) -> Result<DownloadTask, EngineError> {
+        self.engine_for(protocol)?.inspect(task_id).await
+    }
+
     pub async fn recover(
         &self,
         tasks: Vec<DownloadTask>,

@@ -11,7 +11,7 @@ use nexus_core::{
 use nexus_http::HttpEngine;
 use nexus_platform::temp_path_for;
 use nexus_storage::{Database, DownloadRepository};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::time::sleep;
@@ -584,6 +584,60 @@ async fn recovery_discards_an_oversized_partial_file() {
 }
 
 #[tokio::test]
+async fn legacy_segmented_partial_file_resumes_through_adaptive_engine() {
+    use nexus_core::{ResumeMetadata, segment_boundaries};
+
+    let server = start_server().await;
+    let (engine, repository, directory, _bus) = engine_with_repo(test_config()).await;
+    let total = 8 * 1024 * 1024_usize;
+    let expected = expected_bytes(total);
+    let task_id = Uuid::new_v4();
+    let temp = temp_path_for(directory.path(), "large.bin", &task_id.to_string());
+    let mut segments = segment_boundaries(total as u64, 4, 1_048_576);
+    assert_eq!(segments.len(), 4);
+    let saved_prefix = 1024 * 1024_u64;
+    segments[0].downloaded_bytes = saved_prefix;
+    let mut partial = vec![0_u8; total];
+    partial[..saved_prefix as usize].copy_from_slice(&expected[..saved_prefix as usize]);
+    tokio::fs::write(&temp, partial).await.unwrap();
+
+    let mut task = DownloadTask::new_with_id(
+        task_id,
+        "large.bin",
+        format!("{}/large", server.base_url),
+        DownloadProtocol::Http,
+        directory.path(),
+    )
+    .unwrap();
+    task.total_size = total as u64;
+    task.downloaded_bytes = saved_prefix;
+    task.status = DownloadStatus::Paused;
+    task.resume = ResumeMetadata {
+        etag: Some("\"large-v1\"".to_owned()),
+        last_modified: Some("Wed, 01 Jan 2025 00:00:00 GMT".to_owned()),
+        accept_ranges: true,
+        temp_path: Some(temp.to_string_lossy().into_owned()),
+        segments,
+        ..ResumeMetadata::default()
+    };
+    repository.insert_task(&task).await.unwrap();
+
+    let recovered = engine.recover(vec![task]).await.unwrap();
+    assert_eq!(recovered[0].downloaded_bytes, saved_prefix);
+    assert_eq!(recovered[0].resume.segments.len(), 4);
+    engine.resume(task_id).await.unwrap();
+    assert_eq!(
+        wait_for(&engine, task_id, Duration::from_secs(20), |status| {
+            status.is_terminal()
+        })
+        .await,
+        DownloadStatus::Completed
+    );
+    assert_eq!(read_final(directory.path(), "large.bin"), expected);
+    assert!(!temp.exists());
+}
+
+#[tokio::test]
 async fn shutdown_checkpoints_active_partial_file_for_restart() {
     let server = start_server().await;
     server.state.lock().unwrap().stall_once = true;
@@ -591,7 +645,7 @@ async fn shutdown_checkpoints_active_partial_file_for_restart() {
     let db_path = directory.path().join("nexus.db");
     let mut config = test_config();
     config.max_segments_per_download = 1;
-    let (task_id, temp, partial_len) = {
+    let (task_id, final_path, partial_len) = {
         let database = Database::connect(&db_path).await.unwrap();
         let repository = Arc::new(DownloadRepository::new(database));
         let (bus, _receiver) = bounded_event_channel(256);
@@ -605,27 +659,34 @@ async fn shutdown_checkpoints_active_partial_file_for_restart() {
             )
             .await
             .unwrap();
-        let temp = temp_path_for(directory.path(), "stall.bin", &task.id.to_string());
         let deadline = Instant::now() + Duration::from_secs(5);
-        let partial_len = loop {
-            let len = tokio::fs::metadata(&temp)
-                .await
-                .map(|metadata| metadata.len())
-                .unwrap_or(0);
-            if len > 0 {
-                break len;
+        let final_path = loop {
+            let inspected = engine.inspect(task.id).await.unwrap();
+            if let Some(path) = inspected.resume.final_path.clone() {
+                let path = PathBuf::from(path);
+                let len = tokio::fs::metadata(&path)
+                    .await
+                    .map(|metadata| metadata.len())
+                    .unwrap_or(0);
+                if len > 0 {
+                    break path;
+                }
             }
             assert!(Instant::now() < deadline, "partial file was not created");
             sleep(Duration::from_millis(50)).await;
         };
-        // Do not pause explicitly: the stalled response forces the shutdown
-        // deadline and verifies the fallback checkpoint path.
+        let partial_len = tokio::fs::metadata(&final_path)
+            .await
+            .unwrap()
+            .len();
+        // Do not pause explicitly: shutdown must checkpoint the stalled
+        // direct-to-disk response and leave a resumable final-path file.
         engine.shutdown().await.unwrap();
         let saved = repository.get_task(task.id).await.unwrap().unwrap();
         assert_eq!(saved.status, DownloadStatus::Paused);
         assert_eq!(saved.downloaded_bytes, partial_len);
         assert!(partial_len < 512 * 1024);
-        (task.id, temp, partial_len)
+        (task.id, final_path, partial_len)
     };
 
     let database = Database::connect(&db_path).await.unwrap();
@@ -637,7 +698,10 @@ async fn shutdown_checkpoints_active_partial_file_for_restart() {
     let recovered = engine.recover(incomplete).await.unwrap();
     assert_eq!(recovered[0].status, DownloadStatus::Paused);
     assert_eq!(recovered[0].downloaded_bytes, partial_len);
-    assert_eq!(tokio::fs::metadata(&temp).await.unwrap().len(), partial_len);
+    assert_eq!(
+        tokio::fs::metadata(&final_path).await.unwrap().len(),
+        partial_len
+    );
     engine.resume(task_id).await.unwrap();
     assert_eq!(
         wait_for(&engine, task_id, Duration::from_secs(15), |status| {

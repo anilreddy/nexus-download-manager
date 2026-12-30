@@ -143,6 +143,84 @@ impl NexusView {
                         palette,
                     )),
             );
+            if let Some(final_url) = task.resume.final_url.as_ref() {
+                panel = panel.child(detail_line("Final URL", final_url.clone(), palette));
+            }
+            if !task.resume.segments.is_empty() {
+                let active = task
+                    .resume
+                    .segments
+                    .iter()
+                    .filter(|segment| segment.worker_id.is_some() && !segment.is_complete())
+                    .count();
+                let server_limit = task
+                    .resume
+                    .server_connection_limit
+                    .map(|limit| format!("server limit {limit}"))
+                    .unwrap_or_else(|| "server limit auto".to_owned());
+                panel = panel.child(
+                    h_flex()
+                        .gap_3()
+                        .child(detail_value(
+                            "Connections",
+                            format!("{active} active · {server_limit}"),
+                            palette,
+                        ))
+                        .child(detail_value(
+                            "Segments",
+                            format!("{} range(s)", task.resume.segments.len()),
+                            palette,
+                        )),
+                );
+                let mut map = h_flex().gap_1().h(px(12.));
+                for segment in &task.resume.segments {
+                    let color = if segment.is_complete() {
+                        palette.success
+                    } else if segment.worker_id.is_some() {
+                        palette.accent
+                    } else if segment.retry_count > 0 {
+                        palette.warning
+                    } else {
+                        palette.border
+                    };
+                    map = map.child(
+                        div()
+                            .flex_1()
+                            .h_full()
+                            .rounded(px(2.))
+                            .bg(color),
+                    );
+                }
+                panel = panel.child(map);
+                for segment in &task.resume.segments {
+                    let state = if segment.is_complete() {
+                        "completed"
+                    } else if segment.worker_id.is_some() {
+                        "active"
+                    } else if segment.retry_count > 0 {
+                        "retry pending"
+                    } else {
+                        "pending"
+                    };
+                    let worker = segment
+                        .worker_id
+                        .map(|id| format!("worker {id}"))
+                        .unwrap_or_else(|| "unassigned".to_owned());
+                    panel = panel.child(detail_line(
+                        "Range",
+                        format!(
+                            "{}–{} · {}/{} · {state} · {worker} · {} · retries {}",
+                            segment.start,
+                            segment.end,
+                            segment.downloaded_bytes,
+                            segment.len(),
+                            format_speed(segment.speed_bps),
+                            segment.retry_count
+                        ),
+                        palette,
+                    ));
+                }
+            }
         } else {
             panel = panel.child(div().text_xs().text_color(palette.text_muted).child(
                 "Select a download to inspect its source, destination, status and progress.",

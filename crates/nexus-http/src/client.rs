@@ -23,6 +23,8 @@ pub enum HttpError {
     Network(String),
     #[error("HTTP {status} for {url}")]
     HttpStatus { status: u16, url: String },
+    #[error("server rejected an additional connection with HTTP {status} for {url}")]
+    ConnectionRejected { status: u16, url: String },
     #[error("redirect refused: {0}")]
     Redirect(String),
     #[error("server does not support the requested range")]
@@ -39,6 +41,8 @@ pub enum HttpError {
     ResourceChanged,
     #[error("downloaded size {downloaded} does not match expected size {expected}")]
     SizeMismatch { downloaded: u64, expected: u64 },
+    #[error("download integrity check failed: {0}")]
+    Integrity(String),
 }
 
 impl HttpError {
@@ -48,6 +52,8 @@ impl HttpError {
             Self::HttpStatus { status, .. } => {
                 nexus_core::RetryPolicy::is_retryable_status(*status)
             }
+            Self::ConnectionRejected { .. } => true,
+            Self::ResourceChanged => true,
             Self::Io(_) => true,
             _ => false,
         }
@@ -58,6 +64,7 @@ impl HttpError {
             Self::InvalidUrl(_) => "invalid_url",
             Self::Network(_) => "network",
             Self::HttpStatus { .. } => "http_status",
+            Self::ConnectionRejected { .. } => "connection_rejected",
             Self::Redirect(_) => "redirect",
             Self::RangeNotSupported => "range_not_supported",
             Self::InvalidContentRange(_) => "invalid_content_range",
@@ -66,6 +73,7 @@ impl HttpError {
             Self::Io(_) => "io",
             Self::ResourceChanged => "resource_changed",
             Self::SizeMismatch { .. } => "size_mismatch",
+            Self::Integrity(_) => "integrity_mismatch",
         };
         nexus_core::TaskError::new(code, self.to_string())
     }
@@ -85,6 +93,8 @@ pub struct Probe {
     pub last_modified: Option<String>,
     pub accept_ranges: bool,
     pub content_md5: Option<String>,
+    /// Optional server-provided SHA-256 hex digest (`X-Checksum-Sha256`).
+    pub expected_sha256: Option<String>,
     pub filename: Option<String>,
     pub final_url: Url,
 }
@@ -97,6 +107,7 @@ impl Default for Probe {
             last_modified: None,
             accept_ranges: false,
             content_md5: None,
+            expected_sha256: None,
             filename: None,
             final_url: Url::parse("http://localhost/").expect("placeholder URL is valid"),
         }
@@ -200,6 +211,12 @@ fn probe_from_response(response: reqwest::Response) -> Probe {
         .get("content-md5")
         .and_then(|value| value.to_str().ok())
         .map(str::to_owned);
+    let expected_sha256 = headers
+        .get("x-checksum-sha256")
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned);
     let filename = headers
         .get(reqwest::header::CONTENT_DISPOSITION)
         .and_then(|value| value.to_str().ok())
@@ -211,6 +228,7 @@ fn probe_from_response(response: reqwest::Response) -> Probe {
         last_modified,
         accept_ranges,
         content_md5,
+        expected_sha256,
         filename,
         final_url: response.url().clone(),
     }

@@ -93,8 +93,15 @@ pub struct DownloadsConfig {
     /// Empty means that the platform-provided default directory is used.
     pub default_directory: PathBuf,
     pub max_concurrent_downloads: u8,
-    /// Upper bound on segments per download (1 = single-stream only).
+    /// Upper bound on connections/segments per download (1 = single-stream
+    /// only). Adaptive mode may use fewer connections as conditions require.
     pub max_segments_per_download: u8,
+    /// Start with a conservative connection count and ramp using measured
+    /// throughput. When false, use the configured maximum immediately.
+    pub adaptive_connections: bool,
+    /// Upper bound on active HTTP workers across all downloads. Zero is not
+    /// permitted; this is independent of the concurrent-download limit.
+    pub max_global_connections: u32,
     /// Files smaller than this are never segmented (bytes).
     pub min_segment_size_bytes: u64,
     /// Global speed cap in bytes/second; 0 means unlimited.
@@ -119,6 +126,8 @@ impl Default for DownloadsConfig {
             default_directory: PathBuf::new(),
             max_concurrent_downloads: 5,
             max_segments_per_download: 4,
+            adaptive_connections: true,
+            max_global_connections: 64,
             min_segment_size_bytes: 1_048_576,
             global_speed_limit_bps: 0,
             per_download_speed_limit_bps: 0,
@@ -361,6 +370,8 @@ pub struct UserSettings {
     pub log_level: LogLevel,
     pub max_concurrent_downloads: u8,
     pub max_segments_per_download: u8,
+    pub adaptive_connections: bool,
+    pub max_global_connections: u32,
     pub min_segment_size_bytes: u64,
     pub global_speed_limit_bps: u64,
     pub per_download_speed_limit_bps: u64,
@@ -403,6 +414,8 @@ impl UserSettings {
             log_level: config.logging.level,
             max_concurrent_downloads: config.downloads.max_concurrent_downloads,
             max_segments_per_download: config.downloads.max_segments_per_download,
+            adaptive_connections: config.downloads.adaptive_connections,
+            max_global_connections: config.downloads.max_global_connections,
             min_segment_size_bytes: config.downloads.min_segment_size_bytes,
             global_speed_limit_bps: config.downloads.global_speed_limit_bps,
             per_download_speed_limit_bps: config.downloads.per_download_speed_limit_bps,
@@ -432,6 +445,8 @@ impl UserSettings {
         config.downloads.default_directory = self.default_directory.clone();
         config.downloads.max_concurrent_downloads = self.max_concurrent_downloads;
         config.downloads.max_segments_per_download = self.max_segments_per_download;
+        config.downloads.adaptive_connections = self.adaptive_connections;
+        config.downloads.max_global_connections = self.max_global_connections;
         config.downloads.min_segment_size_bytes = self.min_segment_size_bytes;
         config.downloads.global_speed_limit_bps = self.global_speed_limit_bps;
         config.downloads.per_download_speed_limit_bps = self.per_download_speed_limit_bps;
@@ -474,6 +489,11 @@ impl DownloadsConfig {
             self.max_segments_per_download,
             self.min_segment_size_bytes,
         )?;
+        if self.max_global_connections == 0 || self.max_global_connections > 1_024 {
+            return Err(ConfigValidationError::InvalidGlobalConnections(
+                self.max_global_connections,
+            ));
+        }
         if self.connect_timeout_secs == 0 || self.connect_timeout_secs > 300 {
             return Err(ConfigValidationError::InvalidTimeout(
                 self.connect_timeout_secs,
@@ -506,6 +526,8 @@ impl DownloadsConfig {
             default_directory: settings.default_directory.clone(),
             max_concurrent_downloads: settings.max_concurrent_downloads,
             max_segments_per_download: settings.max_segments_per_download,
+            adaptive_connections: settings.adaptive_connections,
+            max_global_connections: settings.max_global_connections,
             min_segment_size_bytes: settings.min_segment_size_bytes,
             global_speed_limit_bps: settings.global_speed_limit_bps,
             per_download_speed_limit_bps: settings.per_download_speed_limit_bps,
@@ -618,7 +640,7 @@ impl DownloadsConfig {
         if !(1..=64).contains(&max_concurrent) {
             return Err(ConfigValidationError::InvalidConcurrency(max_concurrent));
         }
-        if !(1..=16).contains(&max_segments) {
+        if !(1..=32).contains(&max_segments) {
             return Err(ConfigValidationError::InvalidSegments(max_segments));
         }
         if min_segment_size < 65_536 {
@@ -634,8 +656,10 @@ pub enum ConfigValidationError {
     EmptyApplicationName,
     #[error("downloads.max_concurrent_downloads must be between 1 and 64, got {0}")]
     InvalidConcurrency(u8),
-    #[error("downloads.max_segments_per_download must be between 1 and 16, got {0}")]
+    #[error("downloads.max_segments_per_download must be between 1 and 32, got {0}")]
     InvalidSegments(u8),
+    #[error("downloads.max_global_connections must be between 1 and 1024, got {0}")]
+    InvalidGlobalConnections(u32),
     #[error("downloads.min_segment_size_bytes must be at least 65536, got {0}")]
     InvalidSegmentSize(u64),
     #[error("timeout must be between 1 and 86400 seconds, got {0}")]
@@ -743,6 +767,29 @@ level = "debug"
             error.validate(),
             Err(ConfigValidationError::InvalidUpdateInterval(1))
         ));
+    }
+
+    #[test]
+    fn adaptive_connection_limits_validate_and_legacy_defaults() {
+        let mut config = DownloadsConfig::default();
+        config.max_segments_per_download = 32;
+        config.max_global_connections = 64;
+        config.validate().unwrap();
+        config.max_segments_per_download = 33;
+        assert!(matches!(
+            config.validate(),
+            Err(ConfigValidationError::InvalidSegments(33))
+        ));
+        config.max_segments_per_download = 4;
+        config.max_global_connections = 0;
+        assert!(matches!(
+            config.validate(),
+            Err(ConfigValidationError::InvalidGlobalConnections(0))
+        ));
+
+        let legacy: UserSettings = serde_json::from_str("{}").unwrap();
+        assert!(legacy.adaptive_connections);
+        assert_eq!(legacy.max_global_connections, 64);
     }
 
     #[test]

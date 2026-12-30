@@ -547,6 +547,7 @@ async fn worker_session(
                 if handle_command(command, &mut state, &mut context).await {
                     break;
                 }
+                refresh_live_tasks(&engine, &mut state.tasks).await;
                 if !publish_state(snapshots, &state) {
                     break;
                 }
@@ -580,6 +581,7 @@ async fn worker_session(
                     tracing::warn!(error = %error, "Scheduled action failed");
                     state.notice = Some("A scheduled action could not be completed.".to_owned());
                 }
+                refresh_live_tasks(&engine, &mut state.tasks).await;
                 state.remote = remote_status(&remote_runtime);
                 if !publish_state(snapshots, &state) {
                     break;
@@ -597,6 +599,7 @@ async fn worker_session(
                     &remote_events,
                 )
                 .await;
+                refresh_live_tasks(&engine, &mut state.tasks).await;
                 // Throttle snapshot publication to the UI update interval;
                 // the view always receives the latest state, never a queue.
                 let interval = Duration::from_millis(
@@ -1225,6 +1228,16 @@ fn publish_failure(
 
 fn publish_state(snapshots: &watch::Sender<UiSnapshot>, state: &WorkerState) -> bool {
     snapshots.send(state.snapshot()).is_ok()
+}
+
+async fn refresh_live_tasks(engine: &WorkerEngines, tasks: &mut [DownloadTask]) {
+    for task in tasks.iter_mut() {
+        let id = task.id;
+        let protocol = task.protocol;
+        if let Ok(live) = engine.inspect_task(id, protocol).await {
+            *task = live;
+        }
+    }
 }
 
 fn load_configuration(paths: &LocalApplicationPaths) -> (UserSettings, Option<String>) {

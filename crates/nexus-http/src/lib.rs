@@ -7,6 +7,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod adaptive;
 pub mod client;
 pub mod engine;
 pub mod filename;

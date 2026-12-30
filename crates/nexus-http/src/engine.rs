@@ -9,6 +9,10 @@
 //! operation (the domain transition table keeps `Failed` terminal for
 //! ordinary transitions).
 
+use crate::adaptive::{
+    AdaptiveController, GlobalConnectionBudget, GlobalConnectionPermit, HostLimits, HostPermit,
+    SegmentTable, WorkerBudget,
+};
 use crate::client::{HttpError, Probe, build_client, probe as probe_url};
 use crate::limiter::SharedLimiter;
 use crate::range::{parse_content_length, parse_content_range, validate_content_range};
@@ -23,12 +27,13 @@ use nexus_platform::{
 };
 use nexus_storage::DownloadRepository;
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use tokio::fs::OpenOptions;
-use tokio::io::{AsyncSeekExt, AsyncWriteExt, SeekFrom};
+use tokio::io::{AsyncReadExt as _, AsyncSeekExt, AsyncWriteExt, SeekFrom};
+use sha2::{Digest as _, Sha256};
 use tokio::sync::{Mutex, Notify, RwLock, Semaphore};
 use tokio::task::JoinHandle;
 use url::Url;
@@ -42,6 +47,8 @@ pub struct HttpEngineConfig {
     pub user_agent: String,
     pub max_concurrent_downloads: usize,
     pub max_segments_per_download: u32,
+    pub adaptive_connections: bool,
+    pub max_global_connections: usize,
     pub min_segment_size_bytes: u64,
     pub global_speed_limit_bps: u64,
     pub per_download_speed_limit_bps: u64,
@@ -63,6 +70,10 @@ impl HttpEngineConfig {
             user_agent: crate::client::DEFAULT_USER_AGENT.to_owned(),
             max_concurrent_downloads: usize::from(config.max_concurrent_downloads),
             max_segments_per_download: u32::from(config.max_segments_per_download),
+            adaptive_connections: config.adaptive_connections,
+            max_global_connections: usize::try_from(config.max_global_connections)
+                .unwrap_or(usize::MAX)
+                .max(1),
             min_segment_size_bytes: config.min_segment_size_bytes,
             global_speed_limit_bps: config.global_speed_limit_bps,
             per_download_speed_limit_bps: config.per_download_speed_limit_bps,
@@ -80,6 +91,8 @@ impl HttpEngineConfig {
 #[derive(Debug)]
 struct DynamicLimits {
     max_segments_per_download: AtomicU32,
+    adaptive_connections: AtomicBool,
+    delete_temp_on_cancel: AtomicBool,
     per_download_speed_limit_bps: AtomicU64,
     max_retries: AtomicU32,
     retry_base_delay_ms: AtomicU64,
@@ -88,7 +101,9 @@ struct DynamicLimits {
 impl DynamicLimits {
     fn from_config(config: &HttpEngineConfig) -> Self {
         Self {
-            max_segments_per_download: AtomicU32::new(config.max_segments_per_download),
+            max_segments_per_download: AtomicU32::new(config.max_segments_per_download.min(32)),
+            adaptive_connections: AtomicBool::new(config.adaptive_connections),
+            delete_temp_on_cancel: AtomicBool::new(config.delete_temp_on_cancel),
             per_download_speed_limit_bps: AtomicU64::new(config.per_download_speed_limit_bps),
             max_retries: AtomicU32::new(config.max_retries),
             retry_base_delay_ms: AtomicU64::new(config.retry_base_delay_ms),
@@ -149,6 +164,9 @@ struct TaskHandle {
     per_download_limiter: Arc<SharedLimiter>,
     queue_limiter: Arc<SharedLimiter>,
     queue_rate_bps: AtomicU64,
+    /// Serializes SQLite checkpoints so an older range snapshot cannot
+    /// overwrite a newer one from another worker.
+    checkpoint: Mutex<()>,
 }
 
 enum RunOutcome {
@@ -156,6 +174,77 @@ enum RunOutcome {
     Paused,
     Cancelled,
     Failed(HttpError),
+}
+
+struct AdaptiveShared {
+    table: Mutex<SegmentTable>,
+    /// Serializes positioned writes with file sync + SQLite checkpoints.
+    write_gate: Mutex<()>,
+    budget: WorkerBudget,
+    controller: std::sync::Mutex<AdaptiveController>,
+    observation: std::sync::Mutex<(Instant, u64)>,
+    server_limit: std::sync::Mutex<Option<u32>>,
+    tracker: Mutex<SpeedTracker>,
+}
+
+impl AdaptiveShared {
+    fn new(
+        table: SegmentTable,
+        controller: AdaptiveController,
+        server_limit: Option<u32>,
+    ) -> Self {
+        let downloaded = table.total_downloaded();
+        let target = controller.target();
+        Self {
+            table: Mutex::new(table),
+            write_gate: Mutex::new(()),
+            budget: WorkerBudget::new(target),
+            controller: std::sync::Mutex::new(controller),
+            observation: std::sync::Mutex::new((Instant::now(), downloaded)),
+            server_limit: std::sync::Mutex::new(server_limit),
+            tracker: Mutex::new(SpeedTracker::default()),
+        }
+    }
+
+    fn observe(&self, downloaded: u64) {
+        let mut observation = std_lock(&self.observation);
+        let now = Instant::now();
+        let elapsed = now.duration_since(observation.0);
+        if elapsed < Duration::from_secs(1) {
+            return;
+        }
+        let bytes = downloaded.saturating_sub(observation.1);
+        *observation = (now, downloaded);
+        let target = std_lock(&self.controller).sample(bytes, elapsed);
+        self.budget.set_target(target);
+    }
+
+    fn set_host_limit(&self, limit: u32) {
+        let target = {
+            let mut controller = std_lock(&self.controller);
+            controller.set_max(limit);
+            controller.target()
+        };
+        *std_lock(&self.server_limit) = Some(limit);
+        self.budget.set_target(target);
+    }
+
+    fn host_limit(&self) -> Option<u32> {
+        *std_lock(&self.server_limit)
+    }
+}
+
+fn std_lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+enum AdaptiveAssignmentOutcome {
+    Complete,
+    Split,
+    Paused,
+    Cancelled,
 }
 
 /// A production HTTP/HTTPS download engine implementing
@@ -167,6 +256,9 @@ pub struct HttpEngine {
     repository: Option<Arc<DownloadRepository>>,
     events: EventBus,
     semaphore: Arc<Semaphore>,
+    /// Active range workers across all downloads, independent of idle tasks.
+    worker_slots: Arc<GlobalConnectionBudget>,
+    host_limits: Arc<HostLimits>,
     global_limiter: Arc<SharedLimiter>,
     handles: RwLock<HashMap<Uuid, Arc<TaskHandle>>>,
     speeds: RwLock<HashMap<Uuid, u64>>,
@@ -186,6 +278,12 @@ impl HttpEngine {
             usize::from(downloads_config.max_concurrent_downloads).max(1),
         ));
         let global_limiter = Arc::new(SharedLimiter::new(downloads_config.global_speed_limit_bps));
+        let worker_slots = Arc::new(GlobalConnectionBudget::new(
+            usize::try_from(downloads_config.max_global_connections)
+                .unwrap_or(usize::MAX)
+                .max(1),
+        ));
+        let host_limits = Arc::new(HostLimits::new());
         let dynamic = Arc::new(DynamicLimits::from_config(&config));
         Ok(Arc::new_cyclic(|weak| Self {
             this: weak.clone(),
@@ -194,6 +292,8 @@ impl HttpEngine {
             repository,
             events,
             semaphore,
+            worker_slots,
+            host_limits,
             global_limiter,
             handles: RwLock::new(HashMap::new()),
             speeds: RwLock::new(HashMap::new()),
@@ -254,9 +354,17 @@ impl HttpEngine {
     /// and applies after restart.
     pub async fn apply_settings(&self, config: &DownloadsConfig) {
         self.dynamic.max_segments_per_download.store(
-            u32::from(config.max_segments_per_download),
+            u32::from(config.max_segments_per_download).min(32),
             Ordering::SeqCst,
         );
+        self.dynamic
+            .adaptive_connections
+            .store(config.adaptive_connections, Ordering::SeqCst);
+        self.dynamic
+            .delete_temp_on_cancel
+            .store(config.delete_temp_on_cancel, Ordering::SeqCst);
+        self.worker_slots
+            .set_limit(usize::try_from(config.max_global_connections).unwrap_or(usize::MAX));
         self.dynamic
             .per_download_speed_limit_bps
             .store(config.per_download_speed_limit_bps, Ordering::SeqCst);
@@ -288,31 +396,10 @@ impl HttpEngine {
     pub async fn recover(&self, tasks: Vec<DownloadTask>) -> Result<Vec<DownloadTask>, HttpError> {
         let mut recovered = Vec::with_capacity(tasks.len());
         for mut task in tasks {
-            let temp = temp_path_for(&task.destination, &task.filename, &task.id.to_string());
-            let on_disk = tokio::fs::metadata(&temp).await.ok().map(|meta| meta.len());
-            match on_disk {
-                Some(len) => {
-                    let mut keep_temp = true;
-                    if task.total_size != 0 && len > task.total_size {
-                        let _ = tokio::fs::remove_file(&temp).await;
-                        task.downloaded_bytes = 0;
-                        task.resume.segments.clear();
-                        task.resume.temp_path = None;
-                        keep_temp = false;
-                    } else if task.resume.segments.is_empty() {
-                        task.downloaded_bytes = len;
-                    } else {
-                        task.downloaded_bytes = task.resume.total_segment_bytes().min(len);
-                    }
-                    task.resume.temp_path = keep_temp.then(|| temp.to_string_lossy().into_owned());
-                }
-                None => {
-                    if task.downloaded_bytes > 0 {
-                        task.downloaded_bytes = 0;
-                        task.resume.segments.clear();
-                        task.resume.temp_path = None;
-                    }
-                }
+            if task.resume.final_path.is_some() {
+                self.recover_direct_task(&mut task).await?;
+            } else {
+                self.recover_legacy_task(&mut task).await?;
             }
             if matches!(
                 task.status,
@@ -330,6 +417,88 @@ impl HttpEngine {
             recovered.push(task);
         }
         Ok(recovered)
+    }
+
+    async fn recover_legacy_task(&self, task: &mut DownloadTask) -> Result<(), HttpError> {
+        let temp = temp_path_for(&task.destination, &task.filename, &task.id.to_string());
+        match tokio::fs::metadata(&temp).await {
+            Ok(metadata) => {
+                let len = metadata.len();
+                let segmented = !task.resume.segments.is_empty();
+                let valid_segmented = !segmented
+                    || (task.total_size != 0
+                        && len == task.total_size
+                        && SegmentTable::new(task.resume.segments.clone()).covers(task.total_size));
+                let invalid = (task.total_size != 0 && len > task.total_size) || !valid_segmented;
+                if invalid {
+                    let _ = tokio::fs::remove_file(&temp).await;
+                    task.downloaded_bytes = 0;
+                    task.resume.segments.clear();
+                    task.resume.temp_path = None;
+                } else {
+                    task.downloaded_bytes = if segmented {
+                        task.resume.total_segment_bytes()
+                    } else {
+                        len
+                    };
+                    task.resume.temp_path = Some(temp.to_string_lossy().into_owned());
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                task.downloaded_bytes = 0;
+                task.resume.segments.clear();
+                task.resume.temp_path = None;
+            }
+            Err(error) => return Err(HttpError::Io(error.to_string())),
+        }
+        Ok(())
+    }
+
+    async fn recover_direct_task(&self, task: &mut DownloadTask) -> Result<(), HttpError> {
+        let path = PathBuf::from(
+            task.resume
+                .final_path
+                .clone()
+                .expect("direct recovery requires a final path"),
+        );
+        match tokio::fs::metadata(&path).await {
+            Ok(metadata) => {
+                let len = metadata.len();
+                let invalid_size = task.total_size != 0 && len > task.total_size;
+                let segmented = !task.resume.segments.is_empty();
+                let valid_partition = segmented
+                    && SegmentTable::new(task.resume.segments.clone()).covers(task.total_size);
+                let invalid_preallocation = segmented && task.total_size != 0 && len != task.total_size;
+                if invalid_size || (segmented && (!valid_partition || invalid_preallocation)) {
+                    task.downloaded_bytes = 0;
+                    task.resume.segments.clear();
+                } else if segmented {
+                    for segment in &mut task.resume.segments {
+                        segment.worker_id = None;
+                        segment.speed_bps = 0;
+                    }
+                    task.downloaded_bytes = task.resume.total_segment_bytes();
+                } else {
+                    // Single-stream direct files are not preallocated. The
+                    // durable offset is authoritative; a longer file may contain
+                    // uncheckpointed bytes and is truncated on the next write.
+                    task.downloaded_bytes = task.downloaded_bytes.min(len);
+                    if task.total_size != 0 {
+                        task.downloaded_bytes = task.downloaded_bytes.min(task.total_size);
+                    }
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                task.downloaded_bytes = 0;
+                task.resume.segments.clear();
+                // Do not reuse a path that may have been claimed by another
+                // file while the application was stopped.
+                task.resume.final_path = None;
+            }
+            Err(error) => return Err(HttpError::Io(error.to_string())),
+        }
+        task.resume.temp_path = None;
+        Ok(())
     }
 
     async fn ensure_handle(&self, task_id: Uuid) -> Result<Arc<TaskHandle>, EngineError> {
@@ -366,6 +535,7 @@ impl HttpEngine {
                     )),
                     queue_limiter: Arc::new(SharedLimiter::unlimited()),
                     queue_rate_bps: AtomicU64::new(0),
+                    checkpoint: Mutex::new(()),
                 })
             })
             .clone()
@@ -402,29 +572,36 @@ impl HttpEngine {
         let outcome = self.run_with_retries(&handle).await;
         drop(permit);
         handle.running.store(false, Ordering::SeqCst);
-        let mut task = handle.task.lock().await;
-        match outcome {
-            RunOutcome::Completed => {
-                let _ = task.transition_to(DownloadStatus::Completed);
-                self.emit(&task, EngineEventKind::Completed).await;
-            }
-            RunOutcome::Paused => {
-                task.status = DownloadStatus::Paused;
-                task.updated_at = nexus_core::Timestamp::now();
-                self.emit_status(&task).await;
-            }
-            RunOutcome::Cancelled => {
-                task.status = DownloadStatus::Cancelled;
-                task.updated_at = nexus_core::Timestamp::now();
-                self.emit_status(&task).await;
-            }
-            RunOutcome::Failed(error) => {
-                let task_error = error.to_task_error();
-                task.fail(task_error.clone());
-                self.emit(&task, EngineEventKind::Error { error: task_error })
-                    .await;
+        let cancelled = matches!(&outcome, RunOutcome::Cancelled);
+        {
+            let mut task = handle.task.lock().await;
+            match outcome {
+                RunOutcome::Completed => {
+                    let _ = task.transition_to(DownloadStatus::Completed);
+                    self.emit(&task, EngineEventKind::Completed).await;
+                }
+                RunOutcome::Paused => {
+                    task.status = DownloadStatus::Paused;
+                    task.updated_at = nexus_core::Timestamp::now();
+                    self.emit_status(&task).await;
+                }
+                RunOutcome::Cancelled => {
+                    task.status = DownloadStatus::Cancelled;
+                    task.updated_at = nexus_core::Timestamp::now();
+                    self.emit_status(&task).await;
+                }
+                RunOutcome::Failed(error) => {
+                    let task_error = error.to_task_error();
+                    task.fail(task_error.clone());
+                    self.emit(&task, EngineEventKind::Error { error: task_error })
+                        .await;
+                }
             }
         }
+        if cancelled {
+            self.cleanup_temp(&handle).await;
+        }
+        let task = handle.task.lock().await;
         self.speeds.write().await.remove(&task.id);
         if let Some(repository) = &self.repository {
             let _ = repository.save_resume_metadata(&task).await;
@@ -471,7 +648,12 @@ impl HttpEngine {
                         "transient download failure; retrying"
                     );
                     attempt += 1;
-                    tokio::time::sleep(delay).await;
+                    tokio::select! {
+                        _ = tokio::time::sleep(delay) => {}
+                        _ = handle.control.stopped() => {
+                            return stopped_run_outcome(handle);
+                        }
+                    }
                     if handle.control.cancel.load(Ordering::SeqCst) {
                         return RunOutcome::Cancelled;
                     }
@@ -487,26 +669,44 @@ impl HttpEngine {
         if handle.control.pause.load(Ordering::SeqCst) {
             return Ok(RunOutcome::Paused);
         }
-        let (url, destination, task_id) = {
+        let (url, destination) = {
             let task = handle.task.lock().await;
-            (task.source_uri.clone(), task.destination.clone(), task.id)
+            (task.source_uri.clone(), task.destination.clone())
         };
         self.set_status(handle, DownloadStatus::Initializing).await;
-        let probe = probe_url(&self.client, &url).await?;
+        let probe = tokio::select! {
+            result = probe_url(&self.client, &url) => result?,
+            _ = handle.control.stopped() => return Ok(stopped_run_outcome(handle)),
+        };
+        let mut changed_resource = false;
         // Revalidate against saved validators: a changed resource restarts.
         {
             let mut task = handle.task.lock().await;
-            let saved = nexus_core::ResumeMetadata {
+            let has_progress = task.downloaded_bytes > 0 || !task.resume.segments.is_empty();
+            let current = nexus_core::ResumeMetadata {
                 etag: probe.etag.clone(),
                 last_modified: probe.last_modified.clone(),
                 ..Default::default()
             };
-            if task.downloaded_bytes > 0 && !task.resume.matches(&saved) {
-                tracing::info!(task_id = %task_id, "remote resource changed; restarting download");
+            let identity_known = current.etag.is_some() || current.last_modified.is_some();
+            let identity_changed = has_progress
+                && (!identity_known || !task.resume.matches(&current));
+            let size_changed = has_progress
+                && task.total_size != 0
+                && probe.total_size.is_some_and(|total| total != task.total_size);
+            let checksum_changed = has_progress
+                && match (&task.resume.expected_sha256, &probe.expected_sha256) {
+                    (Some(saved), Some(current)) => !saved.eq_ignore_ascii_case(current),
+                    _ => false,
+                };
+            if identity_changed || size_changed || checksum_changed {
+                tracing::info!(task_id = %task.id, "remote resource changed; restarting download");
+                changed_resource = true;
                 task.downloaded_bytes = 0;
                 task.resume.segments.clear();
                 task.resume.etag = None;
                 task.resume.last_modified = None;
+                task.resume.expected_sha256 = None;
             }
             if let Some(total) = probe.total_size {
                 task.total_size = total;
@@ -515,25 +715,59 @@ impl HttpEngine {
             task.resume.last_modified = probe.last_modified.clone();
             task.resume.accept_ranges = probe.accept_ranges;
             task.resume.content_md5 = probe.content_md5.clone();
+            task.resume.expected_sha256 = if changed_resource {
+                probe.expected_sha256.clone()
+            } else {
+                probe
+                    .expected_sha256
+                    .clone()
+                    .or_else(|| task.resume.expected_sha256.clone())
+            };
+            task.resume.final_url = Some(probe.final_url.to_string());
             if task.filename == "download"
                 && let Some(name) = probe.filename.clone()
             {
                 task.filename = name;
             }
-            let temp = temp_path_for(&destination, &task.filename, &task_id.to_string());
-            task.resume.temp_path = Some(temp.to_string_lossy().into_owned());
             if let Some(repository) = &self.repository {
                 let _ = repository.save_resume_metadata(&task).await;
             }
         }
+        if changed_resource {
+            self.reset_direct_file(handle).await?;
+        }
+        let direct = self.prepare_transfer(handle, &destination).await?;
         self.set_status(handle, DownloadStatus::Downloading).await;
+        let max_connections = self
+            .dynamic
+            .max_segments_per_download
+            .load(Ordering::SeqCst)
+            .min(32);
         let segmented = probe.accept_ranges
-            && probe
-                .total_size
-                .is_some_and(|total| total >= self.config.min_segment_size_bytes.saturating_mul(2))
-            && self.config.max_segments_per_download > 1;
+            && probe.total_size.is_some_and(|total| {
+                total >= self.config.min_segment_size_bytes.saturating_mul(2)
+            })
+            && max_connections > 1;
         let outcome = if segmented {
-            self.run_segmented(handle, &probe).await?
+            match self.run_adaptive(handle, &probe, direct).await {
+                Err(HttpError::RangeNotSupported) => {
+                    // A server can advertise ranges on HEAD and ignore them on
+                    // GET. Never retain bytes written under a different
+                    // interpretation of the response; restart cleanly in
+                    // single-stream mode.
+                    self.reset_direct_file(handle).await?;
+                    let mut fallback = probe.clone();
+                    fallback.accept_ranges = false;
+                    {
+                        let mut task = handle.task.lock().await;
+                        task.resume.accept_ranges = false;
+                        task.resume.segments.clear();
+                        task.downloaded_bytes = 0;
+                    }
+                    self.run_single(handle, &fallback).await?
+                }
+                result => result?,
+            }
         } else {
             self.run_single(handle, &probe).await?
         };
@@ -543,15 +777,135 @@ impl HttpEngine {
         Ok(outcome)
     }
 
+    /// Select a durable destination without ever overwriting an unrelated
+    /// existing file. Legacy temporary files remain a recovery input, but all
+    /// newly created tasks use `final_path` and direct positioned writes.
+    async fn prepare_transfer(
+        &self,
+        handle: &Arc<TaskHandle>,
+        destination: &Path,
+    ) -> Result<bool, HttpError> {
+        let mut task = handle.task.lock().await;
+        if task.resume.final_path.is_some() {
+            task.resume.temp_path = None;
+            return Ok(true);
+        }
+        let legacy = task.resume.temp_path.is_some()
+            || (task.downloaded_bytes > 0 || !task.resume.segments.is_empty());
+        if legacy {
+            let temp = temp_path_for(&task.destination, &task.filename, &task.id.to_string());
+            task.resume.temp_path = Some(temp.to_string_lossy().into_owned());
+            if let Some(repository) = &self.repository {
+                let _ = repository.save_resume_metadata(&task).await;
+            }
+            return Ok(false);
+        }
+
+        let joined = safe_join(destination, &task.filename)
+            .unwrap_or_else(|| destination.join(sanitize_filename(&task.filename)));
+        // Reserve the name atomically. Checking Path::exists alone is racy:
+        // two tasks can otherwise select the same destination and write it
+        // concurrently. create_new leaves an empty owned file for recovery.
+        let final_path = loop {
+            let candidate = unique_final_path(&joined);
+            match OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .open(&candidate)
+                .await
+            {
+                Ok(file) => {
+                    file.sync_all()
+                        .await
+                        .map_err(|error| HttpError::Io(error.to_string()))?;
+                    drop(file);
+                    break candidate;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(HttpError::Io(error.to_string())),
+            }
+        };
+        task.destination = final_path
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| destination.to_path_buf());
+        task.filename = final_path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or(task.filename.clone());
+        task.resume.final_path = Some(final_path.to_string_lossy().into_owned());
+        task.resume.temp_path = None;
+        if let Some(repository) = &self.repository {
+            let _ = repository.save_resume_metadata(&task).await;
+        }
+        Ok(true)
+    }
+
+    async fn reset_direct_file(&self, handle: &Arc<TaskHandle>) -> Result<(), HttpError> {
+        let (path, direct) = {
+            let task = handle.task.lock().await;
+            if let Some(path) = task.resume.final_path.as_ref() {
+                (PathBuf::from(path), true)
+            } else {
+                (
+                    temp_path_for(&task.destination, &task.filename, &task.id.to_string()),
+                    false,
+                )
+            }
+        };
+        if direct {
+            let file = open_owned_file(&path).await?;
+            file.set_len(0)
+                .await
+                .map_err(|error| HttpError::Io(error.to_string()))?;
+            file.sync_all()
+                .await
+                .map_err(|error| HttpError::Io(error.to_string()))?;
+        } else {
+            match tokio::fs::remove_file(&path).await {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(HttpError::Io(error.to_string())),
+            }
+        }
+        let mut task = handle.task.lock().await;
+        task.downloaded_bytes = 0;
+        task.resume.segments.clear();
+        if direct {
+            task.resume.temp_path = None;
+        } else {
+            // Keep the legacy recovery marker so this task remains on its
+            // compatibility path; the next run recreates the temporary file.
+            task.resume.temp_path = Some(path.to_string_lossy().into_owned());
+        }
+        task.updated_at = nexus_core::Timestamp::now();
+        if let Some(repository) = &self.repository {
+            let _ = repository.save_resume_metadata(&task).await;
+        }
+        Ok(())
+    }
+
     async fn finalize(&self, handle: &Arc<TaskHandle>) -> Result<(), HttpError> {
         self.set_status(handle, DownloadStatus::Initializing).await;
-        let (temp, final_path, total, downloaded) = {
+        let (temp, final_path, total, downloaded, direct, expected_sha256) = {
             let task = handle.task.lock().await;
             let temp = temp_path_for(&task.destination, &task.filename, &task.id.to_string());
-            let joined = safe_join(&task.destination, &task.filename)
-                .unwrap_or_else(|| task.destination.join(sanitize_filename(&task.filename)));
-            let final_path = unique_final_path(&joined);
-            (temp, final_path, task.total_size, task.downloaded_bytes)
+            let direct = task.resume.final_path.is_some();
+            let final_path = if let Some(path) = task.resume.final_path.as_ref() {
+                PathBuf::from(path)
+            } else {
+                let joined = safe_join(&task.destination, &task.filename)
+                    .unwrap_or_else(|| task.destination.join(sanitize_filename(&task.filename)));
+                unique_final_path(&joined)
+            };
+            (
+                temp,
+                final_path,
+                task.total_size,
+                task.downloaded_bytes,
+                direct,
+                task.resume.expected_sha256.clone(),
+            )
         };
         if total != 0 && downloaded != total {
             return Err(HttpError::SizeMismatch {
@@ -559,6 +913,7 @@ impl HttpEngine {
                 expected: total,
             });
         }
+        let sync_path = if direct { &final_path } else { &temp };
         // Open for writing, not reading: on Windows `sync_all` maps to
         // `FlushFileBuffers`, which requires a handle with GENERIC_WRITE
         // access. A read-only handle fails here with "Access is denied"
@@ -566,14 +921,29 @@ impl HttpEngine {
         // where fsync works on a read-only descriptor.
         let file = OpenOptions::new()
             .write(true)
-            .open(&temp)
+            .open(sync_path)
             .await
             .map_err(|error| HttpError::Io(error.to_string()))?;
         file.sync_all()
             .await
             .map_err(|error| HttpError::Io(error.to_string()))?;
         drop(file);
-        atomic_finalize(&temp, &final_path).map_err(|error| HttpError::Io(error.to_string()))?;
+        let actual_length = tokio::fs::metadata(sync_path)
+            .await
+            .map_err(|error| HttpError::Io(error.to_string()))?
+            .len();
+        if total != 0 && actual_length != total {
+            return Err(HttpError::SizeMismatch {
+                downloaded: actual_length,
+                expected: total,
+            });
+        }
+        self.verify_checksum(sync_path, expected_sha256.as_deref())
+            .await?;
+        if !direct {
+            atomic_finalize(&temp, &final_path)
+                .map_err(|error| HttpError::Io(error.to_string()))?;
+        }
         let mut task = handle.task.lock().await;
         task.destination = final_path
             .parent()
@@ -584,6 +954,37 @@ impl HttpEngine {
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or(task.filename.clone());
         task.resume.temp_path = None;
+        if direct {
+            task.resume.final_path = Some(final_path.to_string_lossy().into_owned());
+        }
+        Ok(())
+    }
+
+    async fn verify_checksum(&self, path: &Path, expected: Option<&str>) -> Result<(), HttpError> {
+        let Some(expected) = expected else {
+            return Ok(());
+        };
+        let mut file = tokio::fs::File::open(path)
+            .await
+            .map_err(|error| HttpError::Io(error.to_string()))?;
+        let mut hasher = Sha256::new();
+        let mut buffer = [0_u8; 64 * 1024];
+        loop {
+            let read = file
+                .read(&mut buffer)
+                .await
+                .map_err(|error| HttpError::Io(error.to_string()))?;
+            if read == 0 {
+                break;
+            }
+            hasher.update(&buffer[..read]);
+        }
+        let actual = hex::encode(hasher.finalize());
+        if !actual.eq_ignore_ascii_case(expected.trim()) {
+            return Err(HttpError::Integrity(format!(
+                "expected SHA-256 {expected}, computed {actual}"
+            )));
+        }
         Ok(())
     }
 
@@ -613,49 +1014,106 @@ impl HttpEngine {
         handle: &Arc<TaskHandle>,
         probe: &Probe,
     ) -> Result<RunOutcome, HttpError> {
-        let (url, temp, resume_from, total) = {
+        let (url, path, resume_from, total, direct, if_range) = {
             let task = handle.task.lock().await;
-            let temp = temp_path_for(&task.destination, &task.filename, &task.id.to_string());
+            let direct = task.resume.final_path.is_some();
+            let path = if let Some(path) = task.resume.final_path.as_ref() {
+                PathBuf::from(path)
+            } else {
+                temp_path_for(&task.destination, &task.filename, &task.id.to_string())
+            };
             let resume_from = if probe.accept_ranges {
                 task.downloaded_bytes
             } else {
                 0
             };
-            (task.source_uri.clone(), temp, resume_from, task.total_size)
+            let if_range = if probe.accept_ranges {
+                task.resume
+                    .strong_etag()
+                    .map(str::to_owned)
+                    .or_else(|| task.resume.last_modified.clone())
+            } else {
+                None
+            };
+            let url = task
+                .resume
+                .final_url
+                .clone()
+                .unwrap_or_else(|| task.source_uri.clone());
+            (
+                url,
+                path,
+                resume_from,
+                task.total_size,
+                direct,
+                if_range,
+            )
         };
-        // Validate the partial file before resuming into it.
-        let existing = tokio::fs::metadata(&temp).await.ok().map(|meta| meta.len());
-        let downloaded = match existing {
-            Some(len) if len == resume_from => resume_from,
-            Some(len) if len < resume_from => len,
-            Some(_) => 0,
-            None => 0,
+        let global_permit = tokio::select! {
+            permit = self.worker_slots.clone().acquire() => permit,
+            _ = handle.control.stopped() => return Ok(stopped_run_outcome(handle)),
+        };
+        let mut global_permit = Some(global_permit);
+        // A direct single-stream file is not preallocated: its length is a
+        // useful cross-check, while the persisted offset remains authoritative
+        // after a crash between a write and its checkpoint.
+        let existing = tokio::fs::metadata(&path).await.ok().map(|meta| meta.len());
+        let downloaded = if direct {
+            match existing {
+                Some(len) if len >= resume_from => resume_from,
+                Some(len) => len.min(resume_from),
+                None => 0,
+            }
+        } else {
+            match existing {
+                Some(len) if len == resume_from => resume_from,
+                Some(len) if len < resume_from => len,
+                Some(_) => 0,
+                None => 0,
+            }
         };
         if downloaded == 0 {
-            // A missing, oversized, or otherwise inconsistent partial file is
-            // never appended to. Remove it even when saved progress was zero;
-            // otherwise a short replacement download could retain stale bytes.
-            let _ = tokio::fs::remove_file(&temp).await;
+            // Never append to a missing, oversized, or inconsistent partial
+            // file. Direct paths are task-owned unique destinations and must
+            // remain reserved; legacy temporary files can be removed.
+            reset_partial_file(&path, direct).await?;
+            let mut task = handle.task.lock().await;
+            task.downloaded_bytes = 0;
+            task.resume.segments.clear();
         }
         let mut request = self.client.get(url.clone());
         if downloaded > 0 {
             request = request.header("Range", format!("bytes={downloaded}-"));
+            if let Some(validator) = if_range.as_ref() {
+                request = request.header("If-Range", validator.clone());
+            }
         }
         if let Ok(parsed) = validate_url(&url)
             && let Some(password) = parsed.password()
         {
             request = request.basic_auth(parsed.username(), Some(password));
         }
-        let mut response = request
-            .send()
-            .await
+        let response_result = tokio::select! {
+            result = request.send() => result,
+            _ = handle.control.stopped() => return Ok(stopped_run_outcome(handle)),
+        };
+        let mut response = response_result
             .map_err(|error| HttpError::Network(error.to_string()))?;
         let status = response.status();
-        if status.as_u16() == 416 {
-            let _ = tokio::fs::remove_file(&temp).await;
+        if status.as_u16() == 416 && downloaded > 0 {
+            reset_partial_file(&path, direct).await?;
+            drop(global_permit.take());
             return Box::pin(self.run_single_fresh(handle, probe)).await;
         }
-        if status.is_client_error() || status.is_server_error() {
+        if status.as_u16() == 416 {
+            return Err(HttpError::HttpStatus {
+                status: status.as_u16(),
+                url: redacted_url(&validate_url(&url).unwrap_or_else(|_| {
+                    Url::parse("http://invalid/").expect("fallback URL is valid")
+                })),
+            });
+        }
+        if !status.is_success() {
             return Err(HttpError::HttpStatus {
                 status: status.as_u16(),
                 url: redacted_url(
@@ -665,17 +1123,36 @@ impl HttpEngine {
         }
         if downloaded > 0 {
             if status.as_u16() != 206 {
-                // Server ignored the range: restart from the beginning.
-                let _ = tokio::fs::remove_file(&temp).await;
+                // The server ignored If-Range/Range. Restart instead of
+                // appending a full representation to an older prefix.
+                reset_partial_file(&path, direct).await?;
+                drop(global_permit.take());
                 return Box::pin(self.run_single_fresh(handle, probe)).await;
             }
-            if let Some(header) = response
+            let header = response
                 .headers()
                 .get(reqwest::header::CONTENT_RANGE)
                 .and_then(|value| value.to_str().ok())
-            {
-                let range = parse_content_range(header)?;
-                validate_content_range(range, downloaded, total.saturating_sub(1), Some(total))?;
+                .ok_or_else(|| {
+                    HttpError::InvalidContentRange("206 response without Content-Range".to_owned())
+                })?;
+            let range = parse_content_range(header)?;
+            if total > 0 && range.total != Some(total) {
+                return Err(HttpError::InvalidContentRange(
+                    "206 response total does not match the probed size".to_owned(),
+                ));
+            }
+            let expected_end = if total > 0 { total - 1 } else { range.end };
+            validate_content_range(
+                range,
+                downloaded,
+                expected_end,
+                (total > 0).then_some(total),
+            )?;
+            if !response_validators_match(&response, if_range.as_ref()) {
+                reset_partial_file(&path, direct).await?;
+                drop(global_permit.take());
+                return Box::pin(self.run_single_fresh(handle, probe)).await;
             }
         } else if status.as_u16() == 206 {
             // A 206 response to an un-ranged request is invalid; validate
@@ -690,29 +1167,53 @@ impl HttpEngine {
                 ));
             };
             let range = parse_content_range(header)?;
-            validate_content_range(range, 0, range.end, range.total)?;
-            if range.start != 0 {
+            let response_total = range.total.ok_or_else(|| {
+                HttpError::InvalidContentRange(
+                    "206 response to an un-ranged request has no total size".to_owned(),
+                )
+            })?;
+            if range.start != 0 || range.end.checked_add(1) != Some(response_total) {
                 return Err(HttpError::InvalidContentRange(format!(
-                    "206 response starts at {} for an un-ranged request",
-                    range.start
+                    "206 response to an un-ranged request is not the complete representation"
                 )));
             }
+            validate_content_range(
+                range,
+                0,
+                response_total - 1,
+                Some(response_total),
+            )?;
         }
-        let total = parse_content_length(
+        let content_length = parse_content_length(
             response
                 .headers()
                 .get(reqwest::header::CONTENT_LENGTH)
                 .and_then(|value| value.to_str().ok()),
-        )
-        .map(|length| length + downloaded)
-        .or(Some(total))
-        .unwrap_or(total);
+        );
+        if let (Some(body_length), Some(expected_total)) =
+            (content_length, (total > 0).then_some(total))
+        {
+            let expected_body = if downloaded > 0 {
+                expected_total.saturating_sub(downloaded)
+            } else {
+                expected_total
+            };
+            if body_length != expected_body {
+                return Err(HttpError::InvalidContentRange(format!(
+                    "Content-Length {body_length} does not match expected body length {expected_body}"
+                )));
+            }
+        }
+        let total = content_length
+            .map(|length| length.saturating_add(downloaded))
+            .or(Some(total))
+            .unwrap_or(total);
         {
             let mut task = handle.task.lock().await;
             task.total_size = total;
             task.downloaded_bytes = downloaded;
         }
-        self.stream_into_file(handle, &mut response, &temp, downloaded, total)
+        self.stream_into_file(handle, &mut response, &path, downloaded, total, direct)
             .await
     }
 
@@ -739,14 +1240,35 @@ impl HttpEngine {
         temp: &Path,
         start: u64,
         total: u64,
+        direct: bool,
     ) -> Result<RunOutcome, HttpError> {
-        let mut file = OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(false)
-            .open(temp)
+        let mut file = if direct {
+            open_owned_file(temp).await?
+        } else {
+            OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(false)
+                .open(temp)
+                .await
+                .map_err(|error| HttpError::Io(error.to_string()))?
+        };
+        let length = file
+            .metadata()
             .await
-            .map_err(|error| HttpError::Io(error.to_string()))?;
+            .map_err(|error| HttpError::Io(error.to_string()))?
+            .len();
+        if length < start {
+            return Err(HttpError::Network(format!(
+                "partial file length {length} is behind checkpoint {start}"
+            )));
+        }
+        if total != 0 && start > total {
+            return Err(HttpError::SizeMismatch {
+                downloaded: start,
+                expected: total,
+            });
+        }
         file.seek(SeekFrom::Start(start))
             .await
             .map_err(|error| HttpError::Io(error.to_string()))?;
@@ -762,6 +1284,7 @@ impl HttpEngine {
         let mut since_flush: u64 = 0;
         loop {
             if handle.control.cancel.load(Ordering::SeqCst) {
+                let _ = file.sync_all().await;
                 self.cleanup_temp(handle).await;
                 return Ok(RunOutcome::Cancelled);
             }
@@ -772,21 +1295,67 @@ impl HttpEngine {
                 self.persist_progress(handle, downloaded, total).await;
                 return Ok(RunOutcome::Paused);
             }
-            let chunk = response
-                .chunk()
-                .await
-                .map_err(|error| HttpError::Network(error.to_string()))?;
-            let Some(chunk) = chunk else { break };
+            let chunk_result = tokio::select! {
+                result = response.chunk() => result,
+                _ = handle.control.stopped() => {
+                    let _ = file.sync_all().await;
+                    self.persist_progress(handle, downloaded, total).await;
+                    return Ok(stopped_run_outcome(handle));
+                }
+            };
+            let chunk = match chunk_result {
+                Ok(Some(chunk)) => chunk,
+                Ok(None) => break,
+                Err(error) => {
+                    let _ = file.sync_all().await;
+                    self.persist_progress(handle, downloaded, total).await;
+                    return Err(HttpError::Network(error.to_string()));
+                }
+            };
             if chunk.is_empty() {
                 continue;
             }
-            self.acquire_chunk_limits(handle, chunk.len() as u64).await;
-            file.write_all(&chunk)
-                .await
-                .map_err(|error| HttpError::Io(error.to_string()))?;
-            downloaded = downloaded.saturating_add(chunk.len() as u64);
-            tracker.record(chunk.len() as u64);
-            since_flush += chunk.len() as u64;
+            let allowed = if total == 0 {
+                chunk.len()
+            } else {
+                usize::try_from(total.saturating_sub(downloaded))
+                    .unwrap_or(usize::MAX)
+                    .min(chunk.len())
+            };
+            if allowed == 0 {
+                file.sync_all()
+                    .await
+                    .map_err(|error| HttpError::Io(error.to_string()))?;
+                self.persist_progress(handle, downloaded, total).await;
+                return Err(HttpError::SizeMismatch {
+                    downloaded,
+                    expected: total,
+                });
+            }
+            self.acquire_chunk_limits(handle, allowed as u64).await;
+            if let Err(error) = file.write_all(&chunk[..allowed]).await {
+                let _ = file.sync_all().await;
+                self.persist_progress(handle, downloaded, total).await;
+                return Err(HttpError::Io(error.to_string()));
+            }
+            downloaded = downloaded.saturating_add(allowed as u64);
+            {
+                let mut task = handle.task.lock().await;
+                task.downloaded_bytes = downloaded;
+                task.total_size = total;
+            }
+            tracker.record(allowed as u64);
+            since_flush = since_flush.saturating_add(allowed as u64);
+            if allowed < chunk.len() {
+                file.sync_all()
+                    .await
+                    .map_err(|error| HttpError::Io(error.to_string()))?;
+                self.persist_progress(handle, downloaded, total).await;
+                return Err(HttpError::SizeMismatch {
+                    downloaded,
+                    expected: total,
+                });
+            }
             if since_flush >= 1_048_576 {
                 file.flush()
                     .await
@@ -799,6 +1368,9 @@ impl HttpEngine {
                 last_emit = Instant::now();
             }
             if last_persist.elapsed() >= PERSIST_INTERVAL {
+                file.sync_all()
+                    .await
+                    .map_err(|error| HttpError::Io(error.to_string()))?;
                 self.persist_progress(handle, downloaded, total).await;
                 last_persist = Instant::now();
             }
@@ -811,10 +1383,9 @@ impl HttpEngine {
         self.emit_progress(handle, downloaded, total, &tracker)
             .await;
         if total != 0 && downloaded < total {
-            return Err(HttpError::SizeMismatch {
-                downloaded,
-                expected: total,
-            });
+            return Err(HttpError::Network(format!(
+                "short response: downloaded {downloaded} of {total} bytes"
+            )));
         }
         if total != 0 && downloaded > total {
             return Err(HttpError::SizeMismatch {
@@ -825,279 +1396,667 @@ impl HttpEngine {
         Ok(RunOutcome::Completed)
     }
 
-    async fn run_segmented(
+    async fn run_adaptive(
         &self,
         handle: &Arc<TaskHandle>,
         probe: &Probe,
+        direct: bool,
     ) -> Result<RunOutcome, HttpError> {
-        let total = probe.total_size.ok_or(HttpError::RangeNotSupported)?;
-        let (url, temp) = {
-            let mut task = handle.task.lock().await;
-            if task.resume.segments.is_empty()
-                || task.resume.segments.iter().map(Segment::len).sum::<u64>() != total
-            {
-                task.resume.segments = segment_boundaries(
-                    total,
-                    self.dynamic
-                        .max_segments_per_download
-                        .load(Ordering::SeqCst),
-                    self.config.min_segment_size_bytes,
-                );
-            }
-            let temp = temp_path_for(&task.destination, &task.filename, &task.id.to_string());
-            (task.source_uri.clone(), temp)
+        let (url, path, total, mut segments, saved_limit) = {
+            let task = handle.task.lock().await;
+            let total = probe.total_size.unwrap_or(task.total_size);
+            let path = if direct {
+                task
+                    .resume
+                    .final_path
+                    .as_ref()
+                    .map(PathBuf::from)
+                    .ok_or(HttpError::RangeNotSupported)?
+            } else {
+                temp_path_for(&task.destination, &task.filename, &task.id.to_string())
+            };
+            let url = task
+                .resume
+                .final_url
+                .clone()
+                .unwrap_or_else(|| task.source_uri.clone());
+            (
+                url,
+                path,
+                total,
+                task.resume.segments.clone(),
+                task.resume.server_connection_limit,
+            )
         };
-        // Preallocate the temp file so segment writers can seek freely.
-        {
-            let file = OpenOptions::new()
-                .create(true)
-                .write(true)
-                .truncate(false)
-                .open(&temp)
-                .await
-                .map_err(|error| HttpError::Io(error.to_string()))?;
-            file.set_len(total)
-                .await
-                .map_err(|error| HttpError::Io(error.to_string()))?;
-            file.sync_all()
-                .await
-                .map_err(|error| HttpError::Io(error.to_string()))?;
-            drop(file);
+        if total == 0 {
+            return self.run_single(handle, probe).await;
         }
-        let segments: Vec<Segment> = handle.task.lock().await.resume.segments.clone();
+        let max_connections = self
+            .dynamic
+            .max_segments_per_download
+            .load(Ordering::SeqCst)
+            .min(32)
+            .max(1);
+        if segments.is_empty() || !SegmentTable::new(segments.clone()).covers(total) {
+            segments = segment_boundaries(
+                total,
+                max_connections,
+                self.config.min_segment_size_bytes,
+            );
+        }
         if segments.is_empty() {
             return self.run_single(handle, probe).await;
         }
-        let downloaded_total = Arc::new(AtomicU64::new(
-            segments
-                .iter()
-                .map(|segment| segment.downloaded_bytes)
-                .sum(),
-        ));
-        let segment_semaphore = Arc::new(Semaphore::new(
-            usize::try_from(self.config.max_segments_per_download)
-                .unwrap_or(4)
-                .max(1),
-        ));
-        // JoinSet aborts outstanding segment writers if this parent task is
-        // cancelled during shutdown or another segment fails.
-        let mut joins = tokio::task::JoinSet::new();
-        for segment in segments {
-            if segment.is_complete() {
-                continue;
-            }
-            let permit = segment_semaphore
-                .clone()
-                .acquire_owned()
+        let host = host_key(&url)?;
+        let shared_limit = self.host_limits.limit(&host);
+        let server_limit = match (saved_limit, shared_limit) {
+            (Some(saved), Some(shared)) => Some(saved.min(shared)),
+            (Some(saved), None) => Some(saved),
+            (None, shared) => shared,
+        };
+        if let Some(limit) = server_limit {
+            self.host_limits.set_limit(&host, limit);
+        }
+        let adaptive = self.dynamic.adaptive_connections.load(Ordering::SeqCst);
+        let mut controller = AdaptiveController::new(max_connections, adaptive);
+        if let Some(limit) = server_limit {
+            controller.set_max(limit);
+        }
+        let table = SegmentTable::new(segments);
+        if !table.covers(total) {
+            return Err(HttpError::InvalidContentRange(
+                "saved segments do not cover the expected file".to_owned(),
+            ));
+        }
+        let shared = Arc::new(AdaptiveShared::new(table, controller, server_limit));
+
+        // Preallocate only the segmented direct file. A length mismatch means
+        // the previous checkpoint cannot be trusted (for example, a crash
+        // during preallocation), so restart the range partition safely.
+        let file = open_owned_file(&path).await?;
+        let length = file
+            .metadata()
+            .await
+            .map_err(|error| HttpError::Io(error.to_string()))?
+            .len();
+        if length != total {
+            file.set_len(total)
                 .await
-                .map_err(|_| HttpError::Cancelled)?;
+                .map_err(|error| HttpError::Io(error.to_string()))?;
+            // A crash during preallocation can leave a file whose length no
+            // longer proves which bytes were checkpointed. Discard all range
+            // progress rather than carrying it into a new partition.
+            let fresh = SegmentTable::new(segment_boundaries(
+                total,
+                max_connections,
+                self.config.min_segment_size_bytes,
+            ));
+            if fresh.snapshot().is_empty() || !fresh.covers(total) {
+                return Err(HttpError::RangeNotSupported);
+            }
+            *shared.table.lock().await = fresh;
+        }
+        file.sync_all()
+            .await
+            .map_err(|error| HttpError::Io(error.to_string()))?;
+        drop(file);
+        {
+            let segments = shared.table.lock().await.snapshot();
+            let downloaded = shared.table.lock().await.total_downloaded();
+            let mut task = handle.task.lock().await;
+            task.resume.segments = segments;
+            task.downloaded_bytes = downloaded;
+            task.resume.server_connection_limit = shared.host_limit();
+            task.updated_at = nexus_core::Timestamp::now();
+        }
+        self.persist_adaptive(handle, &shared).await?;
+
+        let probe = Arc::new(probe.clone());
+        let mut joins = tokio::task::JoinSet::new();
+        for worker_id in 0..max_connections {
             let engine = self.clone_for_segment();
             let handle = handle.clone();
+            let shared = shared.clone();
+            let probe = probe.clone();
             let url = url.clone();
-            let temp = temp.clone();
-            let downloaded_total = downloaded_total.clone();
+            let path = path.clone();
+            let host = host.clone();
             joins.spawn(async move {
-                let result = engine
-                    .download_segment(&handle, &url, &temp, segment, total, &downloaded_total)
-                    .await;
-                drop(permit);
-                result
+                engine
+                    .adaptive_worker(
+                        handle,
+                        shared,
+                        probe.as_ref(),
+                        &url,
+                        &path,
+                        &host,
+                        total,
+                        worker_id,
+                    )
+                    .await
             });
         }
+
         let mut outcome = RunOutcome::Completed;
         while let Some(join) = joins.join_next().await {
             match join {
-                Ok(Ok(segment_outcome)) => {
-                    if matches!(segment_outcome, RunOutcome::Paused) {
+                Ok(Ok(RunOutcome::Completed)) => {}
+                Ok(Ok(RunOutcome::Paused)) => {
+                    if matches!(&outcome, RunOutcome::Completed) {
                         outcome = RunOutcome::Paused;
-                    } else if matches!(segment_outcome, RunOutcome::Cancelled) {
-                        outcome = RunOutcome::Cancelled;
                     }
                 }
-                Ok(Err(error)) => return Err(error),
+                Ok(Ok(RunOutcome::Cancelled)) => outcome = RunOutcome::Cancelled,
+                Ok(Ok(RunOutcome::Failed(error))) => {
+                    joins.abort_all();
+                    while joins.join_next().await.is_some() {}
+                    let _ = self.persist_adaptive(handle, &shared).await;
+                    return Err(error);
+                }
+                Ok(Err(error)) => {
+                    joins.abort_all();
+                    while joins.join_next().await.is_some() {}
+                    let _ = self.persist_adaptive(handle, &shared).await;
+                    return Err(error);
+                }
                 Err(error) => {
-                    return Err(HttpError::Network(format!("segment task failed: {error}")));
+                    joins.abort_all();
+                    while joins.join_next().await.is_some() {}
+                    let _ = self.persist_adaptive(handle, &shared).await;
+                    return Err(HttpError::Network(format!(
+                        "adaptive worker failed: {error}"
+                    )));
                 }
             }
         }
-        if matches!(outcome, RunOutcome::Completed) {
-            let downloaded = downloaded_total.load(Ordering::SeqCst);
-            self.persist_progress(handle, downloaded, total).await;
-            if downloaded != total {
-                return Err(HttpError::SizeMismatch {
-                    downloaded,
-                    expected: total,
-                });
+        if !matches!(outcome, RunOutcome::Completed) {
+            self.persist_adaptive(handle, &shared).await?;
+            return Ok(outcome);
+        }
+        let (complete, covers, downloaded) = {
+            let table = shared.table.lock().await;
+            (
+                table.all_complete(),
+                table.covers(total),
+                table.total_downloaded(),
+            )
+        };
+        if !complete || !covers || downloaded != total {
+            return Err(HttpError::SizeMismatch {
+                downloaded,
+                expected: total,
+            });
+        }
+        self.persist_adaptive(handle, &shared).await?;
+        self.emit_adaptive_progress(handle, &shared).await;
+        Ok(RunOutcome::Completed)
+    }
+
+    async fn adaptive_worker(
+        &self,
+        handle: Arc<TaskHandle>,
+        shared: Arc<AdaptiveShared>,
+        probe: &Probe,
+        url: &str,
+        path: &Path,
+        host: &str,
+        total: u64,
+        worker_id: u32,
+    ) -> Result<RunOutcome, HttpError> {
+        let mut tracker = SpeedTracker::default();
+        loop {
+            if handle.control.cancel.load(Ordering::SeqCst) {
+                return Ok(RunOutcome::Cancelled);
+            }
+            if handle.control.pause.load(Ordering::SeqCst) {
+                return Ok(RunOutcome::Paused);
+            }
+            let (complete, downloaded) = {
+                let table = shared.table.lock().await;
+                (table.all_complete(), table.total_downloaded())
+            };
+            if complete {
+                return Ok(RunOutcome::Completed);
+            }
+            shared.observe(downloaded);
+            if !shared.budget.try_enter() {
+                Self::wait_for_adaptive_change(&handle, &shared).await;
+                continue;
+            }
+            let assignment = shared
+                .table
+                .lock()
+                .await
+                .claim(worker_id, self.config.min_segment_size_bytes);
+            let Some(segment) = assignment else {
+                shared.budget.exit();
+                Self::wait_for_adaptive_change(&handle, &shared).await;
+                continue;
+            };
+            let result = self
+                .download_adaptive_assignment(
+                    &handle,
+                    &shared,
+                    probe,
+                    url,
+                    path,
+                    host,
+                    total,
+                    segment,
+                    worker_id,
+                    &mut tracker,
+                )
+                .await;
+            shared.budget.exit();
+            match result {
+                Ok(AdaptiveAssignmentOutcome::Complete) => {
+                    shared.table.lock().await.complete(segment.index, worker_id);
+                    self.sync_adaptive_task(&handle, &shared).await;
+                }
+                Ok(AdaptiveAssignmentOutcome::Split) => {
+                    shared.table.lock().await.release(worker_id);
+                    self.sync_adaptive_task(&handle, &shared).await;
+                }
+                Ok(AdaptiveAssignmentOutcome::Paused) => {
+                    shared.table.lock().await.release(worker_id);
+                    self.persist_adaptive(&handle, &shared).await?;
+                    return Ok(RunOutcome::Paused);
+                }
+                Ok(AdaptiveAssignmentOutcome::Cancelled) => {
+                    shared.table.lock().await.release(worker_id);
+                    self.persist_adaptive(&handle, &shared).await?;
+                    return Ok(RunOutcome::Cancelled);
+                }
+                Err(error) => {
+                    let retry = {
+                        let mut table = shared.table.lock().await;
+                        table.release(worker_id);
+                        if !error.is_retryable() {
+                            None
+                        } else {
+                            let count = table
+                                .record_retry(segment.index)
+                                .unwrap_or(segment.retry_count.saturating_add(1));
+                            let max_retries = self.dynamic.max_retries.load(Ordering::SeqCst);
+                            if count > max_retries {
+                                None
+                            } else {
+                                let policy = RetryPolicy::new(
+                                    max_retries,
+                                    Duration::from_millis(
+                                        self.dynamic
+                                            .retry_base_delay_ms
+                                            .load(Ordering::SeqCst)
+                                            .max(1),
+                                    ),
+                                    Duration::from_secs(30),
+                                );
+                                let mut delay = policy
+                                    .delay_before(count.saturating_sub(1))
+                                    .unwrap_or(Duration::from_millis(1));
+                                if let Some(host_delay) = self.host_limits.retry_delay(host) {
+                                    delay = delay.max(host_delay);
+                                }
+                                table.defer(segment.index, delay);
+                                Some(delay)
+                            }
+                        }
+                    };
+                    let _ = self.persist_adaptive(&handle, &shared).await;
+                    if retry.is_some() {
+                        continue;
+                    }
+                    return Err(error);
+                }
             }
         }
-        Ok(outcome)
+    }
+
+    async fn download_adaptive_assignment(
+        &self,
+        handle: &Arc<TaskHandle>,
+        shared: &Arc<AdaptiveShared>,
+        probe: &Probe,
+        url: &str,
+        path: &Path,
+        host: &str,
+        total: u64,
+        assignment: Segment,
+        worker_id: u32,
+        tracker: &mut SpeedTracker,
+    ) -> Result<AdaptiveAssignmentOutcome, HttpError> {
+        let start = assignment.next_offset();
+        let end = assignment.end;
+        let validator = probe
+            .etag
+            .as_deref()
+            .filter(|etag| !etag.trim_start().starts_with("W/"))
+            .or(probe.last_modified.as_deref())
+            .map(str::to_owned);
+        let mut request = self
+            .client
+            .get(url)
+            .header("Range", format!("bytes={start}-{end}"));
+        if let Some(validator) = validator.as_ref() {
+            request = request.header("If-Range", validator.clone());
+        }
+        if let Ok(parsed) = validate_url(url)
+            && let Some(password) = parsed.password()
+        {
+            request = request.basic_auth(parsed.username(), Some(password));
+        }
+
+        let _global_permit: GlobalConnectionPermit = tokio::select! {
+            permit = self.worker_slots.clone().acquire() => permit,
+            _ = handle.control.stopped() => {
+                return Ok(stopped_assignment(handle));
+            }
+        };
+        let _host_permit: HostPermit = tokio::select! {
+            permit = self.host_limits.acquire(host.to_owned(), shared.budget.target()).await => permit,
+            _ = handle.control.stopped() => {
+                return Ok(stopped_assignment(handle));
+            }
+        };
+        let response_result = tokio::select! {
+            result = request.send() => result,
+            _ = handle.control.stopped() => return Ok(stopped_assignment(handle)),
+        };
+        let mut response = match response_result {
+            Ok(response) => response,
+            Err(error) => {
+                if worker_id != 0 && error.is_connect() {
+                    let limit = self.host_limits.reject(host, None);
+                    shared.set_host_limit(limit);
+                }
+                return Err(HttpError::Network(error.to_string()));
+            }
+        };
+        let status = response.status();
+        if matches!(status.as_u16(), 403 | 429 | 503) && worker_id != 0 {
+            let limit = self
+                .host_limits
+                .reject(host, retry_after(&response));
+            shared.set_host_limit(limit);
+        }
+        if status.as_u16() == 200 || status.as_u16() == 416 {
+            return Err(HttpError::RangeNotSupported);
+        }
+        if status.as_u16() == 403 {
+            return Err(HttpError::ConnectionRejected {
+                status: status.as_u16(),
+                url: redacted_url(&validate_url(url).unwrap_or_else(|_| {
+                    Url::parse("http://invalid/").expect("fallback URL is valid")
+                })),
+            });
+        }
+        if status.as_u16() != 206 {
+            return Err(HttpError::HttpStatus {
+                status: status.as_u16(),
+                url: redacted_url(
+                    &validate_url(url).unwrap_or_else(|_| Url::parse("http://invalid/").unwrap()),
+                ),
+            });
+        }
+        let header = response
+            .headers()
+            .get(reqwest::header::CONTENT_RANGE)
+            .and_then(|value| value.to_str().ok())
+            .ok_or_else(|| {
+                HttpError::InvalidContentRange("206 response without Content-Range".to_owned())
+            })?;
+        let range = parse_content_range(header)?;
+        if range.total != Some(total) {
+            return Err(HttpError::InvalidContentRange(
+                "206 response total does not match the expected size".to_owned(),
+            ));
+        }
+        validate_content_range(range, start, end, Some(total))?;
+        if let Some(length) = parse_content_length(
+            response
+                .headers()
+                .get(reqwest::header::CONTENT_LENGTH)
+                .and_then(|value| value.to_str().ok()),
+        ) && length != assignment.remaining()
+        {
+            return Err(HttpError::InvalidContentRange(format!(
+                "partial response length {length} does not match requested range {}",
+                assignment.remaining()
+            )));
+        }
+        if !response_validators_match(&response, validator.as_deref()) {
+            return Err(HttpError::ResourceChanged);
+        }
+
+        let mut file = open_owned_file(path).await?;
+        let mut downloaded = assignment.downloaded_bytes;
+        let mut position = start;
+        let mut last_emit = Instant::now();
+        let mut last_persist = Instant::now();
+        let mut since_flush = 0_u64;
+        loop {
+            if handle.control.cancel.load(Ordering::SeqCst) {
+                let _ = file.sync_all().await;
+                let _ = self.persist_adaptive(handle, shared).await;
+                return Ok(AdaptiveAssignmentOutcome::Cancelled);
+            }
+            if handle.control.pause.load(Ordering::SeqCst) {
+                let _ = file.sync_all().await;
+                let _ = self.persist_adaptive(handle, shared).await;
+                return Ok(AdaptiveAssignmentOutcome::Paused);
+            }
+            let (window, complete) = {
+                let table = shared.table.lock().await;
+                let complete = table
+                    .snapshot()
+                    .into_iter()
+                    .find(|segment| segment.index == assignment.index)
+                    .is_some_and(|segment| segment.is_complete());
+                (table.write_window(assignment.index, worker_id), complete)
+            };
+            if complete {
+                file.sync_all()
+                    .await
+                    .map_err(|error| HttpError::Io(error.to_string()))?;
+                return Ok(AdaptiveAssignmentOutcome::Complete);
+            }
+            let Some((offset, _)) = window else {
+                return Ok(AdaptiveAssignmentOutcome::Split);
+            };
+            if offset != position {
+                return Ok(AdaptiveAssignmentOutcome::Split);
+            }
+            let chunk_result = tokio::select! {
+                result = response.chunk() => result,
+                _ = handle.control.stopped() => {
+                    let _ = file.sync_all().await;
+                    let _ = self.persist_adaptive(handle, shared).await;
+                    return Ok(stopped_assignment(handle));
+                }
+            };
+            let chunk = match chunk_result {
+                Ok(Some(chunk)) => chunk,
+                Ok(None) => break,
+                Err(error) => {
+                    let _ = file.sync_all().await;
+                    let _ = self.persist_adaptive(handle, shared).await;
+                    return Err(HttpError::Network(error.to_string()));
+                }
+            };
+            if chunk.is_empty() {
+                continue;
+            }
+            self.acquire_chunk_limits(handle, chunk.len() as u64).await;
+            let (progress, allowed) = {
+                let _write_gate = shared.write_gate.lock().await;
+                let current_end = {
+                    let mut table = shared.table.lock().await;
+                    match table.begin_write(assignment.index, worker_id, position) {
+                        Some(end) => end,
+                        None => return Ok(AdaptiveAssignmentOutcome::Split),
+                    }
+                };
+                let available = current_end.saturating_sub(offset).saturating_add(1);
+                let allowed = usize::try_from(available)
+                    .unwrap_or(usize::MAX)
+                    .min(chunk.len());
+                if allowed == 0 {
+                    return Ok(AdaptiveAssignmentOutcome::Split);
+                }
+                if let Err(error) = file.seek(SeekFrom::Start(offset)).await {
+                    return Err(HttpError::Io(error.to_string()));
+                }
+                if let Err(error) = file.write_all(&chunk[..allowed]).await {
+                    return Err(HttpError::Io(error.to_string()));
+                }
+                downloaded = downloaded.saturating_add(allowed as u64);
+                position = position.saturating_add(allowed as u64);
+                tracker.record(allowed as u64);
+                shared.tracker.lock().await.record(allowed as u64);
+                since_flush = since_flush.saturating_add(allowed as u64);
+                let speed = tracker.bytes_per_second();
+                let progress = shared.table.lock().await.record_progress(
+                    assignment.index,
+                    worker_id,
+                    downloaded,
+                    speed,
+                );
+                (progress, allowed)
+            };
+            let Some(total_downloaded) = progress else {
+                return Ok(AdaptiveAssignmentOutcome::Split);
+            };
+            shared.observe(total_downloaded);
+            if last_emit.elapsed() >= PROGRESS_INTERVAL {
+                self.sync_adaptive_task(handle, shared).await;
+                self.emit_adaptive_progress(handle, shared).await;
+                last_emit = Instant::now();
+            }
+            if since_flush >= 1_048_576 || last_persist.elapsed() >= PERSIST_INTERVAL {
+                file.sync_all()
+                    .await
+                    .map_err(|error| HttpError::Io(error.to_string()))?;
+                self.persist_adaptive(handle, shared).await?;
+                since_flush = 0;
+                last_persist = Instant::now();
+            }
+            let complete = shared
+                .table
+                .lock()
+                .await
+                .snapshot()
+                .into_iter()
+                .find(|segment| segment.index == assignment.index)
+                .is_some_and(|segment| segment.is_complete());
+            if complete {
+                file.sync_all()
+                    .await
+                    .map_err(|error| HttpError::Io(error.to_string()))?;
+                return Ok(AdaptiveAssignmentOutcome::Complete);
+            }
+            if allowed < chunk.len() {
+                // The victim's range was shrunk after this response arrived.
+                // Extra bytes are discarded; the new suffix owner will fetch
+                // them, so no overlap or gap is introduced.
+                return Ok(AdaptiveAssignmentOutcome::Split);
+            }
+        }
+        file.sync_all()
+            .await
+            .map_err(|error| HttpError::Io(error.to_string()))?;
+        let (complete, downloaded_total) = {
+            let table = shared.table.lock().await;
+            let complete = table
+                .snapshot()
+                .into_iter()
+                .find(|segment| segment.index == assignment.index)
+                .is_some_and(|segment| segment.is_complete());
+            (complete, table.total_downloaded())
+        };
+        if complete {
+            return Ok(AdaptiveAssignmentOutcome::Complete);
+        }
+        let _ = self.persist_adaptive(handle, shared).await;
+        Err(HttpError::Network(format!(
+            "short range response: downloaded {downloaded_total} of {total} bytes"
+        )))
+    }
+
+    async fn sync_adaptive_task(&self, handle: &Arc<TaskHandle>, shared: &AdaptiveShared) {
+        let (segments, downloaded) = {
+            let table = shared.table.lock().await;
+            (table.snapshot(), table.total_downloaded())
+        };
+        let mut task = handle.task.lock().await;
+        task.resume.segments = segments;
+        task.downloaded_bytes = downloaded;
+        task.resume.server_connection_limit = shared.host_limit();
+        task.updated_at = nexus_core::Timestamp::now();
+    }
+
+    async fn persist_adaptive(
+        &self,
+        handle: &Arc<TaskHandle>,
+        shared: &AdaptiveShared,
+    ) -> Result<(), HttpError> {
+        let (path, expected_total) = {
+            let task = handle.task.lock().await;
+            let path = if let Some(path) = task.resume.final_path.as_ref() {
+                PathBuf::from(path)
+            } else {
+                temp_path_for(&task.destination, &task.filename, &task.id.to_string())
+            };
+            (path, task.total_size)
+        };
+        let _checkpoint = handle.checkpoint.lock().await;
+        let _write_gate = shared.write_gate.lock().await;
+        let file = open_owned_file(&path).await?;
+        let length = file
+            .metadata()
+            .await
+            .map_err(|error| HttpError::Io(error.to_string()))?
+            .len();
+        if expected_total != 0 && length != expected_total {
+            return Err(HttpError::ResourceChanged);
+        }
+        file.sync_all()
+            .await
+            .map_err(|error| HttpError::Io(error.to_string()))?;
+        drop(file);
+        self.sync_adaptive_task(handle, shared).await;
+        let task = handle.task.lock().await;
+        if let Some(repository) = &self.repository {
+            repository
+                .save_resume_metadata(&task)
+                .await
+                .map_err(|error| HttpError::Io(error.to_string()))?;
+        }
+        Ok(())
+    }
+
+    async fn emit_adaptive_progress(&self, handle: &Arc<TaskHandle>, shared: &AdaptiveShared) {
+        let (downloaded, total) = {
+            let downloaded = shared.table.lock().await.total_downloaded();
+            let total = handle.task.lock().await.total_size;
+            (downloaded, total)
+        };
+        let tracker = shared.tracker.lock().await;
+        self.emit_progress(handle, downloaded, total, &tracker)
+            .await;
+    }
+
+    async fn wait_for_adaptive_change(handle: &TaskHandle, shared: &AdaptiveShared) {
+        tokio::select! {
+            _ = handle.control.stopped() => {}
+            _ = shared.budget.changed.notified() => {}
+            _ = tokio::time::sleep(Duration::from_millis(50)) => {}
+        }
     }
 
     fn clone_for_segment(&self) -> Arc<Self> {
         self.this
             .upgrade()
             .expect("HttpEngine is always constructed inside an Arc")
-    }
-
-    async fn download_segment(
-        &self,
-        handle: &Arc<TaskHandle>,
-        url: &str,
-        temp: &Path,
-        mut segment: Segment,
-        total: u64,
-        downloaded_total: &Arc<AtomicU64>,
-    ) -> Result<RunOutcome, HttpError> {
-        let policy = RetryPolicy::new(
-            self.dynamic.max_retries.load(Ordering::SeqCst),
-            Duration::from_millis(
-                self.dynamic
-                    .retry_base_delay_ms
-                    .load(Ordering::SeqCst)
-                    .max(1),
-            ),
-            Duration::from_secs(30),
-        );
-        let mut attempt: u32 = 0;
-        loop {
-            match self
-                .download_segment_once(handle, url, temp, segment, total, downloaded_total)
-                .await
-            {
-                Ok(outcome) => return Ok(outcome),
-                Err(error) => {
-                    if handle.control.cancel.load(Ordering::SeqCst) {
-                        return Ok(RunOutcome::Cancelled);
-                    }
-                    if handle.control.pause.load(Ordering::SeqCst) {
-                        return Ok(RunOutcome::Paused);
-                    }
-                    if !error.is_retryable() || policy.delay_before(attempt).is_none() {
-                        return Err(error);
-                    }
-                    let delay = policy.delay_before(attempt).unwrap_or_default();
-                    attempt += 1;
-                    tokio::time::sleep(delay).await;
-                    segment.downloaded_bytes = {
-                        let task = handle.task.lock().await;
-                        task.resume
-                            .segments
-                            .iter()
-                            .find(|candidate| candidate.index == segment.index)
-                            .map(|candidate| candidate.downloaded_bytes)
-                            .unwrap_or(segment.downloaded_bytes)
-                    };
-                }
-            }
-        }
-    }
-
-    async fn download_segment_once(
-        &self,
-        handle: &Arc<TaskHandle>,
-        url: &str,
-        temp: &Path,
-        segment: Segment,
-        total: u64,
-        downloaded_total: &Arc<AtomicU64>,
-    ) -> Result<RunOutcome, HttpError> {
-        let start = segment.next_offset();
-        let mut response = self
-            .client
-            .get(url)
-            .header("Range", format!("bytes={start}-{}", segment.end))
-            .send()
-            .await
-            .map_err(|error| HttpError::Network(error.to_string()))?;
-        if response.status().as_u16() != 206 {
-            return Err(HttpError::RangeNotSupported);
-        }
-        if let Some(header) = response
-            .headers()
-            .get(reqwest::header::CONTENT_RANGE)
-            .and_then(|value| value.to_str().ok())
-        {
-            let range = parse_content_range(header)?;
-            validate_content_range(range, start, segment.end, Some(total))?;
-        }
-        let mut file = OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(false)
-            .open(temp)
-            .await
-            .map_err(|error| HttpError::Io(error.to_string()))?;
-        file.seek(SeekFrom::Start(start))
-            .await
-            .map_err(|error| HttpError::Io(error.to_string()))?;
-        let mut downloaded = segment.downloaded_bytes;
-        loop {
-            if handle.control.cancel.load(Ordering::SeqCst) {
-                return Ok(RunOutcome::Cancelled);
-            }
-            if handle.control.pause.load(Ordering::SeqCst) {
-                file.sync_all()
-                    .await
-                    .map_err(|error| HttpError::Io(error.to_string()))?;
-                self.record_segment(handle, segment.index, downloaded).await;
-                return Ok(RunOutcome::Paused);
-            }
-            let chunk = response
-                .chunk()
-                .await
-                .map_err(|error| HttpError::Network(error.to_string()))?;
-            let Some(chunk) = chunk else { break };
-            if chunk.is_empty() {
-                continue;
-            }
-            self.acquire_chunk_limits(handle, chunk.len() as u64).await;
-            file.write_all(&chunk)
-                .await
-                .map_err(|error| HttpError::Io(error.to_string()))?;
-            downloaded = downloaded.saturating_add(chunk.len() as u64);
-            downloaded_total.fetch_add(chunk.len() as u64, Ordering::SeqCst);
-            self.record_segment(handle, segment.index, downloaded).await;
-        }
-        file.sync_all()
-            .await
-            .map_err(|error| HttpError::Io(error.to_string()))?;
-        Ok(RunOutcome::Completed)
-    }
-
-    async fn record_segment(&self, handle: &Arc<TaskHandle>, index: u32, downloaded: u64) {
-        let mut task = handle.task.lock().await;
-        let mut delta: u64 = 0;
-        if let Some(segment) = task
-            .resume
-            .segments
-            .iter_mut()
-            .find(|candidate| candidate.index == index)
-        {
-            delta = downloaded.saturating_sub(segment.downloaded_bytes);
-            segment.downloaded_bytes = downloaded;
-        }
-        task.downloaded_bytes = task.resume.total_segment_bytes();
-        task.updated_at = nexus_core::Timestamp::now();
-        let total = task.total_size;
-        let downloaded_total = task.downloaded_bytes;
-        let segment_complete = task
-            .resume
-            .segments
-            .iter()
-            .find(|candidate| candidate.index == index)
-            .is_some_and(Segment::is_complete);
-        drop(task);
-        if delta > 0 {
-            handle.tracker.lock().await.record(delta);
-        }
-        let mut last_emit = handle.last_progress_emit.lock().await;
-        if segment_complete || last_emit.elapsed() >= PROGRESS_INTERVAL {
-            *last_emit = Instant::now();
-            drop(last_emit);
-            let tracker = handle.tracker.lock().await;
-            self.emit_progress(handle, downloaded_total, total, &tracker)
-                .await;
-        }
     }
 
     async fn persist_progress(&self, handle: &Arc<TaskHandle>, downloaded: u64, total: u64) {
@@ -1111,14 +2070,18 @@ impl HttpEngine {
     }
 
     async fn cleanup_temp(&self, handle: &Arc<TaskHandle>) {
-        if !self.config.delete_temp_on_cancel {
+        if !self.dynamic.delete_temp_on_cancel.load(Ordering::SeqCst) {
             return;
         }
-        let temp = {
+        let path = {
             let task = handle.task.lock().await;
-            temp_path_for(&task.destination, &task.filename, &task.id.to_string())
+            if let Some(path) = task.resume.final_path.as_ref() {
+                PathBuf::from(path)
+            } else {
+                temp_path_for(&task.destination, &task.filename, &task.id.to_string())
+            }
         };
-        let _ = tokio::fs::remove_file(temp).await;
+        let _ = tokio::fs::remove_file(path).await;
     }
 
     async fn emit_progress(
@@ -1176,9 +2139,32 @@ impl HttpEngine {
             .await;
     }
     async fn checkpoint_for_shutdown(&self, task: &mut DownloadTask) -> Result<(), EngineError> {
+        if let Some(path) = task.resume.final_path.clone() {
+            let path = PathBuf::from(path);
+            match tokio::fs::metadata(&path).await {
+                Ok(_) => {
+                    let file = OpenOptions::new()
+                        .write(true)
+                        .open(&path)
+                        .await
+                        .map_err(|error| EngineError::Internal(error.to_string()))?;
+                    file.sync_all()
+                        .await
+                        .map_err(|error| EngineError::Internal(error.to_string()))?;
+                    drop(file);
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(EngineError::Internal(error.to_string())),
+            }
+            self.recover_direct_task(task)
+                .await
+                .map_err(|error| EngineError::Internal(error.to_string()))?;
+            task.updated_at = nexus_core::Timestamp::now();
+            return Ok(());
+        }
         let temp = temp_path_for(&task.destination, &task.filename, &task.id.to_string());
         match tokio::fs::metadata(&temp).await {
-            Ok(metadata) => {
+            Ok(_) => {
                 // A write handle is required by FlushFileBuffers on Windows.
                 let file = OpenOptions::new()
                     .write(true)
@@ -1189,33 +2175,123 @@ impl HttpEngine {
                     .await
                     .map_err(|error| EngineError::Internal(error.to_string()))?;
                 drop(file);
-                let len = metadata.len();
-                if task.total_size != 0 && len > task.total_size {
-                    let _ = tokio::fs::remove_file(&temp).await;
-                    task.downloaded_bytes = 0;
-                    task.resume.segments.clear();
-                    task.resume.temp_path = None;
-                } else {
-                    task.downloaded_bytes = if task.resume.segments.is_empty() {
-                        len
-                    } else {
-                        task.resume.total_segment_bytes().min(len)
-                    };
-                    task.resume.temp_path = Some(temp.to_string_lossy().into_owned());
-                }
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                if task.downloaded_bytes > 0 || !task.resume.segments.is_empty() {
-                    task.downloaded_bytes = 0;
-                    task.resume.segments.clear();
-                }
-                task.resume.temp_path = None;
-            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(EngineError::Internal(error.to_string())),
         }
+        self.recover_legacy_task(task)
+            .await
+            .map_err(|error| EngineError::Internal(error.to_string()))?;
         task.updated_at = nexus_core::Timestamp::now();
         Ok(())
     }
+}
+
+async fn open_owned_file(path: &Path) -> Result<tokio::fs::File, HttpError> {
+    match OpenOptions::new().write(true).truncate(false).open(path).await {
+        Ok(file) => Ok(file),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(path)
+            .await
+            .map_err(|error| HttpError::Io(error.to_string())),
+        Err(error) => Err(HttpError::Io(error.to_string())),
+    }
+}
+
+async fn reset_partial_file(path: &Path, direct: bool) -> Result<(), HttpError> {
+    if !direct {
+        match tokio::fs::remove_file(path).await {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(HttpError::Io(error.to_string())),
+        }
+        return Ok(());
+    }
+
+    // The direct path was reserved with create_new. Truncate that owned file
+    // rather than unlinking it and accidentally making its name available to
+    // another task. If it disappeared externally, recreate it atomically and
+    // fail if somebody else claimed the name first.
+    match OpenOptions::new().write(true).truncate(true).open(path).await {
+        Ok(file) => {
+            file.sync_all()
+                .await
+                .map_err(|error| HttpError::Io(error.to_string()))?;
+            Ok(())
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .open(path)
+                .await
+                .map_err(|error| HttpError::Io(error.to_string()))?;
+            Ok(())
+        }
+        Err(error) => Err(HttpError::Io(error.to_string())),
+    }
+}
+
+fn stopped_run_outcome(handle: &TaskHandle) -> RunOutcome {
+    if handle.control.cancel.load(Ordering::SeqCst) {
+        RunOutcome::Cancelled
+    } else {
+        RunOutcome::Paused
+    }
+}
+
+fn stopped_assignment(handle: &TaskHandle) -> AdaptiveAssignmentOutcome {
+    if handle.control.cancel.load(Ordering::SeqCst) {
+        AdaptiveAssignmentOutcome::Cancelled
+    } else {
+        AdaptiveAssignmentOutcome::Paused
+    }
+}
+
+fn retry_after(response: &reqwest::Response) -> Option<Duration> {
+    let value = response
+        .headers()
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|value| value.to_str().ok())?;
+    if let Ok(seconds) = value.trim().parse::<u64>() {
+        return Some(Duration::from_secs(seconds));
+    }
+    let date = httpdate::parse_http_date(value).ok()?;
+    Some(date.duration_since(SystemTime::now()).unwrap_or(Duration::ZERO))
+}
+
+fn host_key(raw_url: &str) -> Result<String, HttpError> {
+    let url = validate_url(raw_url).map_err(|error| HttpError::InvalidUrl(error.to_string()))?;
+    let host = url
+        .host_str()
+        .ok_or_else(|| HttpError::InvalidUrl("URL has no host".to_owned()))?;
+    let port = url.port_or_known_default().unwrap_or(0);
+    Ok(format!("{}://{host}:{port}", url.scheme()))
+}
+
+fn response_validators_match(response: &reqwest::Response, expected: Option<&str>) -> bool {
+    let Some(expected) = expected else {
+        return true;
+    };
+    let etag = response
+        .headers()
+        .get(reqwest::header::ETAG)
+        .and_then(|value| value.to_str().ok());
+    let last_modified = response
+        .headers()
+        .get(reqwest::header::LAST_MODIFIED)
+        .and_then(|value| value.to_str().ok());
+    if expected.trim_start().starts_with('"') {
+        // A strong ETag is the only matching validator for an ETag-based
+        // If-Range request. In particular, a different Last-Modified value
+        // cannot substitute for it.
+        return etag.is_some_and(|actual| actual == expected);
+    }
+    // Last-Modified is used only when no strong ETag was available. If the
+    // server omits it on a 206, the saved prefix cannot be authenticated.
+    last_modified.is_some_and(|actual| actual == expected)
 }
 
 #[async_trait]
