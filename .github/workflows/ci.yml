@@ -320,7 +320,7 @@ jobs:
         shell: bash
         run: |
           set +e
-          cargo clippy -p nexus-app --all-targets --features blood-engine --message-format=json -- -D warnings \
+          cargo clippy -p nexus --all-targets --features blood-engine --message-format=json -- -D warnings \
             > "$RUNNER_TEMP/blood-clippy.log" 2>&1
           status=$?
           set -e
@@ -360,7 +360,7 @@ jobs:
           NEXUS_BLOOD_ENGINE_BIN: ${{ github.workspace }}/blood/nexus-blood-engine/build/nexus-blood-engine
         run: |
           set -e -o pipefail
-          cargo test -p nexus-app --features blood-engine blood_runtime::tests -- --nocapture 2>&1 \
+          cargo test -p nexus --features blood-engine blood_runtime::tests -- --nocapture 2>&1 \
             | tee "$RUNNER_TEMP/blood-foundation.log"
           grep -F 'blood-foundation-overhead:' "$RUNNER_TEMP/blood-foundation.log"
           {
@@ -369,7 +369,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Build the app with the optional Blood supervisor
-        run: cargo build -p nexus-app --release --features blood-engine
+        run: cargo build -p nexus --release --features blood-engine
 
       - name: Upload Blood validation evidence
         uses: actions/upload-artifact@v4
