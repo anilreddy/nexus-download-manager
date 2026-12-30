@@ -91,6 +91,12 @@ jobs:
           fi
           blood --version
 
+      - name: Load the pinned workspace and standard library
+        working-directory: ${{ env.WORKSPACE_DIR }}
+        # A fresh runner has no Blood store. `blood check` does not populate it; load the
+        # workspace first so standard-library services and prelude names resolve.
+        run: blood load .
+
       - name: Type-check the workspace
         working-directory: ${{ env.WORKSPACE_DIR }}
         run: blood check
