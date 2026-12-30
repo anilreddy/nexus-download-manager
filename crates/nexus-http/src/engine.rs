@@ -858,8 +858,17 @@ impl HttpEngine {
                 task.resume.strict_network,
             )
         };
-        self.set_status(handle, DownloadStatus::Initializing)
-            .await?;
+        // A retry resumes an active transfer, so it must not regress the
+        // legal Downloading state back to Initializing. Initial attempts still
+        // follow the normal Pending/Queued/Paused initialization transition.
+        let needs_initialization = {
+            let task = handle.task.lock().await;
+            task.status != DownloadStatus::Downloading
+        };
+        if needs_initialization {
+            self.set_status(handle, DownloadStatus::Initializing)
+                .await?;
+        }
         let probe = tokio::select! {
             result = probe_url(&self.client, &url, strict_network) => result?,
             _ = handle.control.stopped() => return Ok(stopped_run_outcome(handle)),
