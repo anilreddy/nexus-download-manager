@@ -52,10 +52,10 @@ error, or a database.
 
 | Question | Answer |
 | --- | --- |
-| Does the code exist and is it complete? | Yes — 4,888 lines across 38 files: 5 workspace/package manifests, 20 source modules and 13 test suites |
-| Was it compiled or tested in this environment? | **No.** The Blood 0.0.28 toolchain could not be downloaded here (`blood/docs/phase1-validation.md` records the three blocked paths and the checksum of the pinned release) |
+| Does the code exist and is it complete? | Yes — six members, two program roots, 13 test suites |
+| Was it compiled and tested? | **Yes, on a GitHub-hosted `ubuntu-24.04` runner.** `load`, `check`, `lint`, `test` (101 tests), both programs twice byte-identically, and `build` all pass. The development container itself could not download the toolchain; `blood/docs/phase1-validation.md` records that, the three blocked paths and every step of the recorded run |
 | Was the syntax checked against the real compiler's sources? | Yes — every construct was read from the `v0.0.28` tag, and `blood/docs/phase1-validation.md` lists what is settled by that reading and what still needs a compiler |
-| Does it run in CI? | `.github/workflows/blood-ci.yml` installs the pinned toolchain, verifies its checksum and runs `check`/`lint`/`test`/`run`/`build`; it fails loudly when the toolchain is missing instead of skipping |
+| Does it run in CI? | Yes — `.github/workflows/blood-ci.yml` installs the pinned toolchain, verifies it against the release's `SHA256SUMS.txt`, and runs `load`/`check`/`lint`/`test`/`run`/`build`; it fails loudly when the toolchain is missing instead of skipping, and a failing command annotates the head and tail of its own log |
 | Does it change the product? | No. Rust remains the only provider, the database is untouched, and no Rust dependency was added |
 
 ## Documents
@@ -85,4 +85,4 @@ error, or a database.
 4. **No simulated async.** There is no blocking call dressed up as a task, no fake progress and no
    fabricated statistics; `nexus.engine.Memory` is labelled a fixture in its own documentation.
 5. **No invented platform support.** A host is listed as experimental until a run on that host is
-   recorded.
+   recorded. Today exactly one is verified: `ubuntu-24.04`.
