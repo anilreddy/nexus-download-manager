@@ -347,13 +347,17 @@ mod tests {
     use nexus_core::{DownloadProtocol, DownloadStatus};
 
     fn task() -> DownloadTask {
-        DownloadTask::new(
+        let mut task = DownloadTask::new(
             "file.zip",
-            "https://user:secret@example.com/file.zip",
+            "https://example.com/file.zip",
             DownloadProtocol::Https,
             "/downloads",
         )
-        .unwrap()
+        .unwrap();
+        // The public constructor rejects credentials. Build a valid task first
+        // so this redaction test can exercise the backup boundary itself.
+        task.source_uri = "https://user:secret@example.com/file.zip".to_owned();
+        task
     }
 
     #[test]
