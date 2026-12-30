@@ -14,18 +14,34 @@ pub fn conformance_main() -> u8 {
     }
 }
 
-/// Runs the walkthrough and returns its exit code.
+/// Opens the log sink and runs the walkthrough.
+///
+/// A definition may not declare a need and satisfy it itself, so the sink is opened here and the
+/// walkthrough is a separate definition that declares `std.Log` among its needs. `run_conformance`
+/// therefore does not declare `std.Log` at all.
 pub fn run_conformance() -> u8 needs {
     std.sys.Clock,
     std.sys.Stdio,
-    std.Log,
     nexus.engine.DownloadEngine,
     nexus.engine.MemoryControl,
 } {
     let stamp: u64 = nexus.runtime.now_ms()
     let config = nexus.core.Config.default()
+    let code: u8 = provide { nexus.runtime.Stderr(config.logging) } {
+        walk_through(config, stamp)
+    }
+    code
+}
+
+/// The walkthrough itself, against the fixture the root supplied.
+fn walk_through(config: nexus.core.Config, at_ms: u64) -> u8 needs {
+    std.Log,
+    std.sys.Stdio,
+    nexus.engine.DownloadEngine,
+    nexus.engine.MemoryControl,
+} {
     let started: Option<Session> = try {
-        .Some(Session.begin(config, stamp)?)
+        .Some(Session.begin(config, at_ms)?)
     } catch {
         e => {
             report_startup(e)
@@ -34,7 +50,7 @@ pub fn run_conformance() -> u8 needs {
     }
     let .Some(session) = started else { return EXIT_STARTUP }
 
-    let code: u8 = provide { nexus.runtime.Stderr(config.logging) } {
+    let code: u8 = {
         session.ready()
         let provider: Option<nexus.core.ProviderInfo> = try {
             .Some(session.init_engine()?)
@@ -58,6 +74,7 @@ pub fn run_conformance() -> u8 needs {
 /// Registers, starts, advances and completes one fixture download, then stops the session.
 fn run_steps(mut session: Session) -> u8 needs {
     std.Log,
+    std.sys.Stdio,
     nexus.engine.DownloadEngine,
     nexus.engine.MemoryControl,
 } {

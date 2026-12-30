@@ -21,8 +21,11 @@ pub fn main() -> u8 {
     }
 }
 
-/// Loads, validates and reports the foundation lifecycle, returning its exit code.
-pub fn run_foundation() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Stdio, std.Log } {
+/// Loads and validates the configuration, then runs the lifecycle against the live providers.
+///
+/// A definition may not declare a need and satisfy it itself, so the log sink is opened here and
+/// the lifecycle is a separate definition that declares `std.Log` among its needs.
+pub fn run_foundation() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Stdio } {
     let stamp: u64 = nexus.runtime.now_ms()
     let loaded: Option<nexus.core.Config> = try {
         .Some(from_env(nexus.core.Config.default())?)
@@ -40,8 +43,16 @@ pub fn run_foundation() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Stdio,
         return EXIT_CONFIG
     }
 
+    let code: u8 = provide { nexus.runtime.Stderr(config.logging) } {
+        foundation_app(config, stamp)
+    }
+    code
+}
+
+/// Starts the session, says what this build can and cannot do, and stops it cleanly.
+fn foundation_app(config: nexus.core.Config, at_ms: u64) -> u8 needs { std.Log, std.sys.Stdio } {
     let started: Option<Session> = try {
-        .Some(Session.begin(config, stamp)?)
+        .Some(Session.begin(config, at_ms)?)
     } catch {
         e => {
             report_startup(e)
@@ -50,7 +61,7 @@ pub fn run_foundation() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Stdio,
     }
     let .Some(session) = started else { return EXIT_STARTUP }
 
-    let code: u8 = provide { nexus.runtime.Stderr(config.logging) } {
+    let code: u8 = {
         session.ready()
         std.Log.info("no download provider is compiled into this build", [
             .Str("phase", "1"),

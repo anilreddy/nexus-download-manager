@@ -119,7 +119,7 @@ pub fn Event.describe(e: Event) -> str {
         return "$head task=$id"
     }
     if e.label.len() > 0u64 {
-        return "$head $e.label"
+        return "$head ${e.label}"
     }
     head
 }

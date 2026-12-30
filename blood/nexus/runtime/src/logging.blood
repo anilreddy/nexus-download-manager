@@ -96,6 +96,14 @@ pub fn format_record(
     out
 }
 
+/// The configured minimum level.
+///
+/// A layer body may only bind a value that is a parameter, a closed value, or one direct `fn`
+/// call, so the field read lives here instead of in the layer's own `let`.
+priv fn configured_level(config: nexus.core.LoggingConfig) -> std.log.Level {
+    config.min_level
+}
+
 /// The production log sink.
 ///
 /// `std.Log` is Blood's structured logging seam: a `shareable service` with a `Null` default, so
@@ -106,7 +114,7 @@ pub fn format_record(
 /// Spans are not implemented: the layer reports every `begin_span` as `None`, which is the
 /// documented "not recorded" answer, so `std.Log.span` callers keep working and pay nothing.
 pub layer Stderr(config: nexus.core.LoggingConfig): std.Log needs { std.sys.Clock, std.sys.Stdio } {
-    let min_level: std.log.Level = config.min_level
+    let min_level: std.log.Level = configured_level(config)
 
     fn enabled(level: std.log.Level, _target: str) -> bool {
         level_at_least(level, min_level)

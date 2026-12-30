@@ -132,8 +132,9 @@ jobs:
             cat "$name.log"
             if [ "$rc" -ne 0 ]; then
               printf '   FAILED (exit %s): %s\n' "$rc" "$name"
-              annotate "blood $* failed: head" "$(head -c 4000 "$name.log")"
-              annotate "blood $* failed: tail" "$(tail -c 4000 "$name.log")"
+              # Compiler diagnostics and test verdicts, without the surrounding source excerpts.
+              annotate "blood $*: diagnostics" "$(grep -aE '^\[(check|lint)\]|^error|^ *--> |fail cases=|assert failed|^blood ' "$name.log" | head -c 24000)"
+              annotate "blood $*: tail" "$(tail -c 3000 "$name.log")"
               failures=$((failures + 1))
               if [ "$diagnosed" -eq 0 ]; then
                 diagnosed=1

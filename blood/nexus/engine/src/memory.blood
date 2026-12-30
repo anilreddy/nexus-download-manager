@@ -69,6 +69,14 @@ priv struct MemoryState {
     priv shutdowns: u64,
 }
 
+/// The fixture's empty task table, behind the lock every command uses.
+///
+/// A layer body may only bind a parameter, a closed value, or one direct `fn` call, so the two
+/// steps that build the table live here.
+priv fn memory_store() -> std.sync.Mutex<MemoryState> {
+    std.sync.Mutex.new<MemoryState>(MemoryState.empty())
+}
+
 /// An empty fixture: initialized nowhere, accepting work, stalling on start.
 priv fn MemoryState.empty() -> MemoryState {
     let tasks: Vec<MemoryTask> = Vec.new()
@@ -441,7 +449,8 @@ priv fn MemoryState.fail(
     st.tasks[index].state = .Failed
     st.tasks[index].workers = 0u64
     st.tasks[index].revision = revision + 1u64
-    st.tasks[index].last_error = .Some(error)
+    // `error` is a borrow here, so the record keeps its own copy.
+    st.tasks[index].last_error = .Some(error.clone())
     CommandResult.applied(revision + 1u64, .Failed)
 }
 
@@ -483,7 +492,7 @@ priv fn MemoryState.settle(mut st: MemoryState, mode: ShutdownMode) -> ShutdownR
 /// future worker can share it, but no command starts a thread: Phase 1 has no scheduler to own
 /// one. `Mutex.with` borrows the state in place, so a command costs no copy of the task table.
 pub layer DownloadEngine.Memory(): DownloadEngine, MemoryControl {
-    let store: std.sync.Mutex<MemoryState> = std.sync.Mutex.new<MemoryState>(MemoryState.empty())
+    let store: std.sync.Mutex<MemoryState> = memory_store()
 
     // --- DownloadEngine ---
 

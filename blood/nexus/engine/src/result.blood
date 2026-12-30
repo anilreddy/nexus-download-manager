@@ -62,7 +62,8 @@ pub fn CommandResult.rejected(
     state: nexus.core.State,
     error: nexus.core.EngineError,
 ) -> CommandResult {
-    CommandResult { outcome: .Rejected, revision, state, error: .Some(error) }
+    // The parameter is a borrow, so the error is duplicated rather than moved out of it.
+    CommandResult { outcome: .Rejected, revision, state, error: .Some(error.clone()) }
 }
 
 /// The task is not registered with this provider.

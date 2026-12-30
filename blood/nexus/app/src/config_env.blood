@@ -100,7 +100,7 @@ priv fn env_u64_or(
 priv fn env_str_or(name: str, current: str) -> str needs { std.sys.Env } {
     match std.sys.Env.var(name) {
         .Some(value) => value,
-        .None => current.to_owned(),
+        .None => current.clone(),
     }
 }
 
