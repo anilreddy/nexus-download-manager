@@ -1,8 +1,8 @@
 use nexus_core::EngineProviderState;
 use serde::{Deserialize, Serialize};
-use std::{ffi::OsString, path::PathBuf, process::Stdio, time::Duration};
 #[cfg(test)]
 use std::time::Instant;
+use std::{ffi::OsString, path::PathBuf, process::Stdio, time::Duration};
 use thiserror::Error;
 use tokio::{
     io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader},
@@ -143,8 +143,8 @@ pub struct BloodRuntime {
 }
 
 impl BloodRuntime {
-    pub async fn start_from_environment(
-    ) -> Result<Option<(Self, mpsc::Receiver<BloodEngineEvent>)>, BloodRuntimeError> {
+    pub async fn start_from_environment()
+    -> Result<Option<(Self, mpsc::Receiver<BloodEngineEvent>)>, BloodRuntimeError> {
         let Some(config) = BloodRuntimeConfig::from_environment()? else {
             return Ok(None);
         };
@@ -523,8 +523,14 @@ mod tests {
 
         let repeated = runtime.initialize().await.expect("repeated initialize");
         assert_eq!(repeated.outcome, "already_applied");
-        assert_eq!(runtime.probe().await.unwrap().state, EngineProviderState::Ready);
-        assert_eq!(runtime.status().await.unwrap().state, EngineProviderState::Ready);
+        assert_eq!(
+            runtime.probe().await.unwrap().state,
+            EngineProviderState::Ready
+        );
+        assert_eq!(
+            runtime.status().await.unwrap().state,
+            EngineProviderState::Ready
+        );
         assert_eq!(
             runtime.statistics().await.unwrap().state,
             EngineProviderState::Ready
