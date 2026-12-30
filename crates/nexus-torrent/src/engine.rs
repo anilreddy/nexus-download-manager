@@ -1344,7 +1344,7 @@ async fn write_sanitized_session(
         let _ = tokio::fs::remove_file(&temporary).await;
         return Err(TorrentEngineError::Start(error));
     }
-    if let Err(error) = nexus_platform::atomic_finalize(&temporary, session_path) {
+    if let Err(error) = nexus_platform::atomic_replace(&temporary, session_path) {
         let _ = tokio::fs::remove_file(&temporary).await;
         return Err(TorrentEngineError::Start(format!(
             "could not replace persisted session: {error}"

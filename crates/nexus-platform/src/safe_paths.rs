@@ -178,6 +178,27 @@ pub fn unique_final_path(path: &Path) -> PathBuf {
     }
 }
 
+/// Atomically replace a task-owned metadata file after its temporary file has
+/// been written and synced. This is intentionally separate from download
+/// publication: session state must replace its previous generation, whereas a
+/// completed download must never overwrite an unrelated destination file.
+pub fn atomic_replace(temp: &Path, final_path: &Path) -> std::io::Result<()> {
+    if temp == final_path {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "temporary and final paths must differ",
+        ));
+    }
+    if temp.parent() != final_path.parent() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "temporary and final paths must be in the same directory",
+        ));
+    }
+    std::fs::rename(temp, final_path)?;
+    sync_parent_directory(final_path)
+}
+
 /// Publish a completely written and synced temporary file without replacing
 /// an existing destination.
 ///
@@ -288,6 +309,18 @@ mod tests {
         atomic_finalize(&temp, &final_path).unwrap();
         assert_eq!(std::fs::read(&final_path).unwrap(), b"complete");
         assert!(!temp.exists());
+    }
+
+    #[test]
+    fn atomic_replace_updates_an_existing_session_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let temporary = directory.path().join("session.tmp");
+        let session = directory.path().join("session.json");
+        std::fs::write(&temporary, b"new").unwrap();
+        std::fs::write(&session, b"old").unwrap();
+        atomic_replace(&temporary, &session).unwrap();
+        assert_eq!(std::fs::read(&session).unwrap(), b"new");
+        assert!(!temporary.exists());
     }
 
     #[test]

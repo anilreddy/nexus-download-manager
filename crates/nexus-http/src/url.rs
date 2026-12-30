@@ -75,28 +75,7 @@ fn parse_http_url(raw: &str) -> Result<Url, UrlValidationError> {
     Ok(url)
 }
 
-/// Whether an resolved IP is outside private/local network ranges.
-pub fn is_public_address(address: IpAddr) -> bool {
-    match address {
-        IpAddr::V4(address) => {
-            !address.is_private()
-                && !address.is_loopback()
-                && !address.is_link_local()
-                && !address.is_broadcast()
-                && !address.is_unspecified()
-                && !address.is_multicast()
-                && !address.is_documentation()
-        }
-        IpAddr::V6(address) => {
-            !address.is_loopback()
-                && !address.is_unspecified()
-                && !address.is_multicast()
-                && !address.is_unique_local()
-                && !address.is_unicast_link_local()
-                && !address.is_documentation()
-        }
-    }
-}
+pub use nexus_core::is_public_address;
 
 fn ensure_public_address(address: IpAddr) -> Result<(), UrlValidationError> {
     if is_public_address(address) {

@@ -10,6 +10,7 @@ pub mod config;
 pub mod engine;
 pub mod events;
 pub mod models;
+pub mod network;
 pub mod phase4;
 pub mod phase4_schedule;
 pub mod phase5;
@@ -46,6 +47,7 @@ pub use phase4::{
     plan_queue_resumes_for_queue, plan_queue_retries_for_queue, plan_queue_starts,
     plan_queue_starts_for_queue,
 };
+pub use network::is_public_address;
 pub use phase4_schedule::{
     ScheduledOccurrence, due_occurrence, is_quiet, next_occurrence_after, upcoming_occurrences,
 };

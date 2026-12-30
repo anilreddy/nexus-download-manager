@@ -299,7 +299,7 @@ impl DownloadPayload {
             return Err(invalid("URL credentials are not supported"));
         }
         if let Some(address) = url.host_str().and_then(|host| host.parse::<IpAddr>().ok()) {
-            if !is_public_ip(address) {
+            if !nexus_core::is_public_address(address) {
                 return Err(invalid("private and local download URLs are not allowed"));
             }
         } else if url.host_str().is_some_and(|host| {
@@ -372,28 +372,6 @@ fn json_rejection(rejection: JsonRejection, message: &'static str) -> BridgeErro
         BridgeError::PayloadTooLarge
     } else {
         invalid(message)
-    }
-}
-
-fn is_public_ip(address: IpAddr) -> bool {
-    match address {
-        IpAddr::V4(address) => {
-            !address.is_private()
-                && !address.is_loopback()
-                && !address.is_link_local()
-                && !address.is_broadcast()
-                && !address.is_unspecified()
-                && !address.is_multicast()
-                && !address.is_documentation()
-        }
-        IpAddr::V6(address) => {
-            !address.is_loopback()
-                && !address.is_unspecified()
-                && !address.is_multicast()
-                && !address.is_unique_local()
-                && !address.is_unicast_link_local()
-                && !address.is_documentation()
-        }
     }
 }
 
