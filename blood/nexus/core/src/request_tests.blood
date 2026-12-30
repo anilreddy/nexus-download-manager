@@ -40,8 +40,9 @@ test "a queued request starts in the queued state" {
 }
 
 test "a source whose scheme does not match the protocol is rejected" {
-    let maybe = rejection(sample("https://example.invalid/file.bin"))
-    let .Some(e) = maybe else { return }
+    let sample_request = sample("https://example.invalid/file.bin")
+    assert rejection(sample_request) is .Some(_)
+    let .Some(e) = rejection(sample_request) else { assert false }
     assert e.code is .InvalidArgument
     assert !e.retryable
 }

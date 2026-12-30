@@ -154,7 +154,7 @@ jobs:
           blood_step check check
           blood_step lint lint
           blood_step test test
-          blood_step bootstrap run nexus.app
+          blood_step bootstrap run nexus.app.main
 
           # Phase 1 ships no transfer provider, so `main` must say so and exit 0.
           if ! grep -q "provider=none" bootstrap.log; then
@@ -168,8 +168,8 @@ jobs:
 
           # The clock is fixed, ids come from a counter and the provider is in memory, so the same
           # command must print the same bytes twice. A difference means non-determinism crept in.
-          blood_step conformance_1 run nexus.conformance
-          blood_step conformance_2 run nexus.conformance
+          blood_step conformance_1 run nexus.conformance.main
+          blood_step conformance_2 run nexus.conformance.main
           if ! diff -u conformance_1.log conformance_2.log > conformance.diff; then
             annotate "conformance output is not deterministic" "$(head -c 6000 conformance.diff)"
             failures=$((failures + 1))
@@ -183,7 +183,7 @@ jobs:
             failures=$((failures + 1))
           fi
 
-          blood_step build build nexus.app
+          blood_step build build nexus.app.main
 
           if [ "$failures" -ne 0 ]; then
             printf '::error title=Blood foundation::%s Blood check(s) failed. This job is red on purpose: passing checks are not claimed to cover the failing ones.\n' "$failures"

@@ -25,7 +25,7 @@ priv fn with_storage(storage: StorageConfig) -> Config {
 /// See [[with_downloads]].
 priv fn with_features(features: FeatureFlags) -> Config {
     let base = Config.default()
-    Config { features: features.clone(), ..base }
+    Config { features, ..base }
 }
 
 test "the default configuration is valid" {

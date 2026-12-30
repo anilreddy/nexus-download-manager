@@ -165,9 +165,11 @@ test "the fixture drives one download through the session" {
             assert session.phase() is .Stopped
 
             let events = session.drain_events()
-            assert events[0u64].kind is .ApplicationStarted
-            assert events[1u64].kind is .EngineInitialized
-            assert events[1u64].label.contains("nexus.memory")
+            // Start-up initializes the provider first and only then becomes ready, so the
+            // provider's identity is published before the application announces it started.
+            assert events[0u64].kind is .EngineInitialized
+            assert events[0u64].label.contains("nexus.memory")
+            assert events[1u64].kind is .ApplicationStarted
             assert events[2u64].kind is .DownloadCreated
             assert events[3u64].kind is .DownloadStarted
             assert events[4u64].kind is .DownloadProgress

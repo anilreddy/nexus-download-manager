@@ -103,8 +103,8 @@ cd blood
 blood check
 blood lint
 blood test
-blood run nexus.app                    # expect: provider=none, then a clean stop, exit 0
-blood run nexus.conformance            # expect: 4 steps applied, 6 events, exit 0
+blood run nexus.app.main        # expect: provider=none, then a clean stop, exit 0
+blood run nexus.conformance.main  # expect: 4 steps applied, 6 events, exit 0
 blood build
 ```
 

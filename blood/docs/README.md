@@ -37,9 +37,9 @@ that gives it a validated host capability.
 blood check          # type-check every member
 blood lint           # lint every member
 blood test           # run every *_tests.blood suite
-blood run nexus.app          # foundation bootstrap: config → log sink → start → stop
-blood run nexus.conformance  # the same lifecycle over the deterministic fixture
-blood build nexus.app        # link the bootstrap program
+blood run nexus.app.main          # foundation bootstrap: config → log sink → start → stop
+blood run nexus.conformance.main  # the same lifecycle over the deterministic fixture
+blood build nexus.app.main        # link the bootstrap program
 ```
 
 `nexus.app.main` reports `provider=none`: Phase 1 ships no transfer provider, and saying so is
