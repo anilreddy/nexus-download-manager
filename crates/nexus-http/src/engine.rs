@@ -648,10 +648,9 @@ impl HttpEngine {
         let previous = handle.join.lock().await.take();
         if let Some(previous) = previous
             && !previous.is_finished()
+            && let Err(error) = previous.await
         {
-            if let Err(error) = previous.await {
-                tracing::warn!(error = %error, "previous HTTP run ended unexpectedly");
-            }
+            tracing::warn!(error = %error, "previous HTTP run ended unexpectedly");
         }
         if self.shutting_down.load(Ordering::SeqCst) {
             return Err(EngineError::Shutdown("engine is shutting down".into()));
@@ -678,10 +677,7 @@ impl HttpEngine {
         // The flag stays set through terminal persistence and event delivery.
         // The guard is a panic-safe backstop, not a substitute for that order.
         let _running = RunningGuard(handle.clone());
-        let permit = match self.semaphore.clone().acquire_owned().await {
-            Ok(permit) => Some(permit),
-            Err(_) => None,
-        };
+        let permit = self.semaphore.clone().acquire_owned().await.ok();
         let outcome = if let Some(permit) = permit {
             let outcome = self.run_with_retries(&handle).await;
             drop(permit);
@@ -2694,10 +2690,10 @@ impl DownloadEngine for HttpEngine {
             let mut task = handle.task.lock().await;
             *task = previous_task;
             task.updated_at = nexus_core::Timestamp::now();
-            if let Some(repository) = &self.repository {
-                if let Err(save_error) = repository.save_resume_metadata(&task).await {
-                    tracing::warn!(task_id = %task.id, "could not restore resume state: {save_error}");
-                }
+            if let Some(repository) = &self.repository
+                && let Err(save_error) = repository.save_resume_metadata(&task).await
+            {
+                tracing::warn!(task_id = %task.id, "could not restore resume state: {save_error}");
             }
             return Err(error);
         }
