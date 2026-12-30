@@ -1009,7 +1009,7 @@ impl HttpEngine {
         handle: &Arc<TaskHandle>,
         probe: &Probe,
     ) -> Result<RunOutcome, HttpError> {
-        let (url, path, resume_from, total, direct, if_range) = {
+        let (url, path, resume_from, total, direct, if_range, saved_downloaded) = {
             let task = handle.task.lock().await;
             let direct = task.resume.final_path.is_some();
             let path = if let Some(path) = task.resume.final_path.as_ref() {
@@ -1035,7 +1035,8 @@ impl HttpEngine {
                 .final_url
                 .clone()
                 .unwrap_or_else(|| task.source_uri.clone());
-            (url, path, resume_from, task.total_size, direct, if_range)
+            let saved_downloaded = task.downloaded_bytes;
+            (url, path, resume_from, task.total_size, direct, if_range, saved_downloaded)
         };
         let worker_slots = self.worker_slots.clone();
         let global_permit = tokio::select! {
@@ -1061,6 +1062,32 @@ impl HttpEngine {
                 None => 0,
             }
         };
+        // A paused task can already have a complete file when the process
+        // stopped between the final write and finalization. Do not issue a
+        // range request at EOF (which would trigger a destructive 416 reset).
+        if total > 0 && saved_downloaded == total && existing == Some(total) {
+            let file = OpenOptions::new()
+                .write(true)
+                .open(&path)
+                .await
+                .map_err(|error| HttpError::Io(error.to_string()))?;
+            file.sync_all()
+                .await
+                .map_err(|error| HttpError::Io(error.to_string()))?;
+            drop(file);
+            self.persist_progress(handle, total, total).await;
+            return Ok(RunOutcome::Completed);
+        }
+
+        // Single-stream requests use the same per-authority budget as range
+        // workers. The host's learned limit is applied inside `acquire`.
+        let host = host_key(&url)?;
+        let host_limits = self.host_limits.clone();
+        let host_permit = tokio::select! {
+            permit = host_limits.acquire(host, 32) => permit,
+            _ = handle.control.stopped() => return Ok(stopped_run_outcome(handle)),
+        };
+        let mut host_permit = Some(host_permit);
         if downloaded == 0 {
             // Never append to a missing, oversized, or inconsistent partial
             // file. Direct paths are task-owned unique destinations and must
@@ -1091,6 +1118,7 @@ impl HttpEngine {
         let status = response.status();
         if status.as_u16() == 416 && downloaded > 0 {
             reset_partial_file(&path, direct).await?;
+            drop(host_permit.take());
             drop(global_permit.take());
             return Box::pin(self.run_single_fresh(handle, probe)).await;
         }
@@ -1115,6 +1143,7 @@ impl HttpEngine {
                 // The server ignored If-Range/Range. Restart instead of
                 // appending a full representation to an older prefix.
                 reset_partial_file(&path, direct).await?;
+                drop(host_permit.take());
                 drop(global_permit.take());
                 return Box::pin(self.run_single_fresh(handle, probe)).await;
             }
@@ -1140,6 +1169,7 @@ impl HttpEngine {
             )?;
             if !response_validators_match(&response, if_range.as_deref()) {
                 reset_partial_file(&path, direct).await?;
+                drop(host_permit.take());
                 drop(global_permit.take());
                 return Box::pin(self.run_single_fresh(handle, probe)).await;
             }
@@ -2370,6 +2400,12 @@ impl DownloadEngine for HttpEngine {
 
     async fn resume(&self, task_id: Uuid) -> Result<(), EngineError> {
         let handle = self.ensure_handle(task_id).await?;
+        // An active adaptive worker owns the authoritative in-memory range
+        // table. Saving the handle's older snapshot here could overwrite a
+        // newer checkpoint; an active resume is intentionally idempotent.
+        if handle.running.load(Ordering::SeqCst) {
+            return Ok(());
+        }
         {
             let mut task = handle.task.lock().await;
             if matches!(

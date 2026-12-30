@@ -638,6 +638,59 @@ async fn legacy_segmented_partial_file_resumes_through_adaptive_engine() {
 }
 
 #[tokio::test]
+async fn complete_paused_file_is_finalized_without_another_request() {
+    let server = start_server().await;
+    server.state.lock().unwrap().drop_once = true;
+    let (engine, repository, directory, _bus) = engine_with_repo({
+        let mut config = test_config();
+        config.max_segments_per_download = 1;
+        config
+    })
+    .await;
+    let total = 128 * 1024_u64;
+    let task_id = Uuid::new_v4();
+    let final_path = directory.path().join("drop-once");
+    tokio::fs::write(&final_path, expected_bytes(total as usize))
+        .await
+        .unwrap();
+    let mut task = DownloadTask::new_with_id(
+        task_id,
+        "drop-once",
+        format!("{}/drop-once", server.base_url),
+        DownloadProtocol::Http,
+        directory.path(),
+    )
+    .unwrap();
+    task.total_size = total;
+    task.downloaded_bytes = total;
+    task.status = DownloadStatus::Paused;
+    task.resume.final_path = Some(final_path.to_string_lossy().into_owned());
+    task.resume.etag = Some("\"v1\"".to_owned());
+    task.resume.last_modified = Some("Wed, 01 Jan 2025 00:00:00 GMT".to_owned());
+    task.resume.accept_ranges = true;
+    repository.insert_task(&task).await.unwrap();
+
+    let recovered = engine.recover(vec![task]).await.unwrap();
+    assert_eq!(recovered[0].downloaded_bytes, total);
+    engine.resume(task_id).await.unwrap();
+    assert_eq!(
+        wait_for(&engine, task_id, Duration::from_secs(15), |status| {
+            status.is_terminal()
+        })
+        .await,
+        DownloadStatus::Completed
+    );
+    assert!(
+        server.state.lock().unwrap().drop_once,
+        "a complete paused file must not trigger a GET request"
+    );
+    assert_eq!(
+        read_final(directory.path(), "drop-once"),
+        expected_bytes(total as usize)
+    );
+}
+
+#[tokio::test]
 async fn shutdown_checkpoints_active_partial_file_for_restart() {
     let server = start_server().await;
     server.state.lock().unwrap().stall_once = true;
