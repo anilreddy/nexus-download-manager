@@ -112,6 +112,10 @@ pub struct ResumeMetadata {
     pub last_modified: Option<String>,
     /// Whether the server advertised `Accept-Ranges: bytes`.
     pub accept_ranges: bool,
+    /// Whether browser/remote input requires public-only DNS and redirect
+    /// destinations. Legacy desktop records default to the explicit-local
+    /// compatibility policy.
+    pub strict_network: bool,
     /// Number of retry attempts already spent on the current run.
     pub retry_count: u32,
     /// Optional integrity hint from the server (`Content-MD5`), if any.

@@ -20,7 +20,7 @@ use nexus_core::DownloadProtocol;
 pub const PROTOCOL: DownloadProtocol = DownloadProtocol::Http;
 pub const SECURE_PROTOCOL: DownloadProtocol = DownloadProtocol::Https;
 
-pub use client::{HttpError, Probe, build_client, probe};
+pub use client::{HttpClient, HttpError, Probe, build_client, probe, probe_with_policy};
 pub use engine::{HttpEngine, HttpEngineConfig};
 pub use limiter::{SharedLimiter, TokenBucket};
 pub use url::{

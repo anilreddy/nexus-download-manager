@@ -77,6 +77,22 @@ impl CreateDownloadRequest {
                     "credentials in source URLs are not supported",
                 ));
             }
+            if let Some(address) = url.host_str().and_then(|host| host.parse::<std::net::IpAddr>().ok()) {
+                if !nexus_core::is_public_address(address) {
+                    return Err(ManagementError::invalid(
+                        "private and local download URLs are not allowed",
+                    ));
+                }
+            } else if url.host_str().is_some_and(|host| {
+                host.eq_ignore_ascii_case("localhost")
+                    || host.ends_with(".localhost")
+                    || host.ends_with(".local")
+                    || host.ends_with(".internal")
+            }) {
+                return Err(ManagementError::invalid(
+                    "local download hosts are not allowed",
+                ));
+            }
         }
         let filename = self
             .filename

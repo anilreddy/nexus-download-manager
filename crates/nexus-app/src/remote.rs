@@ -208,6 +208,7 @@ impl ManagementHandler for DesktopRemoteHandler {
         let filename = request.filename.unwrap_or_else(|| "download".to_owned());
         let mut task = DownloadTask::new(filename, request.source, request.protocol, destination)
             .map_err(|_| ManagementError::Invalid("invalid download task".to_owned()))?;
+        task.resume.strict_network = true;
         let evaluation = self.evaluate_task(&task).await?;
         if let Some(relative) = evaluation.destination.clone() {
             let root = self.download_root().await?;

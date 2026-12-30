@@ -13,7 +13,9 @@ use crate::adaptive::{
     AdaptiveController, GlobalConnectionBudget, GlobalConnectionPermit, HostLimits, HostPermit,
     SegmentTable, WorkerBudget,
 };
-use crate::client::{HttpError, Probe, build_client, network_error, probe as probe_url};
+use crate::client::{
+    HttpClient, HttpError, Probe, build_client, network_error, probe_with_policy as probe_url,
+};
 use crate::limiter::SharedLimiter;
 use crate::range::{parse_content_length, parse_content_range, validate_content_range};
 use crate::url::{redacted_url, validate_url};
@@ -280,7 +282,7 @@ enum AdaptiveAssignmentOutcome {
 pub struct HttpEngine {
     this: std::sync::Weak<HttpEngine>,
     config: HttpEngineConfig,
-    client: reqwest::Client,
+    client: HttpClient,
     repository: Option<Arc<DownloadRepository>>,
     events: EventBus,
     semaphore: Arc<Semaphore>,
@@ -852,14 +854,18 @@ impl HttpEngine {
         if handle.control.pause.load(Ordering::SeqCst) {
             return Ok(RunOutcome::Paused);
         }
-        let (url, destination) = {
+        let (url, destination, strict_network) = {
             let task = handle.task.lock().await;
-            (task.source_uri.clone(), task.destination.clone())
+            (
+                task.source_uri.clone(),
+                task.destination.clone(),
+                task.resume.strict_network,
+            )
         };
         self.set_status(handle, DownloadStatus::Initializing)
             .await?;
         let probe = tokio::select! {
-            result = probe_url(&self.client, &url) => result?,
+            result = probe_url(&self.client, &url, strict_network) => result?,
             _ = handle.control.stopped() => return Ok(stopped_run_outcome(handle)),
         };
         let mut changed_resource = false;
@@ -1225,7 +1231,7 @@ impl HttpEngine {
         handle: &Arc<TaskHandle>,
         probe: &Probe,
     ) -> Result<RunOutcome, HttpError> {
-        let (url, path, resume_from, total, direct, if_range, saved_downloaded) = {
+        let (url, path, resume_from, total, direct, if_range, saved_downloaded, strict_network) = {
             let task = handle.task.lock().await;
             let direct = is_direct_task(&task);
             let path = transfer_path(&task);
@@ -1250,6 +1256,7 @@ impl HttpEngine {
                 .clone()
                 .unwrap_or_else(|| task.source_uri.clone());
             let saved_downloaded = task.downloaded_bytes;
+            let strict_network = task.resume.strict_network;
             (
                 url,
                 path,
@@ -1258,6 +1265,7 @@ impl HttpEngine {
                 direct,
                 if_range,
                 saved_downloaded,
+                strict_network,
             )
         };
         let worker_slots = self.worker_slots.clone();
@@ -1315,7 +1323,7 @@ impl HttpEngine {
             task.downloaded_bytes = 0;
             task.resume.segments.clear();
         }
-        let mut request = self.client.get(url.clone());
+        let mut request = self.client.get_with_policy(url.clone(), strict_network);
         if downloaded > 0 {
             request = request.header("Range", format!("bytes={downloaded}-"));
             if let Some(validator) = if_range.as_ref() {
@@ -1331,8 +1339,7 @@ impl HttpEngine {
             result = request.send() => result,
             _ = handle.control.stopped() => return Ok(stopped_run_outcome(handle)),
         };
-        let mut response =
-            response_result.map_err(|error| HttpError::Network(network_error(&error)))?;
+        let mut response = response_result.map_err(|error| error.into_http_error())?;
         let status = response.status();
         if status.as_u16() == 416 && downloaded > 0 {
             reset_partial_file(&path, direct).await?;
@@ -1947,9 +1954,10 @@ impl HttpEngine {
                 .ok_or(HttpError::ResourceChanged)?
                 .to_owned(),
         );
+        let strict_network = handle.task.lock().await.resume.strict_network;
         let mut request = self
             .client
-            .get(url)
+            .get_with_policy(url, strict_network)
             .header("Range", format!("bytes={start}-{end}"));
         if let Some(validator) = validator.as_ref() {
             request = request.header("If-Range", validator.clone());
@@ -1984,7 +1992,7 @@ impl HttpEngine {
                     let limit = self.host_limits.reject(host, None);
                     shared.set_host_limit(limit);
                 }
-                return Err(HttpError::Network(network_error(&error)));
+                return Err(error.into_http_error());
             }
         };
         let status = response.status();

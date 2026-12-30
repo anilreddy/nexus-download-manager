@@ -200,6 +200,7 @@ impl BrowserHandler for DesktopBrowserHandler {
             destination,
         )
         .map_err(|_| BridgeError::InvalidPayload("invalid download task".to_owned()))?;
+        task.resume.strict_network = true;
         let evaluation: RemoteRuleEvaluation = {
             let settings = self.settings_state.read().await.clone();
             self.rule_application()

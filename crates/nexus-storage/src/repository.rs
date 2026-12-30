@@ -74,6 +74,7 @@ struct TaskRow {
     etag: Option<String>,
     last_modified: Option<String>,
     accept_ranges: i64,
+    strict_network: i64,
     retry_count: i64,
     content_md5: Option<String>,
     temp_path: Option<String>,
@@ -148,6 +149,7 @@ impl TaskRow {
                 etag: self.etag,
                 last_modified: self.last_modified,
                 accept_ranges: self.accept_ranges != 0,
+                strict_network: self.strict_network != 0,
                 retry_count,
                 content_md5: self.content_md5,
                 expected_sha256: self.expected_sha256,
@@ -212,6 +214,7 @@ impl TaskRow {
             etag: task.resume.etag.clone(),
             last_modified: task.resume.last_modified.clone(),
             accept_ranges: i64::from(task.resume.accept_ranges),
+            strict_network: i64::from(task.resume.strict_network),
             retry_count: i64::from(task.resume.retry_count),
             content_md5: task.resume.content_md5.clone(),
             temp_path: task.resume.temp_path.clone(),
@@ -413,7 +416,7 @@ impl DownloadRepository {
         // Keep SQL literals static: SQLx 0.9 rejects dynamically assembled
         // query strings in these APIs. Values are always bound parameters.
         let rows = sqlx::query_as::<_, TaskRow>(
-            "SELECT id, filename, source_uri, protocol, destination, total_size, downloaded_bytes, status, error_code, error_message, created_at, updated_at, etag, last_modified, accept_ranges, retry_count, content_md5, temp_path, final_url, final_path, expected_sha256, server_connection_limit FROM download_tasks ORDER BY created_at DESC, id ASC",
+            "SELECT id, filename, source_uri, protocol, destination, total_size, downloaded_bytes, status, error_code, error_message, created_at, updated_at, etag, last_modified, accept_ranges, retry_count, content_md5, temp_path, final_url, final_path, expected_sha256, server_connection_limit, strict_network FROM download_tasks ORDER BY created_at DESC, id ASC",
         )
         .fetch_all(self.database.pool())
         .await?;
@@ -450,7 +453,7 @@ impl DownloadRepository {
         let total = sqlite_usize(total, "task count")?;
         let rows = if let Some(status) = status {
             sqlx::query_as::<_, TaskRow>(
-                "SELECT id, filename, source_uri, protocol, destination, total_size, downloaded_bytes, status, error_code, error_message, created_at, updated_at, etag, last_modified, accept_ranges, retry_count, content_md5, temp_path, final_url, final_path, expected_sha256, server_connection_limit FROM download_tasks WHERE status = ? ORDER BY created_at DESC, id ASC LIMIT ? OFFSET ?",
+                "SELECT id, filename, source_uri, protocol, destination, total_size, downloaded_bytes, status, error_code, error_message, created_at, updated_at, etag, last_modified, accept_ranges, retry_count, content_md5, temp_path, final_url, final_path, expected_sha256, server_connection_limit, strict_network FROM download_tasks WHERE status = ? ORDER BY created_at DESC, id ASC LIMIT ? OFFSET ?",
             )
             .bind(status.as_str())
             .bind(limit)
@@ -459,7 +462,7 @@ impl DownloadRepository {
             .await?
         } else {
             sqlx::query_as::<_, TaskRow>(
-                "SELECT id, filename, source_uri, protocol, destination, total_size, downloaded_bytes, status, error_code, error_message, created_at, updated_at, etag, last_modified, accept_ranges, retry_count, content_md5, temp_path, final_url, final_path, expected_sha256, server_connection_limit FROM download_tasks ORDER BY created_at DESC, id ASC LIMIT ? OFFSET ?",
+                "SELECT id, filename, source_uri, protocol, destination, total_size, downloaded_bytes, status, error_code, error_message, created_at, updated_at, etag, last_modified, accept_ranges, retry_count, content_md5, temp_path, final_url, final_path, expected_sha256, server_connection_limit, strict_network FROM download_tasks ORDER BY created_at DESC, id ASC LIMIT ? OFFSET ?",
             )
             .bind(limit)
             .bind(offset)
@@ -477,7 +480,7 @@ impl DownloadRepository {
 
     pub async fn get_task(&self, id: Uuid) -> Result<Option<DownloadTask>, StorageError> {
         let row = sqlx::query_as::<_, TaskRow>(
-            "SELECT id, filename, source_uri, protocol, destination, total_size, downloaded_bytes, status, error_code, error_message, created_at, updated_at, etag, last_modified, accept_ranges, retry_count, content_md5, temp_path, final_url, final_path, expected_sha256, server_connection_limit FROM download_tasks WHERE id = ?",
+            "SELECT id, filename, source_uri, protocol, destination, total_size, downloaded_bytes, status, error_code, error_message, created_at, updated_at, etag, last_modified, accept_ranges, retry_count, content_md5, temp_path, final_url, final_path, expected_sha256, server_connection_limit, strict_network FROM download_tasks WHERE id = ?",
         )
         .bind(id.to_string())
         .fetch_optional(self.database.pool())
@@ -488,7 +491,7 @@ impl DownloadRepository {
     pub async fn insert_task(&self, task: &DownloadTask) -> Result<(), StorageError> {
         let row = TaskRow::from_task(task)?;
         sqlx::query(
-            "INSERT INTO download_tasks (id, filename, source_uri, protocol, destination, total_size, downloaded_bytes, status, error_code, error_message, created_at, updated_at, etag, last_modified, accept_ranges, retry_count, content_md5, temp_path, final_url, final_path, expected_sha256, server_connection_limit) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO download_tasks (id, filename, source_uri, protocol, destination, total_size, downloaded_bytes, status, error_code, error_message, created_at, updated_at, etag, last_modified, accept_ranges, retry_count, content_md5, temp_path, final_url, final_path, expected_sha256, server_connection_limit, strict_network) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(row.id)
         .bind(row.filename)
@@ -512,6 +515,7 @@ impl DownloadRepository {
         .bind(row.final_path)
         .bind(row.expected_sha256)
         .bind(row.server_connection_limit)
+        .bind(row.strict_network)
         .execute(self.database.pool())
         .await?;
         Ok(())
@@ -535,7 +539,7 @@ impl DownloadRepository {
         let mut transaction = self.database.pool().begin().await?;
         for row in rows {
             sqlx::query(
-                "INSERT INTO download_tasks (id, filename, source_uri, protocol, destination, total_size, downloaded_bytes, status, error_code, error_message, created_at, updated_at, etag, last_modified, accept_ranges, retry_count, content_md5, temp_path, final_url, final_path, expected_sha256, server_connection_limit) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO download_tasks (id, filename, source_uri, protocol, destination, total_size, downloaded_bytes, status, error_code, error_message, created_at, updated_at, etag, last_modified, accept_ranges, retry_count, content_md5, temp_path, final_url, final_path, expected_sha256, server_connection_limit, strict_network) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             )
             .bind(row.id)
             .bind(row.filename)
@@ -559,6 +563,7 @@ impl DownloadRepository {
         .bind(row.final_path)
         .bind(row.expected_sha256)
         .bind(row.server_connection_limit)
+        .bind(row.strict_network)
             .execute(&mut *transaction)
             .await?;
         }
@@ -576,7 +581,7 @@ impl DownloadRepository {
     pub async fn update_task(&self, task: &DownloadTask) -> Result<bool, StorageError> {
         let row = TaskRow::from_task(task)?;
         let result = sqlx::query(
-            "UPDATE download_tasks SET filename = ?, source_uri = ?, protocol = ?, destination = ?, total_size = ?, downloaded_bytes = ?, status = ?, error_code = ?, error_message = ?, updated_at = ?, etag = ?, last_modified = ?, accept_ranges = ?, retry_count = ?, content_md5 = ?, temp_path = ?, final_url = ?, final_path = ?, expected_sha256 = ?, server_connection_limit = ? WHERE id = ?",
+            "UPDATE download_tasks SET filename = ?, source_uri = ?, protocol = ?, destination = ?, total_size = ?, downloaded_bytes = ?, status = ?, error_code = ?, error_message = ?, updated_at = ?, etag = ?, last_modified = ?, accept_ranges = ?, retry_count = ?, content_md5 = ?, temp_path = ?, final_url = ?, final_path = ?, expected_sha256 = ?, server_connection_limit = ?, strict_network = ? WHERE id = ?",
         )
         .bind(row.filename)
         .bind(row.source_uri)
@@ -598,6 +603,7 @@ impl DownloadRepository {
         .bind(row.final_path)
         .bind(row.expected_sha256)
         .bind(row.server_connection_limit)
+        .bind(row.strict_network)
         .bind(row.id)
         .execute(self.database.pool())
         .await?;
@@ -613,7 +619,7 @@ impl DownloadRepository {
     ) -> Result<bool, StorageError> {
         let mut transaction = self.database.pool().begin().await?;
         let row = sqlx::query_as::<_, TaskRow>(
-            "SELECT id, filename, source_uri, protocol, destination, total_size, downloaded_bytes, status, error_code, error_message, created_at, updated_at, etag, last_modified, accept_ranges, retry_count, content_md5, temp_path, final_url, final_path, expected_sha256, server_connection_limit FROM download_tasks WHERE id = ?",
+            "SELECT id, filename, source_uri, protocol, destination, total_size, downloaded_bytes, status, error_code, error_message, created_at, updated_at, etag, last_modified, accept_ranges, retry_count, content_md5, temp_path, final_url, final_path, expected_sha256, server_connection_limit, strict_network FROM download_tasks WHERE id = ?",
         )
         .bind(id.to_string())
         .fetch_optional(&mut *transaction)
@@ -627,7 +633,7 @@ impl DownloadRepository {
             .map_err(|error| StorageError::InvalidTask(error.to_string()))?;
         let updated = TaskRow::from_task(&task)?;
         sqlx::query(
-            "UPDATE download_tasks SET status = ?, downloaded_bytes = ?, error_code = ?, error_message = ?, updated_at = ?, etag = ?, last_modified = ?, accept_ranges = ?, retry_count = ?, content_md5 = ?, temp_path = ?, final_url = ?, final_path = ?, expected_sha256 = ?, server_connection_limit = ? WHERE id = ?",
+            "UPDATE download_tasks SET status = ?, downloaded_bytes = ?, error_code = ?, error_message = ?, updated_at = ?, etag = ?, last_modified = ?, accept_ranges = ?, retry_count = ?, content_md5 = ?, temp_path = ?, final_url = ?, final_path = ?, expected_sha256 = ?, server_connection_limit = ?, strict_network = ? WHERE id = ?",
         )
         .bind(updated.status)
         .bind(updated.downloaded_bytes)
@@ -644,6 +650,7 @@ impl DownloadRepository {
         .bind(updated.final_path)
         .bind(updated.expected_sha256)
         .bind(updated.server_connection_limit)
+        .bind(updated.strict_network)
         .bind(updated.id)
         .execute(&mut *transaction)
         .await?;
@@ -658,7 +665,7 @@ impl DownloadRepository {
         let row = TaskRow::from_task(task)?;
         let mut transaction = self.database.pool().begin().await?;
         sqlx::query(
-            "UPDATE download_tasks SET filename = ?, total_size = ?, downloaded_bytes = ?, status = ?, etag = ?, last_modified = ?, accept_ranges = ?, retry_count = ?, content_md5 = ?, temp_path = ?, final_url = ?, final_path = ?, expected_sha256 = ?, server_connection_limit = ?, updated_at = ? WHERE id = ?",
+            "UPDATE download_tasks SET filename = ?, total_size = ?, downloaded_bytes = ?, status = ?, etag = ?, last_modified = ?, accept_ranges = ?, retry_count = ?, content_md5 = ?, temp_path = ?, final_url = ?, final_path = ?, expected_sha256 = ?, server_connection_limit = ?, strict_network = ?, updated_at = ? WHERE id = ?",
         )
         .bind(row.filename)
         .bind(row.total_size)
@@ -674,6 +681,7 @@ impl DownloadRepository {
         .bind(row.final_path)
         .bind(row.expected_sha256)
         .bind(row.server_connection_limit)
+        .bind(row.strict_network)
         .bind(row.updated_at)
         .bind(row.id.clone())
         .execute(&mut *transaction)
@@ -772,7 +780,7 @@ impl DownloadRepository {
     /// ran: candidates for startup recovery.
     pub async fn incomplete_tasks(&self) -> Result<Vec<DownloadTask>, StorageError> {
         let rows = sqlx::query_as::<_, TaskRow>(
-            "SELECT id, filename, source_uri, protocol, destination, total_size, downloaded_bytes, status, error_code, error_message, created_at, updated_at, etag, last_modified, accept_ranges, retry_count, content_md5, temp_path, final_url, final_path, expected_sha256, server_connection_limit FROM download_tasks WHERE status NOT IN ('completed', 'failed', 'cancelled') ORDER BY created_at ASC, id ASC",
+            "SELECT id, filename, source_uri, protocol, destination, total_size, downloaded_bytes, status, error_code, error_message, created_at, updated_at, etag, last_modified, accept_ranges, retry_count, content_md5, temp_path, final_url, final_path, expected_sha256, server_connection_limit, strict_network FROM download_tasks WHERE status NOT IN ('completed', 'failed', 'cancelled') ORDER BY created_at ASC, id ASC",
         )
         .fetch_all(self.database.pool())
         .await?;

@@ -1,14 +1,27 @@
-//! HTTP client construction and resource probing.
+//! HTTP client construction, destination enforcement and resource probing.
 //!
-//! TLS validation is never disabled. Redirects are limited and an
-//! https→http downgrade is refused. The client is built once per engine
-//! and shared by every download.
+//! TLS validation is never disabled. Strict requests pin validated DNS
+//! answers while retaining the original hostname for TLS and HTTP Host
+//! headers. Redirects are followed manually so every target receives the same
+//! scheme, credential and destination-address checks.
 
 use crate::range::ContentRangeError;
-use crate::url::{redacted_url, redirect_is_safe, validate_url};
+use crate::url::{
+    is_public_address, redirect_is_safe, validate_url, validate_url_strict,
+};
 use nexus_core::DownloadsConfig;
-use reqwest::{Client, Method, redirect::Policy};
-use std::time::Duration;
+use reqwest::{
+    Client, ClientBuilder, Method, Request, Response,
+    dns::{Addrs, Name, Resolve, Resolving},
+    header::{HeaderName, HeaderValue, LOCATION},
+    redirect::Policy,
+};
+use std::{
+    fmt::Display,
+    net::SocketAddr,
+    sync::Arc,
+    time::Duration,
+};
 use thiserror::Error;
 use url::Url;
 
@@ -117,6 +130,46 @@ impl Default for Probe {
     }
 }
 
+/// A sanitized transport failure. Policy errors never include the request URL,
+/// which may contain signed query parameters or userinfo credentials.
+#[derive(Debug)]
+pub enum ClientError {
+    Reqwest(reqwest::Error),
+    Policy(String),
+    Redirect(String),
+}
+
+impl ClientError {
+    pub(crate) fn is_connect(&self) -> bool {
+        matches!(self, Self::Reqwest(error) if error.is_connect())
+    }
+
+    pub(crate) fn into_http_error(self) -> HttpError {
+        match self {
+            Self::Reqwest(error) => HttpError::Network(network_error(&error)),
+            Self::Policy(message) => HttpError::InvalidUrl(message),
+            Self::Redirect(message) => HttpError::Redirect(message),
+        }
+    }
+}
+
+impl Display for ClientError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Reqwest(error) => formatter.write_str(&network_error(error)),
+            Self::Policy(message) | Self::Redirect(message) => formatter.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for ClientError {}
+
+impl From<reqwest::Error> for ClientError {
+    fn from(error: reqwest::Error) -> Self {
+        Self::Reqwest(error)
+    }
+}
+
 /// Convert a reqwest error into a deliberately non-sensitive diagnostic.
 /// Reqwest's display text can contain the complete request URL, including a
 /// signed query string, so it must not be persisted or rendered verbatim.
@@ -134,71 +187,279 @@ pub(crate) fn network_error(error: &reqwest::Error) -> String {
     }
 }
 
-pub fn build_client(config: &DownloadsConfig) -> Result<Client, HttpError> {
-    let max_redirects = usize::from(config.max_redirects);
-    let builder = Client::builder()
+type DnsBoxError = Box<dyn std::error::Error + Send + Sync>;
+
+/// Resolve through the system resolver and reject the entire answer if any
+/// address is outside the public untrusted-download boundary. Reqwest uses
+/// these exact addresses for the connection, so a later DNS rebinding cannot
+/// silently fall back to a private answer.
+struct PublicDnsResolver;
+
+impl Resolve for PublicDnsResolver {
+    fn resolve(&self, name: Name) -> Resolving {
+        let host = name.as_str().to_ascii_lowercase();
+        Box::pin(async move {
+            if host == "localhost"
+                || host.ends_with(".localhost")
+                || host.ends_with(".local")
+                || host.ends_with(".internal")
+            {
+                return Err(DnsBoxError::from(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "local destination hostname is not allowed",
+                )));
+            }
+            let addresses = tokio::net::lookup_host((host.as_str(), 0))
+                .await
+                .map_err(|error| -> DnsBoxError { Box::new(error) })?
+                .map(|mut address| {
+                    address.set_port(0);
+                    address
+                })
+                .collect::<Vec<SocketAddr>>();
+            if addresses.is_empty()
+                || addresses
+                    .iter()
+                    .any(|address| !is_public_address(address.ip()))
+            {
+                return Err(DnsBoxError::from(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "destination resolves to a private or local network address",
+                )));
+            }
+            Ok(Box::new(addresses.into_iter()) as Addrs)
+        })
+    }
+}
+
+fn client_builder(config: &DownloadsConfig) -> ClientBuilder {
+    Client::builder()
         .user_agent(DEFAULT_USER_AGENT)
         .connect_timeout(Duration::from_secs(config.connect_timeout_secs.max(1)))
         .timeout(Duration::from_secs(config.request_timeout_secs.max(1)))
-        .redirect(Policy::custom(move |attempt| {
-            if attempt.previous().len() >= max_redirects {
-                return attempt.error("too many redirects");
+        // Redirects are handled by HttpClient so DNS and credential policy can
+        // be applied to every hop rather than only to the initial URL.
+        .redirect(Policy::none())
+}
+
+/// Cloneable HTTP transport used by the engine and probe helpers.
+#[derive(Clone)]
+pub struct HttpClient {
+    config: DownloadsConfig,
+    client: Client,
+    strict_client: Client,
+}
+
+impl HttpClient {
+    pub fn get(&self, url: impl reqwest::IntoUrl) -> RequestBuilder {
+        self.request(Method::GET, url)
+    }
+
+    pub fn request(&self, method: Method, url: impl reqwest::IntoUrl) -> RequestBuilder {
+        self.request_with_policy(method, url, false)
+    }
+
+    pub fn get_with_policy(
+        &self,
+        url: impl reqwest::IntoUrl,
+        strict: bool,
+    ) -> RequestBuilder {
+        self.request_with_policy(Method::GET, url, strict)
+    }
+
+    pub fn request_with_policy(
+        &self,
+        method: Method,
+        url: impl reqwest::IntoUrl,
+        strict: bool,
+    ) -> RequestBuilder {
+        RequestBuilder {
+            client: self.clone(),
+            inner: self.client.request(method, url),
+            strict,
+        }
+    }
+
+    async fn send_request(&self, request: Request, strict: bool) -> Result<Response, ClientError> {
+        let max_redirects = usize::from(self.config.max_redirects);
+        let mut request = request;
+        let mut redirect_count = 0_usize;
+        loop {
+            let current_url = request.url().clone();
+            if strict {
+                validate_url_strict(current_url.as_str())
+                    .map_err(|error| ClientError::Policy(error.to_string()))?;
+            } else {
+                validate_url(current_url.as_str())
+                    .map_err(|error| ClientError::Policy(error.to_string()))?;
             }
-            let from = attempt.previous().last().cloned();
-            match from {
-                Some(from) if !redirect_is_safe(&from, attempt.url()) => {
-                    attempt.error("unsafe redirect")
-                }
-                _ => attempt.follow(),
+            let client = if strict {
+                self.strict_client.clone()
+            } else {
+                self.client.clone()
+            };
+            let method = request.method().clone();
+            let headers = request.headers().clone();
+            let response = client.send(request).await.map_err(ClientError::Reqwest)?;
+            let status = response.status();
+            if !matches!(
+                status.as_u16(),
+                301 | 302 | 303 | 307 | 308
+            ) {
+                return Ok(response);
             }
-        }));
-    builder
+            if redirect_count >= max_redirects {
+                return Err(ClientError::Redirect("too many redirects".to_owned()));
+            }
+            let Some(location) = response
+                .headers()
+                .get(LOCATION)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned)
+            else {
+                return Ok(response);
+            };
+            let next_url = current_url
+                .join(&location)
+                .map_err(|_| ClientError::Redirect("invalid redirect target".to_owned()))?;
+            if !redirect_is_safe(&current_url, &next_url) {
+                return Err(ClientError::Redirect("unsafe redirect".to_owned()));
+            }
+            if strict {
+                validate_url_strict(next_url.as_str())
+                    .map_err(|error| ClientError::Policy(error.to_string()))?;
+            } else {
+                validate_url(next_url.as_str())
+                    .map_err(|error| ClientError::Policy(error.to_string()))?;
+            }
+            let mut next_headers = headers;
+            if !same_origin(&current_url, &next_url) {
+                next_headers.remove(reqwest::header::AUTHORIZATION);
+                next_headers.remove(reqwest::header::COOKIE);
+                next_headers.remove(reqwest::header::PROXY_AUTHORIZATION);
+            }
+            let next_method = if status.as_u16() == 303 && method != Method::HEAD {
+                Method::GET
+            } else {
+                method
+            };
+            let mut next_request = Request::new(next_method, next_url);
+            *next_request.headers_mut() = next_headers;
+            request = next_request;
+            redirect_count += 1;
+        }
+    }
+
+}
+
+/// Request builder that carries the trust policy through to transport send.
+pub struct RequestBuilder {
+    client: HttpClient,
+    inner: reqwest::RequestBuilder,
+    strict: bool,
+}
+
+impl RequestBuilder {
+    pub fn header<K, V>(mut self, key: K, value: V) -> Self
+    where
+        HeaderName: TryFrom<K>,
+        <HeaderName as TryFrom<K>>::Error: Into<http::Error>,
+        HeaderValue: TryFrom<V>,
+        <HeaderValue as TryFrom<V>>::Error: Into<http::Error>,
+    {
+        self.inner = self.inner.header(key, value);
+        self
+    }
+
+    pub fn basic_auth<U, P>(mut self, username: U, password: Option<P>) -> Self
+    where
+        U: Display,
+        P: Display,
+    {
+        self.inner = self.inner.basic_auth(username, password);
+        self
+    }
+
+    pub async fn send(self) -> Result<Response, ClientError> {
+        let request = self.inner.build().map_err(ClientError::Reqwest)?;
+        if request.body().is_some() {
+            return Err(ClientError::Policy(
+                "request bodies are not supported by this transport".to_owned(),
+            ));
+        }
+        self.client.send_request(request, self.strict).await
+    }
+}
+
+pub fn build_client(config: &DownloadsConfig) -> Result<HttpClient, HttpError> {
+    let client = client_builder(config)
         .build()
-        .map_err(|error| HttpError::Network(network_error(&error)))
+        .map_err(|error| HttpError::Network(network_error(&error)))?;
+    let strict_client = client_builder(config)
+        .dns_resolver(Arc::new(PublicDnsResolver))
+        .build()
+        .map_err(|error| HttpError::Network(network_error(&error)))?;
+    Ok(HttpClient {
+        config: config.clone(),
+        client,
+        strict_client,
+    })
 }
 
 /// Probe a URL with HEAD, falling back to a ranged GET when HEAD is not
-/// supported. Never downloads the body.
-pub async fn probe(client: &Client, raw_url: &str) -> Result<Probe, HttpError> {
-    let url = validate_url(raw_url).map_err(|error| HttpError::InvalidUrl(error.to_string()))?;
+/// supported. This compatibility entry point permits explicit local desktop
+/// destinations; use `probe_with_policy` for untrusted input.
+pub async fn probe(client: &HttpClient, raw_url: &str) -> Result<Probe, HttpError> {
+    probe_with_policy(client, raw_url, false).await
+}
+
+pub async fn probe_with_policy(
+    client: &HttpClient,
+    raw_url: &str,
+    strict: bool,
+) -> Result<Probe, HttpError> {
+    let url = if strict {
+        validate_url_strict(raw_url)
+    } else {
+        validate_url(raw_url)
+    }
+    .map_err(|error| HttpError::InvalidUrl(error.to_string()))?;
     let response = client
-        .request(Method::HEAD, url.clone())
+        .request_with_policy(Method::HEAD, url.clone(), strict)
         .send()
         .await
-        .map_err(|error| HttpError::Network(network_error(&error)))?;
+        .map_err(ClientError::into_http_error)?;
     let status = response.status();
     if status.is_success() {
         return Ok(probe_from_response(response));
     }
     if status.as_u16() == 405 || status.as_u16() == 501 {
-        return probe_with_ranged_get(client, &url).await;
-    }
-    if status.is_client_error() || status.is_server_error() {
-        return Err(HttpError::HttpStatus {
-            status: status.as_u16(),
-            url: redacted_url(&url),
-        });
+        return probe_with_ranged_get(client, &url, strict).await;
     }
     Err(HttpError::HttpStatus {
         status: status.as_u16(),
-        url: redacted_url(&url),
+        url: crate::url::redacted_url(&url),
     })
 }
 
-async fn probe_with_ranged_get(client: &Client, url: &Url) -> Result<Probe, HttpError> {
+async fn probe_with_ranged_get(
+    client: &HttpClient,
+    url: &Url,
+    strict: bool,
+) -> Result<Probe, HttpError> {
     let response = client
-        .get(url.clone())
+        .get_with_policy(url.clone(), strict)
         .header("Range", "bytes=0-0")
         .send()
         .await
-        .map_err(|error| HttpError::Network(network_error(&error)))?;
+        .map_err(ClientError::into_http_error)?;
     let status = response.status();
     if status.is_success() || status.as_u16() == 206 {
         return Ok(probe_from_response(response));
     }
     Err(HttpError::HttpStatus {
         status: status.as_u16(),
-        url: redacted_url(url),
+        url: crate::url::redacted_url(url),
     })
 }
 
@@ -252,6 +513,15 @@ fn probe_from_response(response: reqwest::Response) -> Probe {
         filename,
         final_url: response.url().clone(),
     }
+}
+
+fn same_origin(from: &Url, to: &Url) -> bool {
+    from.scheme() == to.scheme()
+        && from.host_str().is_some_and(|host| {
+            to.host_str()
+                .is_some_and(|other| host.eq_ignore_ascii_case(other))
+        })
+        && from.port_or_known_default() == to.port_or_known_default()
 }
 
 #[cfg(test)]
