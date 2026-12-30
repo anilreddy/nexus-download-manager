@@ -952,6 +952,26 @@ pub fn plan_queue_resumes_for_queue(
     )
 }
 
+/// Select failed tasks for an explicit retry without making the periodic
+/// scheduler retry terminal work automatically. Other queues still count
+/// towards the same global and per-queue concurrency budgets.
+pub fn plan_queue_retries_for_queue(
+    queues: &[Queue],
+    items: &[QueueItem],
+    tasks: &[DownloadTask],
+    global_limit: u32,
+    queue_id: Uuid,
+) -> Vec<Uuid> {
+    plan_queue(
+        queues,
+        items,
+        tasks,
+        global_limit,
+        Some(queue_id),
+        |status| status == DownloadStatus::Failed,
+    )
+}
+
 fn plan_queue(
     queues: &[Queue],
     items: &[QueueItem],
@@ -1166,6 +1186,46 @@ mod tests {
         let mut active_tasks = tasks;
         active_tasks[0].status = DownloadStatus::Downloading;
         assert!(plan_queue_resumes(&[queue], &items, &active_tasks, 2).is_empty());
+    }
+
+    #[test]
+    fn explicit_retry_planner_respects_limits_without_auto_retrying() {
+        let mut queue = Queue::new("Work").unwrap();
+        queue.max_concurrent = Some(1);
+        let failed = Uuid::new_v4();
+        let other = Uuid::new_v4();
+        let items = vec![
+            QueueItem::new(failed, queue.id, 0),
+            QueueItem::new(other, queue.id, 1),
+        ];
+        let tasks = vec![
+            task(failed, DownloadStatus::Failed),
+            task(other, DownloadStatus::Failed),
+        ];
+        assert_eq!(
+            plan_queue_retries_for_queue(
+                &[queue.clone()],
+                &items,
+                &tasks,
+                2,
+                queue.id,
+            ),
+            vec![failed]
+        );
+        assert!(plan_queue_starts(&[queue.clone()], &items, &tasks, 2).is_empty());
+
+        let mut with_active = tasks;
+        with_active[1].status = DownloadStatus::Downloading;
+        assert!(
+            plan_queue_retries_for_queue(
+                &[queue.clone()],
+                &items,
+                &with_active,
+                2,
+                queue.id,
+            )
+            .is_empty()
+        );
     }
 
     #[test]

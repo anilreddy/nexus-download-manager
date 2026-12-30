@@ -162,6 +162,41 @@ async fn browser_submission_survives_database_reopen() {
 }
 
 #[tokio::test]
+async fn queue_rates_and_membership_survive_database_reopen() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("nexus.db");
+    let (queue_id, task_id) = {
+        let database = Database::connect(&path).await.unwrap();
+        let downloads = DownloadRepository::new(database.clone());
+        let phase4 = Phase4Repository::new(database.clone());
+        let task = task("queued.zip");
+        downloads.insert_task(&task).await.unwrap();
+        let mut queue = Queue::new("Persistent rates").unwrap();
+        queue.max_concurrent = Some(2);
+        queue.bandwidth_limit_bps = 123_456;
+        phase4.create_queue(&queue).await.unwrap();
+        let mut item = QueueItem::new(task.id, queue.id, 0);
+        item.priority = Priority::High;
+        phase4.put_queue_item(&item).await.unwrap();
+        database.close().await;
+        (queue.id, task.id)
+    };
+
+    let reopened = Database::connect(&path).await.unwrap();
+    let phase4 = Phase4Repository::new(reopened.clone());
+    let queues = phase4.list_queues().await.unwrap();
+    assert_eq!(queues.len(), 1);
+    assert_eq!(queues[0].id, queue_id);
+    assert_eq!(queues[0].max_concurrent, Some(2));
+    assert_eq!(queues[0].bandwidth_limit_bps, 123_456);
+    let items = phase4.list_queue_items_for(queue_id).await.unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].task_id, task_id);
+    assert_eq!(items[0].priority, Priority::High);
+    reopened.close().await;
+}
+
+#[tokio::test]
 async fn queue_reorder_rejects_unknown_members_without_partial_updates() {
     let database = Database::connect(":memory:").await.unwrap();
     let downloads = DownloadRepository::new(database.clone());

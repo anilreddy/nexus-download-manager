@@ -2,7 +2,8 @@ use crate::engines::WorkerEngines;
 use nexus_core::{
     AllocationRequest, DownloadStatus, DownloadTask, Queue, QueueItem, QueueState, Schedule,
     ScheduleAction, ScheduleTarget, ScheduledOccurrence, Timestamp, allocate_bandwidth,
-    due_occurrence, plan_queue_resumes_for_queue, plan_queue_starts, plan_queue_starts_for_queue,
+    due_occurrence, plan_queue_resumes_for_queue, plan_queue_retries_for_queue,
+    plan_queue_starts, plan_queue_starts_for_queue,
 };
 use nexus_storage::{DownloadRepository, Phase4Repository};
 use std::collections::{HashMap, HashSet};
@@ -97,7 +98,7 @@ fn plan_queue_rates(
             .collect::<Vec<_>>();
         let requested_for_queue = queue_items
             .iter()
-            .filter(|item| requested.contains(&item.task_id))
+            .filter(|item| requested.contains(&item.task_id) && !active.contains(&item.task_id))
             .map(|item| item.task_id)
             .collect::<Vec<_>>();
 
@@ -114,18 +115,14 @@ fn plan_queue_rates(
         if queue.bandwidth_limit_bps == 0 {
             for task_id in active.iter().chain(requested_for_queue.iter()) {
                 plan.rates.insert(*task_id, 0);
-                allowed_starts.insert(*task_id);
             }
-            // Active tasks must not be inserted into the start set merely
-            // because they were chained for rate reconciliation.
-            for task_id in active {
-                allowed_starts.remove(&task_id);
-            }
+            allowed_starts.extend(requested_for_queue);
             continue;
         }
 
         let mut remaining_active = active;
         let mut active_rates = HashMap::new();
+        let mut queue_paused = false;
         loop {
             if remaining_active.is_empty() {
                 break;
@@ -156,12 +153,13 @@ fn plan_queue_rates(
                 plan.rates.insert(*task_id, 1);
                 plan.pause.push(*task_id);
             }
+            queue_paused = true;
             remaining_active.retain(|task_id| !zero.contains(task_id));
         }
 
-        if !plan.pause.is_empty() {
-            // Do not start additional work while pause requests from this or
-            // another queue are still being reflected in task status.
+        if queue_paused {
+            // Suppress new starts only in the queue whose active tasks need to
+            // pause. An unrelated queue must retain its available budget.
             continue;
         }
         let used = active_rates
@@ -212,9 +210,6 @@ async fn start_with_queue_rates(
             .await
             .map_err(|error| error.to_string())?;
     }
-    if !plan.pause.is_empty() {
-        return Ok(Vec::new());
-    }
     let starts = plan.starts;
     for task_id in &starts {
         engine
@@ -242,7 +237,14 @@ pub async fn resume_task(
         .await
         .map_err(|error| error.to_string())?;
     for task in tasks {
-        if !all_tasks.iter().any(|saved| saved.id == task.id) {
+        if let Some(saved) = all_tasks
+            .iter_mut()
+            .find(|saved| saved.id == task.id)
+        {
+            // Engine events and remote refreshes can make the worker snapshot
+            // newer than SQLite. Prefer that snapshot for lifecycle decisions.
+            *saved = task.clone();
+        } else {
             all_tasks.push(task.clone());
         }
     }
@@ -282,6 +284,10 @@ pub async fn resume_task(
             .map_err(|error| error.to_string());
     }
     if task.status.is_active() {
+        let plan = plan_queue_rates(&queues, &items, &all_tasks, &[]);
+        if plan.pause.contains(&task_id) {
+            return Err("queue bandwidth capacity reached".to_owned());
+        }
         return start_with_queue_rates(engine, &all_tasks, downloads, &queues, &items, Vec::new())
             .await
             .map(|_| ());
@@ -293,9 +299,15 @@ pub async fn resume_task(
         DownloadStatus::Paused => {
             plan_queue_resumes_for_queue(&queues, &items, &all_tasks, global_limit, item.queue_id)
         }
-        // Failed tasks use the engines' explicit retry path. The engine still
-        // enforces its own concurrency limit when creating the retry.
-        DownloadStatus::Failed => vec![task_id],
+        // Failed tasks use the engines' explicit retry path, but only after
+        // the same global and per-queue concurrency budget has a free slot.
+        DownloadStatus::Failed => plan_queue_retries_for_queue(
+            &queues,
+            &items,
+            &all_tasks,
+            global_limit,
+            item.queue_id,
+        ),
         DownloadStatus::Initializing | DownloadStatus::Downloading => Vec::new(),
         DownloadStatus::Completed | DownloadStatus::Cancelled => Vec::new(),
     };
@@ -469,6 +481,15 @@ async fn execute_queue(
         }
         ScheduleAction::Start | ScheduleAction::Resume => {
             queues[queue_index].state = QueueState::Active;
+            queues[queue_index].updated_at = now;
+            // Persist the requested state before starting work. If bandwidth
+            // is insufficient, the queue is still active but the schedule
+            // reports the partial failure instead of silently succeeding.
+            context
+                .phase4
+                .update_queue(&queues[queue_index])
+                .await
+                .map_err(|error| error.to_string())?;
             let task_ids = if occurrence.action == ScheduleAction::Start {
                 plan_queue_starts_for_queue(
                     &queues,
@@ -486,15 +507,22 @@ async fn execute_queue(
                     queue_id,
                 )
             };
-            start_with_queue_rates(
+            let started = start_with_queue_rates(
                 context.engine,
                 context.tasks,
                 context.downloads,
                 &queues,
                 &items,
-                task_ids,
+                task_ids.clone(),
             )
             .await?;
+            if task_ids
+                .iter()
+                .any(|task_id| !started.contains(task_id))
+            {
+                return Err("queue or bandwidth capacity reached".to_owned());
+            }
+            return Ok(());
         }
     }
     queues[queue_index].updated_at = now;
@@ -588,5 +616,45 @@ mod tests {
         assert_eq!(first, second);
         assert_eq!(first.rates[&high], 1);
         assert!(!first.starts.contains(&low));
+        assert!(!first.rates.contains_key(&low));
+    }
+
+    #[test]
+    fn one_queues_pause_does_not_suppress_another_queues_start() {
+        let mut constrained = Queue::new("Constrained").unwrap();
+        constrained.bandwidth_limit_bps = 1;
+        let mut independent = Queue::new("Independent").unwrap();
+        independent.bandwidth_limit_bps = 100;
+        let high = Uuid::new_v4();
+        let low = Uuid::new_v4();
+        let waiting = Uuid::new_v4();
+        let independent_start = Uuid::new_v4();
+        let mut high_item = QueueItem::new(high, constrained.id, 0);
+        high_item.priority = Priority::High;
+        let mut low_item = QueueItem::new(low, constrained.id, 1);
+        low_item.priority = Priority::Low;
+        let items = vec![
+            high_item,
+            low_item,
+            QueueItem::new(waiting, constrained.id, 2),
+            QueueItem::new(independent_start, independent.id, 0),
+        ];
+        let tasks = vec![
+            task(high, DownloadStatus::Downloading),
+            task(low, DownloadStatus::Downloading),
+            task(waiting, DownloadStatus::Queued),
+            task(independent_start, DownloadStatus::Queued),
+        ];
+
+        let plan = plan_queue_rates(
+            &[constrained, independent],
+            &items,
+            &tasks,
+            &[waiting, independent_start],
+        );
+        assert_eq!(plan.pause, vec![low]);
+        assert!(!plan.starts.contains(&waiting));
+        assert!(plan.starts.contains(&independent_start));
+        assert!(plan.rates[&independent_start] > 0);
     }
 }

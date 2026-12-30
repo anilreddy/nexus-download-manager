@@ -353,8 +353,13 @@ impl TorrentEngine {
                     self.session.pause(&handle).await.map_err(engine_error)?;
                 }
                 if !terminal {
-                    task.status = DownloadStatus::Paused;
-                    task.updated_at = nexus_core::Timestamp::now();
+                    let recovered = status_after_recovery(task.status);
+                    if recovered != task.status {
+                        // Interrupted transfers become paused, while pending
+                        // and rule-queued records remain scheduler-eligible.
+                        task.status = recovered;
+                        task.updated_at = nexus_core::Timestamp::now();
+                    }
                 }
                 self.handles.write().await.insert(task.id, handle);
                 self.tasks.write().await.insert(task.id, task.clone());
@@ -366,7 +371,7 @@ impl TorrentEngine {
                     recovered.push(task);
                     continue;
                 }
-                task.status = DownloadStatus::Paused;
+                task.status = status_after_recovery(task.status);
                 task.updated_at = nexus_core::Timestamp::now();
                 let metainfo = stored.and_then(|stored| stored.metainfo);
                 self.add_task_with_metainfo(task.clone(), true, true, false, metainfo)
@@ -1348,6 +1353,14 @@ async fn write_sanitized_session(
     Ok(())
 }
 
+fn status_after_recovery(status: DownloadStatus) -> DownloadStatus {
+    if status.is_active() {
+        DownloadStatus::Paused
+    } else {
+        status
+    }
+}
+
 fn engine_error(error: impl std::fmt::Display) -> EngineError {
     EngineError::Internal(error.to_string())
 }
@@ -1485,6 +1498,89 @@ mod tests {
             trackers: vec![],
             magnet_uri: None,
             total_size: 0,
+        }
+    }
+
+    #[test]
+    fn queue_and_global_torrent_caps_compose_by_using_the_tighter_limit() {
+        let mut config = TorrentConfig::default();
+        config.max_download_speed_bps = 100;
+        assert_eq!(
+            transfer_limits(&config, 40).unwrap().download_bps,
+            NonZeroU32::new(40)
+        );
+        assert_eq!(
+            transfer_limits(&config, 120).unwrap().download_bps,
+            NonZeroU32::new(100)
+        );
+        config.max_download_speed_bps = 0;
+        assert_eq!(
+            transfer_limits(&config, 40).unwrap().download_bps,
+            NonZeroU32::new(40)
+        );
+        assert_eq!(transfer_limits(&config, 0).unwrap().download_bps, None);
+    }
+
+    #[tokio::test]
+    async fn torrent_limiter_enforces_a_real_download_budget() {
+        let limits = librqbit::limits::Limits::new(LimitsConfig {
+            upload_bps: None,
+            download_bps: NonZeroU32::new(1_000),
+        });
+        let started = Instant::now();
+        limits
+            .prepare_for_download(NonZeroU32::new(2_000).unwrap())
+            .await
+            .unwrap();
+        assert!(started.elapsed() >= Duration::from_millis(900));
+    }
+
+    #[tokio::test]
+    async fn torrent_live_rate_change_interrupts_a_tiny_rate_wait() {
+        let limits = Arc::new(librqbit::limits::Limits::new(LimitsConfig {
+            upload_bps: None,
+            download_bps: NonZeroU32::new(1),
+        }));
+        let waiting = {
+            let limits = limits.clone();
+            tokio::spawn(async move {
+                limits
+                    .prepare_for_download(NonZeroU32::new(1_024).unwrap())
+                    .await
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        limits.set_download_bps(NonZeroU32::new(1_000_000));
+        tokio::time::timeout(Duration::from_millis(500), waiting)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            limits.get_download_bps(),
+            NonZeroU32::new(1_000_000)
+        );
+    }
+
+    #[test]
+    fn recovery_pauses_only_interrupted_active_transfers() {
+        assert_eq!(
+            status_after_recovery(DownloadStatus::Downloading),
+            DownloadStatus::Paused
+        );
+        assert_eq!(
+            status_after_recovery(DownloadStatus::Initializing),
+            DownloadStatus::Paused
+        );
+        for status in [
+            DownloadStatus::Pending,
+            DownloadStatus::Queued,
+            DownloadStatus::Paused,
+            DownloadStatus::Completed,
+            DownloadStatus::Failed,
+            DownloadStatus::Cancelled,
+        ] {
+            assert_eq!(status_after_recovery(status), status);
         }
     }
 

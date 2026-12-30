@@ -43,7 +43,8 @@ pub use phase4::{
     NotificationPreferences, Phase4Error, Phase4Settings, Priority, Queue, QueueItem, QueueState,
     QuietHours, Recurrence, Schedule, ScheduleAction, ScheduleTarget, TaskOrganisation, Weekday,
     allocate_bandwidth, assign_category, duplicate_key, plan_queue_resumes,
-    plan_queue_resumes_for_queue, plan_queue_starts, plan_queue_starts_for_queue,
+    plan_queue_resumes_for_queue, plan_queue_retries_for_queue, plan_queue_starts,
+    plan_queue_starts_for_queue,
 };
 pub use phase4_schedule::{
     ScheduledOccurrence, due_occurrence, is_quiet, next_occurrence_after, upcoming_occurrences,
