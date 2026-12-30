@@ -637,6 +637,7 @@ impl NexusView {
         let mut next = self.settings.clone();
         next.remote_management.listen_address = address;
         next.remote_management.port = port;
+        next.remote_management.allow_non_loopback = false;
         if let Err(error) = next.validate() {
             self.error = Some(error.to_string());
             cx.notify();

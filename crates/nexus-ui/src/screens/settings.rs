@@ -667,14 +667,10 @@ impl NexusView {
             )
             .child(Input::new(&self.remote_port_input).w_full())
             .child(
-                Checkbox::new("remote-management-allow-non-loopback")
-                    .label("I explicitly approve a non-loopback listener")
-                    .checked(self.settings.remote_management.allow_non_loopback)
-                    .on_change(cx.listener(|this, value, _, cx| {
-                        this.settings.remote_management.allow_non_loopback = *value;
-                        this.persist_settings();
-                        cx.notify();
-                    })),
+                div()
+                    .text_xs()
+                    .text_color(palette.warning)
+                    .child("Non-loopback listeners are disabled until the remote service supports TLS."),
             )
             .child(
                 Button::new("save-remote-management")
@@ -710,7 +706,7 @@ impl NexusView {
         );
         page = page.child(Self::settings_section(
             "Remote management",
-            "Optional local API and lightweight browser dashboard. Non-loopback access requires explicit approval.",
+            "Optional loopback-only API and lightweight browser dashboard. Non-loopback access requires TLS.",
             palette,
             remote.into_any_element(),
         ));

@@ -325,7 +325,9 @@ impl RemoteManagementSettings {
             .map_err(|_| {
                 ConfigValidationError::InvalidRemoteListenAddress(self.listen_address.clone())
             })?;
-        if !self.allow_non_loopback && !address.is_loopback() {
+        if !address.is_loopback() {
+            // The current transport is plaintext HTTP. An approval flag must
+            // never make a LAN/public listener safe; TLS is required first.
             return Err(ConfigValidationError::RemoteExposureNotApproved);
         }
         Ok(())
@@ -688,7 +690,7 @@ pub enum ConfigValidationError {
     InvalidSeedingRatio(u32),
     #[error("remote_management.listen_address must be an IP literal")]
     InvalidRemoteListenAddress(String),
-    #[error("remote management on a non-loopback interface requires explicit approval")]
+    #[error("remote management requires a loopback listener until TLS is available")]
     RemoteExposureNotApproved,
     #[error("invalid Phase 6 policy: {0}")]
     InvalidPhase6Policy(String),
