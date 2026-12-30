@@ -102,11 +102,7 @@ async fn benchmark_pause_resume_overhead_and_startup_recovery() {
     )
     .unwrap();
     let task = engine
-        .start_url(
-            &format!("{}/large-slow", server.base_url),
-            dir.path(),
-            None,
-        )
+        .start_url(&format!("{}/large-slow", server.base_url), dir.path(), None)
         .await
         .unwrap();
     sleep(Duration::from_millis(300)).await;
