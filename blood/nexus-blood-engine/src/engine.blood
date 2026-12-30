@@ -126,7 +126,7 @@ priv fn initialize(mut engine: Engine, command: Command) -> CommandResult {
                 ))
                 return CommandResult { messages: out, should_exit: false }
             }
-            engine.log_level = command.log_level
+            engine.log_level = command.log_level.clone()
             transition(mut engine, command.request_id, .Ready, mut out)
             out.push(message_from_engine(engine, command.request_id, "response", "applied", true))
             CommandResult { messages: out, should_exit: false }
