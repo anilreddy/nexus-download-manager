@@ -250,13 +250,13 @@ jobs:
           lock = tomllib.loads(Path("Cargo.lock").read_text())
           packages = lock["package"]
           zbus5 = [p for p in packages if p["name"] == "zbus" and p["version"] == "5.19.0"]
-          zbus6 = [p for p in packages if p["name"] == "zbus" and p["version"] == "6.9.0"]
+          zbus6 = [p for p in packages if p["name"] == "zbus" and p["version"] == "6.10.0"]
           assert len(zbus5) == 1, zbus5
           assert len(zbus6) == 1, zbus6
           assert "source" not in zbus5[0] and "checksum" not in zbus5[0], zbus5[0]
           assert zbus6[0]["source"].startswith("registry+"), zbus6[0]
           assert Path("vendor/zbus/zbus/src/message/fields.rs").is_file()
-          print("zbus 5.19.0 is the reviewed local backport; zbus 6.9.0 remains registry-locked")
+          print("zbus 5.19.0 is the reviewed local backport; zbus 6.10.0 remains registry-locked")
           PY
 
       - name: Audit the locked dependency graph
