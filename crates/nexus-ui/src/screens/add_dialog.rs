@@ -61,7 +61,9 @@ impl NexusView {
             };
             dialog = dialog
                 .child(div().text_sm().child(status))
-                .child(div().text_xs().text_color(palette.text_muted).child("Keep this window open. NEXUS will add the download when initialization succeeds."));
+                .child(div().text_xs().text_color(palette.text_muted).child(
+                "Keep this window open. NEXUS will add the download when initialization succeeds.",
+            ));
         } else {
             dialog = dialog.child(
                 h_flex()
