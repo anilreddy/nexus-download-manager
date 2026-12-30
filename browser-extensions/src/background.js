@@ -1,76 +1,45 @@
 /* NEXUS extension background worker. */
 (() => {
   "use strict";
-
   const bridge = globalThis.NexusBridge;
   const api = bridge.api;
-  let settings = {
-    token: "", port: 0, queueId: "", categoryId: "", destination: "", intercept: false
-  };
-  const pending = new Map();
+  let settings = { token: "", port: 0, queueId: "", categoryId: "", destination: "", intercept: false };
+  const inFlight = new Set();
 
-  async function refreshSettings() {
-    settings = await bridge.loadSettings();
-  }
+  async function refreshSettings() { settings = await bridge.loadSettings(); }
 
-  function capturePayload(details) {
-    return bridge.downloadPayload(settings, details.url, details.method, details.type);
-  }
-
-  api.webRequest.onBeforeRequest.addListener((details) => {
-    if (!settings.intercept || details.tabId < 0 || details.type !== "main_frame") {
-      return;
-    }
-    // Keep a bounded local capture buffer. The native bridge is contacted only
-    // for this navigation capture; context-menu submission remains explicit.
-    if (pending.size >= 128) {
-      pending.clear();
-    }
-    pending.set(details.requestId, {
-      url: details.url,
-      method: details.method,
-      type: details.type,
-      tabId: details.tabId
-    });
-    bridge.request(settings, "/v1/capture", capturePayload(details)).catch(() => {
-      // A disconnected bridge is not a reason to expose request metadata in
-      // console logs or to retry sensitive request data automatically.
-    });
-  }, { urls: ["http://*/*", "https://*/*"] });
+  // Transfer actual browser downloads to NEXUS only when the user enables interception.
+  // Keep the browser transfer alive unless the authenticated local bridge accepts it.
+  api.downloads.onCreated.addListener((item) => {
+    if (!settings.intercept || !item || !item.url || inFlight.has(item.id)) return;
+    if (!bridge.httpUrl(item.url)) return;
+    inFlight.add(item.id);
+    const payload = bridge.downloadPayload(settings, item.url, "GET", "download");
+    payload.download.filename = item.filename ? item.filename.split(/[\\/]/).pop() : null;
+    bridge.request(settings, "/v1/download", payload.download)
+      .then(() => api.downloads.cancel(item.id))
+      .catch(() => {})
+      .finally(() => inFlight.delete(item.id));
+  });
 
   api.contextMenus.onClicked.addListener((info) => {
-    if (info.menuItemId !== "nexus-send-link") {
-      return;
-    }
+    if (info.menuItemId !== "nexus-send-link") return;
     const url = info.linkUrl || info.pageUrl;
-    if (!url) {
-      return;
-    }
+    if (!url) return;
     const payload = bridge.downloadPayload(settings, url, "GET", "main_frame");
     payload.download.filename = null;
     bridge.request(settings, "/v1/download", payload.download).catch(() => {});
   });
 
   api.runtime.onInstalled.addListener(() => {
-    api.contextMenus.create({
-      id: "nexus-send-link",
-      title: "Send link to NEXUS",
-      contexts: ["link", "page", "selection"]
-    });
+    api.contextMenus.create({ id: "nexus-send-link", title: "Send link to NEXUS", contexts: ["link", "page", "selection"] });
     refreshSettings().catch(() => {});
   });
-
   api.storage.onChanged.addListener((changes, area) => {
-    if (area === "local" && changes.nexusBridgeSettings) {
-      refreshSettings().catch(() => {});
-    }
+    if (area === "local" && changes.nexusBridgeSettings) refreshSettings().catch(() => {});
   });
-
   api.runtime.onMessage.addListener((message) => {
-    if (message && message.type === "nexus-settings-changed") {
-      refreshSettings().catch(() => {});
-    }
+    if (message && message.type === "nexus-settings-changed") refreshSettings().catch(() => {});
   });
-
   refreshSettings().catch(() => {});
 })();
