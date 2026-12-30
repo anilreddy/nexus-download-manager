@@ -72,11 +72,9 @@ impl From<EngineError> for ProviderError {
                 "download task is in an invalid state for this operation",
                 false,
             ),
-            EngineError::Shutdown(_) => Self::new(
-                "shutdown",
-                "engine provider is shutting down",
-                true,
-            ),
+            EngineError::Shutdown(_) => {
+                Self::new("shutdown", "engine provider is shutting down", true)
+            }
             EngineError::Internal(_) => Self::new(
                 "internal",
                 "engine provider reported an internal error",
@@ -132,10 +130,7 @@ pub trait CoexistingDownloadEngine: Send + Sync {
     async fn resume(&self, task_id: Uuid) -> Result<ProviderTaskSnapshot, ProviderError>;
     async fn cancel(&self, task_id: Uuid) -> Result<ProviderTaskSnapshot, ProviderError>;
     async fn get_status(&self, task_id: Uuid) -> Result<ProviderTaskSnapshot, ProviderError>;
-    async fn get_statistics(
-        &self,
-        task_id: Uuid,
-    ) -> Result<ProviderTaskStatistics, ProviderError>;
+    async fn get_statistics(&self, task_id: Uuid) -> Result<ProviderTaskStatistics, ProviderError>;
     async fn shutdown(&self) -> Result<ProviderShutdownReport, ProviderError>;
 }
 
@@ -193,16 +188,11 @@ impl RustEngineProviderAdapter {
 #[async_trait]
 impl CoexistingDownloadEngine for RustEngineProviderAdapter {
     async fn initialize(&self) -> Result<ProviderCommandOutcome, ProviderError> {
-        Ok(
-            if self
-                .initialized
-                .swap(true, Ordering::AcqRel)
-            {
-                ProviderCommandOutcome::AlreadyApplied
-            } else {
-                ProviderCommandOutcome::Applied
-            },
-        )
+        Ok(if self.initialized.swap(true, Ordering::AcqRel) {
+            ProviderCommandOutcome::AlreadyApplied
+        } else {
+            ProviderCommandOutcome::Applied
+        })
     }
 
     async fn create_download(
@@ -256,10 +246,7 @@ impl CoexistingDownloadEngine for RustEngineProviderAdapter {
         self.snapshot(task_id).await
     }
 
-    async fn get_statistics(
-        &self,
-        task_id: Uuid,
-    ) -> Result<ProviderTaskStatistics, ProviderError> {
+    async fn get_statistics(&self, task_id: Uuid) -> Result<ProviderTaskStatistics, ProviderError> {
         self.ensure_initialized()?;
         let task = self.inner.inspect(task_id).await?;
         let configured_download_limit_bps = self.inner.task_rate_limit(task_id).await?;

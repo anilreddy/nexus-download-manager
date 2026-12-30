@@ -1322,8 +1322,3 @@ fn ensure_default_directory(settings: &mut UserSettings) {
         settings.default_directory = directory;
     }
 }
- = LocalFileSystem.default_download_directory()
-    {
-        settings.default_directory = directory;
-    }
-}
