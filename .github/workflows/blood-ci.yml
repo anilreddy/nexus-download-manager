@@ -106,6 +106,9 @@ jobs:
         # The first failure also attaches the CLI's own help output, so a wrong subcommand or a
         # missing standard library is diagnosed from the run instead of guessed at.
         run: |
+          # GitHub runs `bash -e`, which would abort on the first failing Blood command before its
+          # output could be captured. Failures are handled explicitly below instead.
+          set +e
           set -uo pipefail
           failures=0
           diagnosed=0
