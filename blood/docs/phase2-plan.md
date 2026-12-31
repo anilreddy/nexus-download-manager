@@ -101,6 +101,12 @@ Validation runs before anything is applied, and a refusal hands back the queue i
 command is handled, and nothing leaves memory.
 [`phase2-handler.md`](phase2-handler.md) records the rules.
 
+**Phase 2.19 has landed:** the lifecycle handlers — `handle_pause`, `handle_resume` and
+`handle_cancel` — driven entirely by Phase 2.2's transition table through the collection's own
+`pause`, `resume` and Phase 2.9's `cancel`. State changes in memory, and nothing else changes: progress,
+metadata, priority and position are preserved, and no transfer is interrupted because there is none.
+[`phase2-lifecycle.md`](phase2-lifecycle.md) records the rules.
+
 ## 1. Goal and non-goals
 
 **Goal:** a Blood download provider that transfers real HTTP(S) bytes — single-stream and

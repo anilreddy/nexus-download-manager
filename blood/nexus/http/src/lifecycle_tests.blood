@@ -1,0 +1,325 @@
+/// The lifecycle handlers: pause, resume and cancel as domain state changes, and nothing else.
+namespace nexus.http;
+
+/// The pause command for `ordinal` handled against `queue`.
+priv fn lifecycle_pause(move queue: DownloadCollection, ordinal: u64) -> HandledCommand {
+    let id = task_id_of(ordinal)
+    DownloadCommand.handle_pause(DownloadCommand.Pause { id: id }, queue)
+}
+
+/// The resume command for `ordinal` handled against `queue`.
+priv fn lifecycle_resume(move queue: DownloadCollection, ordinal: u64) -> HandledCommand {
+    let id = task_id_of(ordinal)
+    DownloadCommand.handle_resume(DownloadCommand.Resume { id: id }, queue)
+}
+
+/// The cancel command for `ordinal` handled against `queue`.
+priv fn lifecycle_cancel(move queue: DownloadCollection, ordinal: u64) -> HandledCommand {
+    let id = task_id_of(ordinal)
+    DownloadCommand.handle_cancel(DownloadCommand.Cancel { id: id }, queue)
+}
+
+/// A one-record queue holding `ordinal` in `state`, 100 of 1_000 bytes received.
+priv fn lifecycle_queue(ordinal: u64, state: nexus.core.DownloadState) -> DownloadCollection {
+    handler_added(
+        DownloadCollection.empty(),
+        invariant_record(ordinal, state, 100u64, .Some(1_000u64)),
+    )
+}
+
+/// A one-record queue holding a failed download of `ordinal`.
+priv fn lifecycle_failed(ordinal: u64) -> DownloadCollection {
+    let context = DownloadFailure.of(.NetworkFailure, "the connection was cut")
+    let record = DownloadRecord {
+        state: .Failed,
+        failure: .Some(context),
+        ..record_of(ordinal, "record")
+    }
+    handler_added(DownloadCollection.empty(), record)
+}
+
+/// The state the queue `c` holds for `ordinal`, or `None` when it holds nothing.
+priv fn lifecycle_state(c: DownloadCollection, ordinal: u64) -> Option<nexus.core.DownloadState> {
+    let held = c.find(task_id_of(ordinal))
+    match held {
+        .Some(record) => .Some(record.state),
+        .None => .None,
+    }
+}
+
+test "pausing a downloading download pauses it" {
+    let queue = lifecycle_queue(1u64, .Downloading)
+    let handled = lifecycle_pause(queue.clone(), 1u64)
+    assert handled.is_success()
+    assert handled.result.code == "success"
+    assert handled.result.message == "the command was accepted"
+    let .Some(state) = lifecycle_state(handled.collection, 1u64) else { assert false }
+    assert state is .Paused
+    let .Some(shot) = handled.result.snapshot else { assert false }
+    assert shot.state is .Paused
+    assert shot.id == task_id_of(1u64)
+}
+
+test "pausing a queued download is refused by the state model" {
+    let queue = lifecycle_queue(1u64, .Queued)
+    let handled = lifecycle_pause(queue.clone(), 1u64)
+    assert handled.result.outcome is .InvalidState
+    assert handled.result.code == "invalid_state"
+    assert handled.result.message == "a download cannot move from queued to paused"
+    assert handled.result.snapshot is .None
+    assert same_queue(handled.collection, queue.clone())
+}
+
+test "pausing a paused download is refused" {
+    let queue = lifecycle_queue(1u64, .Paused)
+    let handled = lifecycle_pause(queue.clone(), 1u64)
+    assert handled.result.outcome is .InvalidState
+    assert handled.result.message == "a download cannot move from paused to paused"
+    assert same_queue(handled.collection, queue.clone())
+}
+
+test "pausing a completed download is refused as terminal" {
+    let queue = handler_added(
+        DownloadCollection.empty(),
+        invariant_record(1u64, .Completed, 1_000u64, .Some(1_000u64)),
+    )
+    let handled = lifecycle_pause(queue.clone(), 1u64)
+    assert handled.result.outcome is .InvalidState
+    assert handled.result.message == "completed is terminal and cannot become paused"
+    assert same_queue(handled.collection, queue.clone())
+}
+
+test "resuming a paused download resumes it" {
+    let queue = lifecycle_queue(1u64, .Paused)
+    let handled = lifecycle_resume(queue.clone(), 1u64)
+    assert handled.is_success()
+    let .Some(state) = lifecycle_state(handled.collection, 1u64) else { assert false }
+    assert state is .Downloading
+    let .Some(shot) = handled.result.snapshot else { assert false }
+    assert shot.state is .Downloading
+}
+
+test "resuming a downloading download is refused" {
+    let queue = lifecycle_queue(1u64, .Downloading)
+    let handled = lifecycle_resume(queue.clone(), 1u64)
+    assert handled.result.outcome is .InvalidState
+    assert handled.result.message == "a download cannot move from downloading to downloading"
+    assert same_queue(handled.collection, queue.clone())
+}
+
+test "resuming a queued download is refused" {
+    let queue = lifecycle_queue(1u64, .Queued)
+    let handled = lifecycle_resume(queue.clone(), 1u64)
+    assert handled.result.outcome is .InvalidState
+    assert handled.result.message == "a download cannot move from queued to downloading"
+    assert same_queue(handled.collection, queue.clone())
+}
+
+test "resuming a cancelled download is refused as terminal" {
+    let queue = lifecycle_queue(1u64, .Cancelled)
+    let handled = lifecycle_resume(queue.clone(), 1u64)
+    assert handled.result.outcome is .InvalidState
+    assert handled.result.message == "cancelled is terminal and cannot become downloading"
+    assert same_queue(handled.collection, queue.clone())
+}
+
+test "cancelling a queued download cancels it" {
+    let queue = lifecycle_queue(1u64, .Queued)
+    let handled = lifecycle_cancel(queue.clone(), 1u64)
+    assert handled.is_success()
+    let .Some(state) = lifecycle_state(handled.collection, 1u64) else { assert false }
+    assert state is .Cancelled
+}
+
+test "cancelling a preparing download cancels it" {
+    let queue = lifecycle_queue(1u64, .Preparing)
+    let handled = lifecycle_cancel(queue.clone(), 1u64)
+    assert handled.is_success()
+    let .Some(state) = lifecycle_state(handled.collection, 1u64) else { assert false }
+    assert state is .Cancelled
+}
+
+test "cancelling a downloading download cancels it" {
+    let queue = lifecycle_queue(1u64, .Downloading)
+    let handled = lifecycle_cancel(queue.clone(), 1u64)
+    assert handled.is_success()
+    let .Some(state) = lifecycle_state(handled.collection, 1u64) else { assert false }
+    assert state is .Cancelled
+    let .Some(shot) = handled.result.snapshot else { assert false }
+    assert shot.state is .Cancelled
+}
+
+test "cancelling a paused download cancels it" {
+    let queue = lifecycle_queue(1u64, .Paused)
+    let handled = lifecycle_cancel(queue.clone(), 1u64)
+    assert handled.is_success()
+    let .Some(state) = lifecycle_state(handled.collection, 1u64) else { assert false }
+    assert state is .Cancelled
+}
+
+test "cancelling a completed download is refused as terminal" {
+    let queue = handler_added(
+        DownloadCollection.empty(),
+        invariant_record(1u64, .Completed, 1_000u64, .Some(1_000u64)),
+    )
+    let handled = lifecycle_cancel(queue.clone(), 1u64)
+    assert handled.result.outcome is .InvalidState
+    assert handled.result.code == "invalid_state"
+    assert handled.result.message == "completed is terminal and cannot become cancelled"
+    assert same_queue(handled.collection, queue.clone())
+}
+
+test "cancelling a failed download is refused as terminal" {
+    let queue = lifecycle_failed(1u64)
+    let handled = lifecycle_cancel(queue.clone(), 1u64)
+    assert handled.result.outcome is .InvalidState
+    assert handled.result.message == "failed is terminal and cannot become cancelled"
+    assert same_queue(handled.collection, queue.clone())
+}
+
+test "every lifecycle command refuses a missing identifier the same way" {
+    let queue = lifecycle_queue(1u64, .Downloading)
+    let missing = task_id_of(9u64)
+    let paused = DownloadCommand.handle_pause(DownloadCommand.Pause { id: missing }, queue.clone())
+    let resumed = DownloadCommand.handle_resume(DownloadCommand.Resume { id: missing }, queue.clone())
+    let cancelled = DownloadCommand.handle_cancel(DownloadCommand.Cancel { id: missing }, queue.clone())
+    assert paused.result.outcome is .NotFound
+    assert resumed.result.outcome is .NotFound
+    assert cancelled.result.outcome is .NotFound
+    assert paused.result.message == "no download with this identifier is in the collection"
+    assert resumed.result.message == "no download with this identifier is in the collection"
+    assert cancelled.result.message == "no download with this identifier is in the collection"
+    assert same_queue(paused.collection, queue.clone())
+    assert same_queue(resumed.collection, queue.clone())
+    assert same_queue(cancelled.collection, queue.clone())
+}
+
+test "a lifecycle change leaves every other field of the record alone" {
+    let queue = lifecycle_queue(1u64, .Downloading)
+    let .Some(before) = queue.find(task_id_of(1u64)) else { assert false }
+    let paused = lifecycle_pause(queue.clone(), 1u64)
+    let .Some(after) = paused.collection.find(task_id_of(1u64)) else { assert false }
+    assert after.state is .Paused
+    assert after.progress == before.progress
+    assert after.metadata == before.metadata
+    assert after.priority == before.priority
+    assert after.integrity == before.integrity
+    assert after.failure is .None
+    let .Some(was) = queue.position_of(task_id_of(1u64)) else { assert false }
+    let .Some(now) = paused.collection.position_of(task_id_of(1u64)) else { assert false }
+    assert was == now
+}
+
+test "a resumed download keeps its progress, metadata and priority" {
+    let queue = handler_added(
+        DownloadCollection.empty(),
+        DownloadRecord {
+            priority: .High,
+            ..invariant_record(1u64, .Paused, 400u64, .Some(1_000u64))
+        },
+    )
+    let .Some(before) = queue.find(task_id_of(1u64)) else { assert false }
+    let handled = lifecycle_resume(queue.clone(), 1u64)
+    assert handled.is_success()
+    let .Some(after) = handled.collection.find(task_id_of(1u64)) else { assert false }
+    assert after.state is .Downloading
+    assert after.progress.received == 400u64
+    assert after.progress == before.progress
+    assert after.metadata == before.metadata
+    assert after.priority is .High
+    assert after.integrity == before.integrity
+}
+
+test "a cancelled download keeps its record and gains no failure context" {
+    let queue = handler_added(
+        DownloadCollection.empty(),
+        DownloadRecord {
+            priority: .Low,
+            ..invariant_record(1u64, .Downloading, 250u64, .Some(1_000u64))
+        },
+    )
+    let handled = lifecycle_cancel(queue.clone(), 1u64)
+    assert handled.is_success()
+    let .Some(after) = handled.collection.find(task_id_of(1u64)) else { assert false }
+    assert after.state is .Cancelled
+    assert after.failure is .None
+    assert after.progress.received == 250u64
+    assert after.priority is .Low
+    let .Some(was) = queue.position_of(task_id_of(1u64)) else { assert false }
+    let .Some(now) = handled.collection.position_of(task_id_of(1u64)) else { assert false }
+    assert was == now
+}
+
+test "a returned lifecycle snapshot is the snapshot of the resulting queue" {
+    let queue = lifecycle_queue(1u64, .Downloading)
+    let paused = lifecycle_pause(queue.clone(), 1u64)
+    let .Some(reported) = paused.result.snapshot else { assert false }
+    let .Some(held) = paused.collection.snapshot(task_id_of(1u64)) else { assert false }
+    assert reported == held
+    let cancelled = lifecycle_cancel(queue.clone(), 1u64)
+    let .Some(from_result) = cancelled.result.snapshot else { assert false }
+    let .Some(from_queue) = cancelled.collection.snapshot(task_id_of(1u64)) else { assert false }
+    assert from_result == from_queue
+    assert from_result.state is .Cancelled
+}
+
+test "a refused lifecycle command leaves the queue exactly as it was" {
+    let queue = lifecycle_queue(1u64, .Queued)
+    let refused_pause = lifecycle_pause(queue.clone(), 1u64)
+    assert same_queue(refused_pause.collection, queue.clone())
+    let refused_resume = lifecycle_resume(queue.clone(), 1u64)
+    assert same_queue(refused_resume.collection, queue.clone())
+    let refused_cancel = lifecycle_cancel(queue.clone(), 9u64)
+    assert same_queue(refused_cancel.collection, queue.clone())
+    assert queue.count() == 1u64
+}
+
+test "a lifecycle handler refuses a command of another kind" {
+    let queue = lifecycle_queue(1u64, .Downloading)
+    let id = task_id_of(1u64)
+    let wrong_for_pause = DownloadCommand.handle_pause(DownloadCommand.Resume { id: id }, queue.clone())
+    assert wrong_for_pause.result.outcome is .InternalFailure
+    assert wrong_for_pause.result.message == "the pause handler was given a command it does not handle"
+    assert same_queue(wrong_for_pause.collection, queue.clone())
+    let wrong_for_resume = DownloadCommand.handle_resume(DownloadCommand.Cancel { id: id }, queue.clone())
+    assert wrong_for_resume.result.outcome is .InternalFailure
+    assert wrong_for_resume.result.message
+        == "the resume handler was given a command it does not handle"
+    assert same_queue(wrong_for_resume.collection, queue.clone())
+    let wrong_for_cancel = DownloadCommand.handle_cancel(DownloadCommand.Pause { id: id }, queue.clone())
+    assert wrong_for_cancel.result.outcome is .InternalFailure
+    assert wrong_for_cancel.result.message
+        == "the cancel handler was given a command it does not handle"
+    assert same_queue(wrong_for_cancel.collection, queue.clone())
+}
+
+test "repeating a lifecycle command produces the same outcome and the same queue" {
+    let queue = lifecycle_queue(1u64, .Downloading)
+    let first = lifecycle_pause(queue.clone(), 1u64)
+    let second = lifecycle_pause(queue.clone(), 1u64)
+    assert first.result == second.result
+    assert same_queue(first.collection, second.collection)
+    let refused_first = lifecycle_resume(queue.clone(), 1u64)
+    let refused_second = lifecycle_resume(queue.clone(), 1u64)
+    assert refused_first.result == refused_second.result
+    assert same_queue(refused_first.collection, refused_second.collection)
+}
+
+test "a lifecycle command touches only the download it names" {
+    let one = handler_added(DownloadCollection.empty(), record_of(1u64, "first"))
+    let two = handler_added(one, invariant_record(2u64, .Downloading, 100u64, .Some(1_000u64)))
+    let queue = handler_added(two, record_of(3u64, "third"))
+    let .Some(kept_first) = queue.find(task_id_of(1u64)) else { assert false }
+    let .Some(kept_third) = queue.find(task_id_of(3u64)) else { assert false }
+    let handled = lifecycle_cancel(queue.clone(), 2u64)
+    assert handled.is_success()
+    assert handled.collection.count() == 3u64
+    let .Some(after_first) = handled.collection.find(task_id_of(1u64)) else { assert false }
+    let .Some(after_third) = handled.collection.find(task_id_of(3u64)) else { assert false }
+    assert after_first == kept_first
+    assert after_third == kept_third
+    let ids = handler_ids(handled.collection)
+    assert ids[0u64] == task_id_of(1u64)
+    assert ids[1u64] == task_id_of(2u64)
+    assert ids[2u64] == task_id_of(3u64)
+}
