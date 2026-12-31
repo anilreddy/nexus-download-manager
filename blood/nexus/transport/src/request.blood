@@ -45,7 +45,7 @@ pub fn TransportRequest.with_header(
     header: Header,
 ) -> TransportRequest {
     let held = r.headers
-    Headers.push(held, header)
+    Headers.push(mut held, header)
     TransportRequest {
         method: r.method,
         protocol: r.protocol,

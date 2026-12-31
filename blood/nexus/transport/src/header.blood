@@ -77,7 +77,7 @@ pub fn Headers.empty() -> Headers {
 
 /// Appends `header` to the list, preserving position.
 pub fn Headers.push(mut h: Headers, header: Header) {
-    h.items.push(header)
+    h.items.push(header.clone())
 }
 
 /// How many headers the list holds.

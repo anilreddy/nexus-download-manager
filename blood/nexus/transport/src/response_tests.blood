@@ -4,8 +4,8 @@ namespace nexus.transport;
 /// A response with no headers and the optional values a test states.
 priv fn response_of(
     code: u64,
-    length: Option<u64>,
-    media: Option<str>,
+    move length: Option<u64>,
+    move media: Option<str>,
 ) -> TransportResponse {
     TransportResponse {
         status: StatusCode.of(code),
@@ -126,8 +126,8 @@ test "a content type must be a media type" {
 
 test "response headers obey the same rules as request headers" {
     let list = Headers.empty()
-    Headers.push(list, header_of("Content-Type", "text/plain"))
-    Headers.push(list, header_of("bad name", "text/plain"))
+    Headers.push(mut list, header_of("Content-Type", "text/plain"))
+    Headers.push(mut list, header_of("bad name", "text/plain"))
     let response = TransportResponse {
         status: StatusCode.ok(),
         headers: list,

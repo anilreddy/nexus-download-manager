@@ -17,7 +17,7 @@ priv fn header_of(move name: str, move value: str) -> Header {
 /// A header list holding exactly one header.
 priv fn headers_one(move name: str, move value: str) -> Headers {
     let list = Headers.empty()
-    Headers.push(list, header_of(name, value))
+    Headers.push(mut list, header_of(name, value))
     list
 }
 
@@ -132,20 +132,23 @@ test "a malformed source URI is refused by the request contract's own rule" {
     assert host.message == "source URI must name a host"
 }
 
-test "a protocol that is not HTTP is refused before the URI is read" {
+test "a protocol that is not HTTP is refused, exactly as the request contract refuses it" {
     let request = request_of(.Get, .BitTorrent, "magnet:?xt=urn:btih:0")
     let issues = TransportRequest.issues(request)
-    assert issues.len() == 1u64
+    assert issues.len() == 2u64
     let first: nexus.core.EngineError = issues[0u64].clone()
     assert first.code is .UnsupportedProtocol
     assert first.message == "this engine accepts only http and https requests"
+    let second: nexus.core.EngineError = issues[1u64].clone()
+    assert second.code is .UnsupportedProtocol
+    assert second.message == "source URI must start with http:// or https://"
 }
 
 test "valid request headers are accepted" {
     let list = Headers.empty()
-    Headers.push(list, header_of("User-Agent", "nexus/0.0.28 (blood)"))
-    Headers.push(list, header_of("X-Trace-Id", "abc-123"))
-    Headers.push(list, header_of("Accept-Language", "en"))
+    Headers.push(mut list, header_of("User-Agent", "nexus/0.0.28 (blood)"))
+    Headers.push(mut list, header_of("X-Trace-Id", "abc-123"))
+    Headers.push(mut list, header_of("Accept-Language", "en"))
     let request = TransportRequest {
         method: .Get,
         protocol: .Https,
@@ -196,9 +199,9 @@ test "an invalid header value is refused" {
 
 test "a header list reports its issues in position order and keeps its order" {
     let list = Headers.empty()
-    Headers.push(list, header_of("Ok", "fine"))
-    Headers.push(list, header_of("bad name", "fine"))
-    Headers.push(list, header_of("Ok", ""))
+    Headers.push(mut list, header_of("Ok", "fine"))
+    Headers.push(mut list, header_of("bad name", "fine"))
+    Headers.push(mut list, header_of("Ok", ""))
     let issues = Headers.issues(list)
     assert issues.len() == 2u64
     let first: nexus.core.EngineError = issues[0u64].clone()

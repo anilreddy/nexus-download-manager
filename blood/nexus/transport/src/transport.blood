@@ -65,12 +65,12 @@ pub fn TransportResult.is_success(r: TransportResult) -> bool {
 
 /// The response `r` carries, or `None` when it is a failure.
 pub fn TransportResult.response(r: TransportResult) -> Option<TransportResponse> {
-    r.response
+    r.response.clone()
 }
 
 /// The error `r` carries, or `None` when it is a response.
 pub fn TransportResult.failure(r: TransportResult) -> Option<nexus.core.EngineError> {
-    r.error
+    r.error.clone()
 }
 
 /// Every reason `r` is not a coherent answer, in a stable order.
