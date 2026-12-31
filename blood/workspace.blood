@@ -1,6 +1,6 @@
 /// NEXUS Blood-native foundation workspace (migration Phase 1).
 ///
-/// Nine members, each with one responsibility:
+/// Ten members, each with one responsibility:
 ///
 /// - `nexus.core`     provider-neutral models, validation and configuration; no capabilities.
 /// - `nexus.engine`   the `DownloadEngine` service contract and its deterministic fixture.
@@ -12,6 +12,10 @@
 /// - `nexus.storage`  the download-storage contract — a destination, its lifecycle and the
 ///                    `StorageSink` port a future writer fills
 ///                    (Phase 2.28: contract only, no file, no directory, no platform code).
+/// - `nexus.pipeline`  the simulated download pipeline — a validated record, one engine run, a
+///                    response-body sequence and a storage destination, joined in one deterministic
+///                    order (Phase 2.30: mock transport and in-memory storage only, no network,
+///                    no file).
 /// - `nexus.runtime`  events, the bounded event bus, shutdown coordination and the log sink.
 /// - `nexus.session`  the application session, `NEXUS_*` environment configuration and the
 ///                    deterministic walkthrough both programs share.
@@ -35,6 +39,7 @@ Workspace {
         "nexus/http",
         "nexus/transport",
         "nexus/storage",
+        "nexus/pipeline",
         "nexus/runtime",
         "nexus/session",
         "nexus/app",
