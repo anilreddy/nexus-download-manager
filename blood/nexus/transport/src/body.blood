@@ -185,7 +185,7 @@ pub fn ChunkResult.accepted(stream: BodyStream, sequence: u64, message: str) -> 
     ChunkResult {
         outcome: .Accepted,
         code: ChunkOutcome.as_str(.Accepted),
-        message: message,
+        message: message.clone(),
         sequence: sequence,
         stream: stream,
         error: .None,
@@ -197,7 +197,7 @@ pub fn ChunkResult.completed(stream: BodyStream, sequence: u64, message: str) ->
     ChunkResult {
         outcome: .Completed,
         code: ChunkOutcome.as_str(.Completed),
-        message: message,
+        message: message.clone(),
         sequence: sequence,
         stream: stream,
         error: .None,

@@ -16,7 +16,7 @@ priv fn chunk_of(sequence: u64, text: str) -> BodyChunk {
 /// The failure a refused result carries, or a failed assertion when it carried none.
 priv fn refusal(r: ChunkResult) -> nexus.core.EngineError {
     let .Some(error) = r.error else { assert false }
-    error
+    error.clone()
 }
 
 test "a chunk carries its bytes, its position and no separate length" {
