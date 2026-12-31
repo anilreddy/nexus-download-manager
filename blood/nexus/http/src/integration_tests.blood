@@ -1,0 +1,615 @@
+/// End-to-end domain scenarios: one download from request to removal, with every module that has a say
+/// in it taking part.
+///
+/// The unit suites test one module each. These tests join them: a request is validated, becomes
+/// metadata, becomes a record, joins a collection, is moved, prioritised, paused, failed, counted,
+/// removed — each step through the handler a caller would use, with the collection's own invariant check
+/// and the snapshot-versus-queue check run after every mutation. Nothing here is a private helper's
+/// business: every assertion is about a public answer, and no test needs a clock, a network, a file or an
+/// environment variable.
+///
+/// Groups are named in the test titles so a failure says which part of the lifecycle broke:
+/// `request and metadata`, `collection and queue`, `priority behaviour`, `lifecycle transitions`,
+/// `cancellation`, `failure and retry`, `integrity`, `snapshot consistency`, `command handlers`,
+/// `cross-module invariants`.
+namespace nexus.http;
+
+/// The source URI of the `ordinal`-th scenario download: https, a host and a distinct path.
+priv fn integration_uri(ordinal: u64) -> str {
+    "https://mirror.example.org/nexus/download-${ordinal}.bin"
+}
+
+/// A valid HTTPS request for the `ordinal`-th download, expecting `expected` bytes.
+priv fn integration_request(ordinal: u64, expected: Option<u64>) -> HttpRequest {
+    HttpRequest {
+        protocol: nexus.core.Protocol.Https,
+        source_uri: integration_uri(ordinal),
+        destination: Destination { directory: "/tmp/nexus", filename: .None },
+        expected_length: expected,
+    }
+}
+
+/// Valid metadata for the `ordinal`-th download, named `name`.
+priv fn integration_metadata(ordinal: u64, name: str, expected: Option<u64>) -> DownloadMetadata {
+    DownloadMetadata {
+        task_id: task_id_of(ordinal),
+        display_name: name.clone(),
+        request: integration_request(ordinal, expected),
+        content_type: .Some("application/octet-stream"),
+        suggested_filename: .Some("download-${ordinal}.bin"),
+    }
+}
+
+/// The initial record of the `ordinal`-th download, named `name`.
+priv fn integration_record(ordinal: u64, name: str, expected: Option<u64>) -> DownloadRecord {
+    DownloadRecord.initial(integration_metadata(ordinal, name, expected))
+}
+
+/// `queue` with the `ordinal`-th download added through the add handler.
+///
+/// The add is asserted here rather than ignored: a scenario that adds a record and carries on must not
+/// be able to proceed from a refused add.
+priv fn integration_added(move queue: DownloadCollection, ordinal: u64) -> DownloadCollection {
+    let record = integration_record(ordinal, "download-${ordinal}", .Some(2_048_000u64))
+    let handled = DownloadCommand.handle_add(DownloadCommand.Add { record: record }, queue)
+    assert handled.is_success()
+    handled.collection
+}
+
+/// `c` with `id` failed for `context`, or `c` when the collection refused the transition.
+///
+/// The scenarios that use it assert the resulting state, so a refusal here fails the test rather than
+/// hiding behind a default.
+priv fn integration_failed(
+    move c: DownloadCollection,
+    id: nexus.core.TaskId,
+    move context: DownloadFailure,
+) -> DownloadCollection {
+    try {
+        c.fail(id, context)?
+    } catch {
+        nexus.core.EngineError { .. } => c
+    }
+}
+
+/// The pause command for `ordinal` handled against `queue`.
+priv fn integration_pause(move queue: DownloadCollection, ordinal: u64) -> HandledCommand {
+    DownloadCommand.handle_pause(DownloadCommand.Pause { id: task_id_of(ordinal) }, queue)
+}
+
+/// The fail-then-observe pair the retry scenarios need: a valid failure context with `retryable` set.
+priv fn integration_context(retryable: Option<bool>, code: str) -> DownloadFailure {
+    DownloadFailure { retryable: retryable, ..DownloadFailure.of(.ServerFailure, code.clone()) }
+}
+
+/// Whether `h` succeeded, its queue still holds together, and its snapshot (when it has one) agrees
+/// with that queue.
+///
+/// One check, applied after every mutation in these scenarios: the three questions a handler's answer
+/// can be wrong about.
+priv fn integration_settled(move h: HandledCommand) -> bool {
+    if !h.is_success() {
+        return false
+    }
+    if !DownloadCollection.invariant_issues(h.collection).is_empty() {
+        return false
+    }
+    let held = h.result.snapshot
+    match held {
+        .None => true,
+        .Some(view) => DownloadSnapshot.queue_invariant_issues(view, h.collection).is_empty(),
+    }
+}
+
+/// The ordinals `a` to `d`, in that order, for comparison against a queue's order.
+priv fn ordinals4(a: u64, b: u64, c: u64, d: u64) -> Vec<u64> {
+    let wanted: Vec<u64> = Vec.new()
+    wanted.push(a)
+    wanted.push(b)
+    wanted.push(c)
+    wanted.push(d)
+    wanted
+}
+
+/// The ordinals `a` to `e`, in that order, for comparison against a queue's order.
+priv fn ordinals5(a: u64, b: u64, c: u64, d: u64, e: u64) -> Vec<u64> {
+    let wanted: Vec<u64> = Vec.new()
+    wanted.push(a)
+    wanted.push(b)
+    wanted.push(c)
+    wanted.push(d)
+    wanted.push(e)
+    wanted
+}
+
+test "request and metadata: a valid request becomes a queued record at normal priority" {
+    let request = integration_request(1u64, .Some(2_048_000u64))
+    assert request.is_http()
+    assert request.issues().is_empty()
+    let metadata = integration_metadata(1u64, "release-1.4.0", .Some(2_048_000u64))
+    assert metadata.issues().is_empty()
+    assert metadata.request.source_uri == "https://mirror.example.org/nexus/download-1.bin"
+    assert metadata.preferred_filename() is .Some("download-1.bin")
+    let record = DownloadRecord.initial(metadata.clone())
+    assert record.state is .Queued
+    assert record.priority is .Normal
+    assert record.failure is .None
+    assert record.integrity.status is .NotAvailable
+    assert record.progress.received == 0u64
+    assert record.progress.expected is .Some(2_048_000u64)
+    assert record.issues().is_empty()
+    let handled = DownloadCommand.handle_add(
+        DownloadCommand.Add { record: record.clone() },
+        DownloadCollection.empty(),
+    )
+    assert handled.is_success()
+    assert handled.result.code == "success"
+    assert handled.result.message == "the command was accepted"
+    assert DownloadCollection.invariant_issues(handled.collection).is_empty()
+    let .Some(reported) = handled.result.snapshot else { assert false }
+    let .Some(held) = handled.collection.snapshot(task_id_of(1u64)) else { assert false }
+    assert reported == held
+    assert reported.id == task_id_of(1u64)
+    assert reported.display_name == "release-1.4.0"
+    assert reported.source_uri == metadata.request.source_uri
+    assert reported.destination == metadata.request.destination
+    assert reported.state is .Queued
+    assert reported.priority is .Normal
+    assert reported.position is .Some(0u64)
+    assert reported.received == 0u64
+    assert reported.expected_length is .Some(2_048_000u64)
+    assert reported.failure is .None
+    assert reported.retry is .None
+    assert DownloadSnapshot.queue_invariant_issues(reported, handled.collection.clone()).is_empty()
+    assert handled.collection.count() == 1u64
+}
+
+test "request and metadata: a request the contract refuses cannot become a record" {
+    let broken = HttpRequest {
+        protocol: nexus.core.Protocol.Http,
+        source_uri: "https://mirror.example.org/nexus/download-9.bin",
+        destination: Destination { directory: "/tmp/nexus", filename: .None },
+        expected_length: .Some(0u64),
+    }
+    let problems = broken.issues()
+    assert problems.len() == 2u64
+    let first: nexus.core.EngineError = problems[0u64].clone()
+    assert first.message == "protocol does not match the source URI scheme"
+    let second: nexus.core.EngineError = problems[1u64].clone()
+    assert second.message == "expected content length must be greater than zero when stated"
+    let metadata = DownloadMetadata {
+        task_id: task_id_of(9u64),
+        display_name: "broken",
+        request: broken,
+    }
+    assert metadata.issues().len() == 2u64
+    let record = DownloadRecord.initial(metadata)
+    let handled = DownloadCommand.handle_add(
+        DownloadCommand.Add { record: record },
+        DownloadCollection.empty(),
+    )
+    assert handled.result.outcome is .ValidationRejected
+    assert handled.result.snapshot is .None
+    assert handled.collection.count() == 0u64
+    assert DownloadCollection.invariant_issues(handled.collection).is_empty()
+}
+
+test "collection and queue: five downloads keep insertion order and contiguous positions" {
+    let empty = DownloadCollection.empty()
+    let one = integration_added(empty, 1u64)
+    let two = integration_added(one, 2u64)
+    let three = integration_added(two, 3u64)
+    let four = integration_added(three, 4u64)
+    let five = integration_added(four, 5u64)
+    assert five.count() == 5u64
+    assert queue_is(five.clone(), ordinals5(1u64, 2u64, 3u64, 4u64, 5u64))
+    assert contiguous_queue(five.clone())
+    assert DownloadCollection.invariant_issues(five).is_empty()
+
+    let to_last = queue_move(five.clone(), 1u64, 4u64)
+    assert to_last.is_success()
+    assert queue_is(to_last.collection.clone(), ordinals5(2u64, 3u64, 4u64, 5u64, 1u64))
+    assert contiguous_queue(to_last.collection.clone())
+    assert DownloadCollection.invariant_issues(to_last.collection.clone()).is_empty()
+    let to_first = queue_move(to_last.collection.clone(), 1u64, 0u64)
+    assert to_first.is_success()
+    assert queue_is(to_first.collection.clone(), ordinals5(1u64, 2u64, 3u64, 4u64, 5u64))
+    assert contiguous_queue(to_first.collection.clone())
+    let to_middle = queue_move(to_first.collection.clone(), 5u64, 2u64)
+    assert to_middle.is_success()
+    assert queue_is(to_middle.collection.clone(), ordinals5(1u64, 2u64, 5u64, 3u64, 4u64))
+    assert contiguous_queue(to_middle.collection.clone())
+    assert integration_settled(to_middle)
+}
+
+test "priority behaviour: a priority change never moves a download, and the view is explicit" {
+    let queue = queue_of_three()
+    let raised = DownloadCommand.handle_change_priority(
+        DownloadCommand.ChangePriority { id: task_id_of(1u64), priority: .High },
+        queue.clone(),
+    )
+    assert raised.is_success()
+    let lowered = DownloadCommand.handle_change_priority(
+        DownloadCommand.ChangePriority { id: task_id_of(2u64), priority: .Low },
+        raised.collection.clone(),
+    )
+    assert lowered.is_success()
+    let settled = lowered.collection.clone()
+    assert queue_is(settled.clone(), ordinals3(1u64, 2u64, 3u64))
+    assert settled.position_of(task_id_of(1u64)) is .Some(0u64)
+    assert settled.position_of(task_id_of(2u64)) is .Some(1u64)
+    let view = settled.priority_ordered()
+    assert view.len() == 3u64
+    assert view[0u64].id() == task_id_of(1u64)
+    assert view[1u64].id() == task_id_of(3u64)
+    assert view[2u64].id() == task_id_of(2u64)
+    let .Some(shot) = lowered.result.snapshot else { assert false }
+    assert shot.priority is .Low
+    assert shot.position is .Some(1u64)
+    assert DownloadCollection.invariant_issues(settled.clone()).is_empty()
+    assert integration_settled(lowered)
+}
+
+test "lifecycle transitions: a downloading record pauses, resumes and keeps its progress" {
+    let start = handler_added(
+        DownloadCollection.empty(),
+        invariant_record(1u64, .Downloading, 512u64, .Some(2_048u64)),
+    )
+    let paused = integration_pause(start.clone(), 1u64)
+    assert paused.is_success()
+    let .Some(reported) = paused.result.snapshot else { assert false }
+    assert reported.state is .Paused
+    let .Some(quiet) = paused.collection.find(task_id_of(1u64)) else { assert false }
+    assert quiet.state is .Paused
+    assert quiet.progress.received == 512u64
+    assert quiet.progress.expected is .Some(2_048u64)
+    assert quiet.metadata.display_name == "record"
+    let resumed = DownloadCommand.handle_resume(
+        DownloadCommand.Resume { id: task_id_of(1u64) },
+        paused.collection.clone(),
+    )
+    assert resumed.is_success()
+    let .Some(awake) = resumed.collection.find(task_id_of(1u64)) else { assert false }
+    assert awake.state is .Downloading
+    assert awake.progress == quiet.progress
+    assert awake.metadata == quiet.metadata
+    let cancelled = DownloadCommand.handle_cancel(
+        DownloadCommand.Cancel { id: task_id_of(1u64) },
+        resumed.collection.clone(),
+    )
+    assert cancelled.is_success()
+    let .Some(stopped) = cancelled.collection.find(task_id_of(1u64)) else { assert false }
+    assert stopped.state is .Cancelled
+    assert stopped.failure is .None
+    assert stopped.progress.received == 512u64
+    assert stopped.metadata == quiet.metadata
+    assert DownloadCollection.invariant_issues(cancelled.collection.clone()).is_empty()
+    assert integration_settled(cancelled)
+}
+
+test "lifecycle transitions: terminal states refuse every further transition" {
+    let done = handler_added(
+        DownloadCollection.empty(),
+        invariant_record(1u64, .Completed, 1_000u64, .Some(1_000u64)),
+    )
+    let cancelled = handler_added(done.clone(), invariant_record(2u64, .Cancelled, 0u64, .None))
+    let failed = handler_added(cancelled.clone(), retry_failed_record(3u64, .Some(true)))
+    let refused_cancel = DownloadCommand.handle_cancel(
+        DownloadCommand.Cancel { id: task_id_of(1u64) },
+        failed.clone(),
+    )
+    assert refused_cancel.result.outcome is .InvalidState
+    assert refused_cancel.result.message == "completed is terminal and cannot become cancelled"
+    assert same_queue(refused_cancel.collection.clone(), failed.clone())
+    let refused_pause = integration_pause(failed.clone(), 3u64)
+    assert refused_pause.result.outcome is .InvalidState
+    assert refused_pause.result.message == "failed is terminal and cannot become paused"
+    assert same_queue(refused_pause.collection.clone(), failed.clone())
+    let refused_resume = DownloadCommand.handle_resume(
+        DownloadCommand.Resume { id: task_id_of(2u64) },
+        failed.clone(),
+    )
+    assert refused_resume.result.outcome is .InvalidState
+    assert refused_resume.result.message == "cancelled is terminal and cannot become downloading"
+    assert same_queue(refused_resume.collection.clone(), failed.clone())
+    assert DownloadCollection.invariant_issues(failed.clone()).is_empty()
+    assert contiguous_queue(failed)
+}
+
+test "cancellation: cancelling a paused record in a mixed queue touches nothing else" {
+    let start = handler_added(
+        DownloadCollection.empty(),
+        invariant_record(1u64, .Downloading, 100u64, .Some(400u64)),
+    )
+    let paused = integration_pause(start, 1u64)
+    assert paused.is_success()
+    let two = integration_added(paused.collection.clone(), 2u64)
+    let cancelled = DownloadCommand.handle_cancel(
+        DownloadCommand.Cancel { id: task_id_of(1u64) },
+        two.clone(),
+    )
+    assert cancelled.is_success()
+    assert cancelled.result.code == "success"
+    let .Some(one_before) = two.find(task_id_of(1u64)) else { assert false }
+    let .Some(one_after) = cancelled.collection.find(task_id_of(1u64)) else { assert false }
+    assert one_before.state is .Paused
+    assert one_after.state is .Cancelled
+    assert one_after.progress == one_before.progress
+    assert one_after.metadata == one_before.metadata
+    assert one_after.priority == one_before.priority
+    let .Some(two_before) = two.find(task_id_of(2u64)) else { assert false }
+    let .Some(two_after) = cancelled.collection.find(task_id_of(2u64)) else { assert false }
+    assert two_before == two_after
+    assert cancelled.collection.count() == 2u64
+    assert integration_settled(cancelled)
+}
+
+test "failure and retry: a retryable failure is eligible and exactly one attempt is spent" {
+    let start = handler_added(
+        DownloadCollection.empty(),
+        invariant_record(1u64, .Downloading, 256u64, .Some(1_024u64)),
+    )
+    let added = integration_added(start, 2u64)
+    let context = integration_context(.Some(true), "the server answered 503")
+    let broken = integration_failed(added.clone(), task_id_of(1u64), context.clone())
+    let .Some(failed) = broken.find(task_id_of(1u64)) else { assert false }
+    assert failed.state is .Failed
+    assert failed.failure == .Some(context.clone())
+    assert failed.progress.received == 256u64
+    assert RetryPolicy.decide(RetryPolicy.at_most(3u64), failed.clone()) is .Allowed
+    let handled = retry_request(broken.clone(), 1u64, RetryPolicy.at_most(3u64))
+    assert handled.is_success()
+    let .Some(shot) = handled.result.snapshot else { assert false }
+    assert shot.state is .Failed
+    assert shot.failure == .Some(context.clone())
+    assert shot.received == 256u64
+    assert shot.position is .Some(0u64)
+    let .Some(budget) = shot.retry else { assert false }
+    assert budget.attempts == 1u64
+    assert budget.max_attempts == 3u64
+    assert same_queue(handled.collection.clone(), broken.clone())
+    assert integration_settled(handled)
+}
+
+test "failure and retry: a non-retryable failure and a spent budget are refused" {
+    let hopeless = retry_held(1u64, .Some(false))
+    let refused = retry_request(hopeless.clone(), 1u64, RetryPolicy.at_most(3u64))
+    assert refused.result.outcome is .InvalidState
+    assert refused.result.message == "a retry is not permitted: retry_failure_not_retryable"
+    assert refused.result.snapshot is .None
+    assert same_queue(refused.collection.clone(), hopeless.clone())
+    assert DownloadCollection.invariant_issues(refused.collection).is_empty()
+
+    let over_budget = RetryPolicy { attempts: 2u64, ..RetryPolicy.at_most(2u64) }
+    let spent = retry_request(retry_held(2u64, .Some(true)), 2u64, over_budget)
+    assert spent.result.outcome is .InvalidState
+    assert spent.result.message == "a retry is not permitted: retry_budget_exhausted"
+    assert same_queue(spent.collection.clone(), retry_held(2u64, .Some(true)))
+    assert DownloadCollection.invariant_issues(spent.collection).is_empty()
+
+    let over_drawn = RetryPolicy { attempts: 7u64, ..RetryPolicy.at_most(2u64) }
+    let broken_policy = retry_request(retry_held(3u64, .Some(true)), 3u64, over_drawn)
+    assert broken_policy.result.outcome is .ValidationRejected
+    assert broken_policy.result.message == "the retry attempt count 7 exceeds the maximum of 2"
+    assert DownloadCollection.invariant_issues(broken_policy.collection).is_empty()
+}
+
+test "integrity: expected, pending, verified and mismatched checksums are stated, not computed" {
+    let digest = Checksum {
+        algorithm: "sha256",
+        value: "0f343b0931126a20f133d67c2b018a3be0b1f1f0a4a4c9d0e8a7b6c5d4e3f201",
+    }
+    let other = Checksum {
+        algorithm: "sha256",
+        value: "ffff1b0931126a20f133d67c2b018a3be0b1f1f0a4a4c9d0e8a7b6c5d4e3f202",
+    }
+    let nothing = IntegrityMetadata.none()
+    assert nothing.status is .NotAvailable
+    assert nothing.issues().is_empty()
+    let pending = IntegrityMetadata.expecting(digest.clone())
+    assert pending.status is .Pending
+    assert pending.calculated is .None
+    assert pending.decided_status() is .Pending
+    assert pending.issues().is_empty()
+    let verified = IntegrityMetadata {
+        expected: .Some(digest.clone()),
+        calculated: .Some(digest.clone()),
+        status: .Verified,
+    }
+    assert verified.decided_status() is .Verified
+    assert verified.issues().is_empty()
+    let mismatch = IntegrityMetadata {
+        expected: .Some(digest.clone()),
+        calculated: .Some(other.clone()),
+        status: .Mismatch,
+    }
+    assert mismatch.decided_status() is .Mismatch
+    assert mismatch.issues().is_empty()
+    let incomparable = IntegrityMetadata {
+        expected: .Some(digest.clone()),
+        calculated: .Some(Checksum { algorithm: "sha512", value: digest.value.clone() }),
+        status: .Failed,
+    }
+    assert incomparable.decided_status() is .Failed
+    assert incomparable.issues().is_empty()
+    let orphan = IntegrityMetadata { calculated: .Some(other.clone()), status: .Failed }
+    assert orphan.decided_status() is .Failed
+    assert orphan.issues().is_empty()
+    let record = DownloadRecord { integrity: verified.clone(), ..record_of(1u64, "record") }
+    let held = handler_added(DownloadCollection.empty(), record)
+    let .Some(shot) = held.snapshot(task_id_of(1u64)) else { assert false }
+    assert shot.integrity.status is .Verified
+    assert shot.integrity.expected == .Some(digest)
+    assert DownloadCollection.invariant_issues(held).is_empty()
+}
+
+test "integrity: an inconsistent status is refused and cannot be held" {
+    let digest = Checksum { algorithm: "sha256", value: "aa11" }
+    let other = Checksum { algorithm: "sha256", value: "bb22" }
+    let lie = IntegrityMetadata {
+        expected: .Some(digest),
+        calculated: .Some(other),
+        status: .Verified,
+    }
+    let reported = lie.issues()
+    assert reported.len() == 1u64
+    let first: nexus.core.EngineError = reported[0u64].clone()
+    assert first.message
+        == "the integrity status verified does not match the checksums, which imply mismatch"
+    assert lie.decided_status() is .Mismatch
+    let record = DownloadRecord { integrity: lie.clone(), ..record_of(1u64, "record") }
+    assert record.issues().len() == 1u64
+    assert added(DownloadCollection.empty(), record) is .None
+    let silent = DownloadRecord { integrity: lie, ..record_of(2u64, "record") }
+    assert DownloadCommand.handle_add(
+        DownloadCommand.Add { record: silent },
+        DownloadCollection.empty(),
+    ).result.outcome is .ValidationRejected
+}
+
+test "snapshot consistency: a snapshot describes its queue, and a stale one is reported" {
+    let queue = queue_of_three()
+    let .Some(shot) = queue.snapshot(task_id_of(1u64)) else { assert false }
+    assert DownloadSnapshot.queue_invariant_issues(shot.clone(), queue.clone()).is_empty()
+    let moved = queue_move(queue.clone(), 1u64, 2u64)
+    assert moved.is_success()
+    let stale = DownloadSnapshot.queue_invariant_issues(shot.clone(), moved.collection.clone())
+    assert stale.len() == 1u64
+    let position_issue: nexus.core.EngineError = stale[0u64].clone()
+    assert position_issue.message == "the snapshot position is not the position the queue holds"
+    let edited = DownloadSnapshot { priority: .High, ..shot.clone() }
+    let disagreeing = DownloadSnapshot.queue_invariant_issues(edited, queue.clone())
+    assert disagreeing.len() == 1u64
+    let priority_issue: nexus.core.EngineError = disagreeing[0u64].clone()
+    assert priority_issue.message == "the snapshot priority is not the priority of the download it names"
+    let raised = DownloadCommand.handle_change_priority(
+        DownloadCommand.ChangePriority { id: task_id_of(2u64), priority: .Low },
+        queue.clone(),
+    )
+    assert raised.is_success()
+    let .Some(refreshed) = raised.result.snapshot else { assert false }
+    assert refreshed.priority is .Low
+    assert refreshed.position is .Some(1u64)
+    assert DownloadSnapshot.queue_invariant_issues(refreshed, raised.collection.clone()).is_empty()
+    let gone = DownloadSnapshot.queue_invariant_issues(shot, DownloadCollection.empty())
+    assert gone.len() == 1u64
+    let missing: nexus.core.EngineError = gone[0u64].clone()
+    assert missing.message == "no download with this identifier is in the collection"
+}
+
+test "command handlers: every command in the model is answered through its handler" {
+    let start = handler_added(
+        DownloadCollection.empty(),
+        invariant_record(1u64, .Downloading, 64u64, .Some(1_024u64)),
+    )
+    let two = integration_added(start, 2u64)
+    let three = handler_added(two, retry_failed_record(3u64, .Some(true)))
+    assert DownloadCollection.invariant_issues(three.clone()).is_empty()
+
+    let paused = DownloadCommand.handle_pause(DownloadCommand.Pause { id: task_id_of(1u64) }, three)
+    assert paused.is_success()
+    let resumed = DownloadCommand.handle_resume(
+        DownloadCommand.Resume { id: task_id_of(1u64) },
+        paused.collection.clone(),
+    )
+    assert resumed.is_success()
+    let raised = DownloadCommand.handle_change_priority(
+        DownloadCommand.ChangePriority { id: task_id_of(2u64), priority: .High },
+        resumed.collection.clone(),
+    )
+    assert raised.is_success()
+    let moved = DownloadCommand.handle_move_in_queue(
+        DownloadCommand.MoveInQueue { id: task_id_of(2u64), position: 0u64 },
+        raised.collection.clone(),
+    )
+    assert moved.is_success()
+    assert moved.collection.position_of(task_id_of(2u64)) is .Some(0u64)
+    let retried = retry_request(moved.collection.clone(), 3u64, RetryPolicy.at_most(2u64))
+    assert retried.is_success()
+    let cancelled = DownloadCommand.handle_cancel(
+        DownloadCommand.Cancel { id: task_id_of(1u64) },
+        retried.collection.clone(),
+    )
+    assert cancelled.is_success()
+    let added = integration_added(cancelled.collection.clone(), 4u64)
+    assert added.count() == 4u64
+    let removed = DownloadCommand.handle_remove(
+        DownloadCommand.Remove { id: task_id_of(2u64) },
+        added.clone(),
+    )
+    assert removed.is_success()
+    assert removed.result.snapshot is .None
+    assert removed.collection.count() == 3u64
+    assert !removed.collection.contains(task_id_of(2u64))
+    let missing = DownloadCommand.handle_remove(
+        DownloadCommand.Remove { id: task_id_of(2u64) },
+        removed.collection.clone(),
+    )
+    assert missing.result.outcome is .NotFound
+    assert missing.result.message == "no download with this identifier is in the collection"
+    assert same_queue(missing.collection.clone(), removed.collection.clone())
+    assert DownloadCollection.invariant_issues(removed.collection.clone()).is_empty()
+    assert contiguous_queue(removed.collection.clone())
+    assert queue_is(removed.collection, ordinals3(1u64, 3u64, 4u64))
+}
+
+test "cross-module invariants: a long mixed session leaves one coherent queue" {
+    let empty = DownloadCollection.empty()
+    let one = integration_added(empty, 1u64)
+    let two = integration_added(one, 2u64)
+    let three = integration_added(two, 3u64)
+    let four = integration_added(three, 4u64)
+    assert DownloadCollection.invariant_issues(four.clone()).is_empty()
+
+    let raised = DownloadCommand.handle_change_priority(
+        DownloadCommand.ChangePriority { id: task_id_of(3u64), priority: .High },
+        four.clone(),
+    )
+    assert raised.is_success()
+    let moved = queue_move(raised.collection.clone(), 1u64, 3u64)
+    assert moved.is_success()
+    assert contiguous_queue(moved.collection.clone())
+    assert DownloadCollection.invariant_issues(moved.collection.clone()).is_empty()
+
+    let accelerating = handler_added(moved.collection.clone(), invariant_record(
+        5u64,
+        .Downloading,
+        300u64,
+        .Some(600u64),
+    ))
+    let context = integration_context(.Some(true), "the peer closed the connection")
+    let broken = integration_failed(accelerating, task_id_of(5u64), context.clone())
+    let .Some(failed) = broken.find(task_id_of(5u64)) else { assert false }
+    assert failed.state is .Failed
+    assert failed.failure == .Some(context)
+    assert DownloadCollection.invariant_issues(broken.clone()).is_empty()
+
+    let retried = retry_request(broken.clone(), 5u64, RetryPolicy.at_most(1u64))
+    assert retried.is_success()
+    let .Some(budgeted) = retried.result.snapshot else { assert false }
+    let .Some(budget) = budgeted.retry else { assert false }
+    assert budget.attempts == 1u64
+    assert same_queue(retried.collection.clone(), broken.clone())
+
+    let dropped = DownloadCommand.handle_remove(
+        DownloadCommand.Remove { id: task_id_of(2u64) },
+        retried.collection.clone(),
+    )
+    assert dropped.is_success()
+    let final = dropped.collection.clone()
+    assert final.count() == 4u64
+    assert queue_is(final.clone(), ordinals4(3u64, 4u64, 1u64, 5u64))
+    assert contiguous_queue(final.clone())
+    assert DownloadCollection.invariant_issues(final.clone()).is_empty()
+    for ordinal in 0..5u64 {
+        let id = task_id_of(ordinal + 1u64)
+        if final.contains(id) {
+            let .Some(shot) = final.snapshot(id) else { assert false }
+            assert DownloadSnapshot.queue_invariant_issues(shot, final).is_empty()
+        } else {
+            assert id == task_id_of(2u64)
+            assert final.snapshot(id) is .None
+        }
+    }
+    assert integration_settled(dropped)
+}
