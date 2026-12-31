@@ -113,6 +113,13 @@ release manifest, and running the identical check sequence. A platform's verdict
 verdict; nothing is conditional, and no cache can flatter a runner.
 [`phase2-ci.md`](phase2-ci.md) records the matrix, the platform-specific choices and the limits.
 
+**Phase 2.21 has landed:** the last two in-memory handlers — `handle_move_in_queue` and
+`handle_request_retry`. A queue move reuses Phase 2.6's `move_to` and changes order only: positions stay
+contiguous, survivors keep their order, and priority is never consulted. A retry request borrows Phase
+2.11's decision, spends exactly one attempt and answers with the spent budget in the snapshot; it applies
+**no state transition**, because Phase 2.2 declares `failed` terminal, and it invents none.
+[`phase2-queue-retry.md`](phase2-queue-retry.md) records both, and the limitation.
+
 ## 1. Goal and non-goals
 
 **Goal:** a Blood download provider that transfers real HTTP(S) bytes — single-stream and
