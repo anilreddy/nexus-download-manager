@@ -12,6 +12,11 @@ records exactly what it shipped and what it deliberately left out.
 and one deterministic validator, with no execution at all. [`phase2-download-state.md`](phase2-download-state.md)
 records the table, the refusals and the seam it leaves to the phase that runs transfers.
 
+**Phase 2.3 has landed:** the download's progress measurement — bytes received, an optional total,
+and an exact integer permille that refuses inconsistent data instead of clamping it. No byte is
+read, written or timed. [`phase2-progress-model.md`](phase2-progress-model.md) records the numeric
+rules and the seam it leaves to `TaskSnapshot.progress_permille`.
+
 ## 1. Goal and non-goals
 
 **Goal:** a Blood download provider that transfers real HTTP(S) bytes — single-stream and
