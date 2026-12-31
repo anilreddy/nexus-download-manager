@@ -249,7 +249,7 @@ pub fn StorageOutcome.is_success(o: StorageOutcome) -> bool {
 /// an outcome beside the code it reports, a message that cannot disagree with the error it carries, the
 /// session **after** the attempt — unchanged whenever the attempt was refused — and the error exactly
 /// when something was refused.
-#[derive(std.Eq, Show)]
+@derive(std.Eq, Show)
 pub struct StorageResult {
     /// What happened.
     pub outcome: StorageOutcome,
