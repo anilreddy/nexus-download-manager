@@ -302,7 +302,7 @@ test "the request's own file name always wins over the suggestion" {
     assert with_name.suggested_filename is .Some("report.txt")
 }
 
-test "validation is deterministic and repeatable" {
+test "response validation is deterministic and repeatable" {
     let request = download_request(.Some(8_192u64))
     let response = disposition_response("attachment; filename=\"../escape.txt\"")
     let first = ResponseCheck.evaluate(request, .Get, response)
