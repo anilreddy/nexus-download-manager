@@ -168,6 +168,16 @@ layer, and the mock is the only one that answers today. Nothing is transferred: 
 response may be used, never that a download finished, and the record comes back exactly as it went in.
 [`phase2-fetch.md`](phase2-fetch.md) records the flow, the policy knobs and the limits.
 
+**Phase 2.27 has landed:** the response body as data instead of a promise. `BodyChunk` carries bytes with
+`std.bytes.Bytes` and a position, `BodyStream` counts them with Phase 2.3's `Progress` and nothing else,
+and every attempt answers with a `ChunkResult` whose `stream` is the body after the attempt — unchanged
+when the attempt was refused. Ordering, duplicates, zero-length chunks, oversized chunks, a stated total
+that would be exceeded, and a completion declared too early are all stated refusals, and completion is
+explicit: reaching the expected length does not finish a body, calling `complete()` does. `BodySink` is
+the storage-neutral consumer contract, with an absent default and an in-memory sink a test can read back.
+No socket, no file: the phase processes chunks in memory only.
+[`phase2-body-stream.md`](phase2-body-stream.md) records the rules and the limits.
+
 ## 1. Goal and non-goals
 
 **Goal:** a Blood download provider that transfers real HTTP(S) bytes — single-stream and
