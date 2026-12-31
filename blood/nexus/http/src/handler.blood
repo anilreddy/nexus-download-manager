@@ -103,6 +103,48 @@ priv fn DownloadCommand.priority_target(cmd: DownloadCommand) -> Option<nexus.co
     }
 }
 
+/// The identifier a `Pause` names, or `None` when `cmd` is another kind of command.
+priv fn DownloadCommand.paused_id(cmd: DownloadCommand) -> Option<nexus.core.TaskId> {
+    match cmd {
+        .Pause { id } => .Some(id),
+        .Add { .. } => .None,
+        .Remove { .. } => .None,
+        .Resume { .. } => .None,
+        .Cancel { .. } => .None,
+        .ChangePriority { .. } => .None,
+        .MoveInQueue { .. } => .None,
+        .RequestRetry { .. } => .None,
+    }
+}
+
+/// The identifier a `Resume` names, or `None` when `cmd` is another kind of command.
+priv fn DownloadCommand.resumed_id(cmd: DownloadCommand) -> Option<nexus.core.TaskId> {
+    match cmd {
+        .Resume { id } => .Some(id),
+        .Add { .. } => .None,
+        .Remove { .. } => .None,
+        .Pause { .. } => .None,
+        .Cancel { .. } => .None,
+        .ChangePriority { .. } => .None,
+        .MoveInQueue { .. } => .None,
+        .RequestRetry { .. } => .None,
+    }
+}
+
+/// The identifier a `Cancel` names, or `None` when `cmd` is another kind of command.
+priv fn DownloadCommand.cancelled_id(cmd: DownloadCommand) -> Option<nexus.core.TaskId> {
+    match cmd {
+        .Cancel { id } => .Some(id),
+        .Add { .. } => .None,
+        .Remove { .. } => .None,
+        .Pause { .. } => .None,
+        .Resume { .. } => .None,
+        .ChangePriority { .. } => .None,
+        .MoveInQueue { .. } => .None,
+        .RequestRetry { .. } => .None,
+    }
+}
+
 /// The priority a `ChangePriority` names, or `None` when `cmd` is another kind of command.
 priv fn DownloadCommand.priority_value(cmd: DownloadCommand) -> Option<Priority> {
     match cmd {
@@ -185,6 +227,60 @@ priv fn DownloadCommand.rewritten(
     } catch {
         nexus.core.EngineError { .. } => .None
     }
+}
+
+/// `c` with `id` paused, or `None` when the collection refused the transition.
+priv fn DownloadCommand.quieted(
+    c: DownloadCollection,
+    id: nexus.core.TaskId,
+) -> Option<DownloadCollection> {
+    try {
+        .Some(c.pause(id)?)
+    } catch {
+        nexus.core.EngineError { .. } => .None
+    }
+}
+
+/// `c` with `id` resumed, or `None` when the collection refused the transition.
+priv fn DownloadCommand.roused(
+    c: DownloadCollection,
+    id: nexus.core.TaskId,
+) -> Option<DownloadCollection> {
+    try {
+        .Some(c.resume(id)?)
+    } catch {
+        nexus.core.EngineError { .. } => .None
+    }
+}
+
+/// `c` with `id` cancelled, or `None` when the collection refused the transition.
+priv fn DownloadCommand.dropped(
+    c: DownloadCollection,
+    id: nexus.core.TaskId,
+) -> Option<DownloadCollection> {
+    try {
+        .Some(c.cancel(id)?)
+    } catch {
+        nexus.core.EngineError { .. } => .None
+    }
+}
+
+/// The domain check on the record `id` names, as a refusal or `None`.
+///
+/// A lifecycle command changes one field, so it can neither create nor repair a record that does not
+/// hold together — but it must not carry one forward either. Phase 2.17's check is therefore run on the
+/// record before it is transitioned, and a record that fails it is refused rather than moved.
+priv fn DownloadCommand.held_refusal(
+    c: DownloadCollection,
+    id: nexus.core.TaskId,
+) -> Option<nexus.core.EngineError> {
+    let held = c.find(id)
+    let .Some(record) = held else { return .None }
+    let breaches = record.invariant_issues()
+    if breaches.is_empty() {
+        return .None
+    }
+    .Some(breaches[0u64].clone())
 }
 
 /// Handling `Add`: validate the command, check the domain's invariants, append the record, answer.
@@ -292,4 +388,153 @@ pub fn DownloadCommand.handle_change_priority(
         return DownloadCommand.rejected_by(c, id, surprised)
     }
     HandledCommand.accepted(changed, id)
+}
+
+/// Applying `Pause` once the command and the record have both been cleared.
+///
+/// The collection's `pause` runs Phase 2.2's table a second time — the same table, not a copy — so a
+/// refusal here would mean the handler and the collection disagreed, which is a bug: it is reported as
+/// `internal_failure` and the queue is handed back untouched.
+priv fn DownloadCommand.paused(
+    move c: DownloadCollection,
+    id: nexus.core.TaskId,
+) -> HandledCommand {
+    let quieted = DownloadCommand.quieted(c, id)
+    let .Some(quiet) = quieted else {
+        let surprised = nexus.core.EngineError.internal(
+            "the collection refused a pause its own rules had accepted",
+        )
+        return DownloadCommand.rejected_by(c, id, surprised)
+    }
+    HandledCommand.accepted(quiet, id)
+}
+
+/// Applying `Resume` once the command and the record have both been cleared.
+priv fn DownloadCommand.resumed(
+    move c: DownloadCollection,
+    id: nexus.core.TaskId,
+) -> HandledCommand {
+    let roused = DownloadCommand.roused(c, id)
+    let .Some(awake) = roused else {
+        let surprised = nexus.core.EngineError.internal(
+            "the collection refused a resume its own rules had accepted",
+        )
+        return DownloadCommand.rejected_by(c, id, surprised)
+    }
+    HandledCommand.accepted(awake, id)
+}
+
+/// Applying `Cancel` once the command and the record have both been cleared.
+priv fn DownloadCommand.cancelled(
+    move c: DownloadCollection,
+    id: nexus.core.TaskId,
+) -> HandledCommand {
+    let dropped = DownloadCommand.dropped(c, id)
+    let .Some(cancelled) = dropped else {
+        let surprised = nexus.core.EngineError.internal(
+            "the collection refused a cancellation its own rules had accepted",
+        )
+        return DownloadCommand.rejected_by(c, id, surprised)
+    }
+    HandledCommand.accepted(cancelled, id)
+}
+
+/// Handling `Pause`: validate the command, check the held record, and let the state model decide.
+///
+/// The lifecycle table is the only rule that matters here, and it is not restated:
+/// [[DownloadCommand.issues]] already asks `nexus.core.DownloadState.validate_transition` for the
+/// `downloading` → `paused` move, so a record in any other state is refused with the table's own
+/// message — `a download cannot move from queued to paused`, `a download cannot move from paused to
+/// paused`, `completed is terminal and cannot become paused` — and an `invalid_state` code. Phase 2.17's
+/// domain check runs next, so a record that does not hold together is refused rather than transitioned,
+/// and the collection's own `pause` runs the table again when it applies the change.
+///
+/// Pausing is **domain state only**: nothing here interrupts a transfer, closes a socket, signals a
+/// worker or touches a file, because this build has none of those. A paused record is a description,
+/// not a stopped transfer.
+///
+/// Metadata, progress, priority, integrity, failure context and queue position are preserved: the
+/// transition rewrites `state` and nothing else, and the answer's snapshot is taken from the resulting
+/// collection, so it reports exactly the record that is now held.
+pub fn DownloadCommand.handle_pause(
+    cmd: DownloadCommand,
+    move c: DownloadCollection,
+) -> HandledCommand {
+    let named = DownloadCommand.paused_id(cmd)
+    let .Some(id) = named else {
+        return HandledCommand.refused(c, DownloadCommand.unhandled("pause"))
+    }
+    let problems = DownloadCommand.issues(cmd, c)
+    if !problems.is_empty() {
+        let first: nexus.core.EngineError = problems[0u64].clone()
+        return DownloadCommand.rejected_by(c, id, first)
+    }
+    let breached = DownloadCommand.held_refusal(c, id)
+    let .Some(first) = breached else {
+        return DownloadCommand.paused(c, id)
+    }
+    DownloadCommand.rejected_by(c, id, first)
+}
+
+/// Handling `Resume`: validate the command, check the held record, and let the state model decide.
+///
+/// Only the table's `paused` → `downloading` move is allowed. A queued download is refused —
+/// `a download cannot move from queued to downloading` — because entering the queue is `preparing`'s
+/// move and not this handler's business; a downloading one is refused because it is already running, and
+/// a terminal one because terminal states never move.
+///
+/// Resuming rewrites `state` and nothing else: how far a download has got, what it is called, how
+/// important it is and where it sits in the queue are properties of the record, not of whether it is
+/// running, so none of them changes. Nothing here starts a transfer, opens a socket or wakes a worker:
+/// a resumed record is a description waiting for a phase that can act on it.
+pub fn DownloadCommand.handle_resume(
+    cmd: DownloadCommand,
+    move c: DownloadCollection,
+) -> HandledCommand {
+    let named = DownloadCommand.resumed_id(cmd)
+    let .Some(id) = named else {
+        return HandledCommand.refused(c, DownloadCommand.unhandled("resume"))
+    }
+    let problems = DownloadCommand.issues(cmd, c)
+    if !problems.is_empty() {
+        let first: nexus.core.EngineError = problems[0u64].clone()
+        return DownloadCommand.rejected_by(c, id, first)
+    }
+    let breached = DownloadCommand.held_refusal(c, id)
+    let .Some(first) = breached else {
+        return DownloadCommand.resumed(c, id)
+    }
+    DownloadCommand.rejected_by(c, id, first)
+}
+
+/// Handling `Cancel`: validate the command, check the held record, and cancel through Phase 2.9.
+///
+/// The cancellation is [[DownloadCollection.cancel]] itself — Phase 2.9's behaviour, not a second copy
+/// of it — so the same table decides eligibility (`queued`, `preparing`, `downloading` and `paused` may
+/// be cancelled; `completed`, `failed` and `cancelled` are terminal) and the same messages are reported:
+/// `completed is terminal and cannot become cancelled`, `failed is terminal and cannot become
+/// cancelled`.
+///
+/// Cancelling is **domain state only**. No request is aborted, no socket is closed, no worker is
+/// signalled, no file is removed and no task is cancelled — this build has none of those. The record
+/// keeps its identifier, metadata, progress, priority, integrity and position, and its failure context
+/// stays absent: a cancellation is a state, not a failure.
+pub fn DownloadCommand.handle_cancel(
+    cmd: DownloadCommand,
+    move c: DownloadCollection,
+) -> HandledCommand {
+    let named = DownloadCommand.cancelled_id(cmd)
+    let .Some(id) = named else {
+        return HandledCommand.refused(c, DownloadCommand.unhandled("cancel"))
+    }
+    let problems = DownloadCommand.issues(cmd, c)
+    if !problems.is_empty() {
+        let first: nexus.core.EngineError = problems[0u64].clone()
+        return DownloadCommand.rejected_by(c, id, first)
+    }
+    let breached = DownloadCommand.held_refusal(c, id)
+    let .Some(first) = breached else {
+        return DownloadCommand.cancelled(c, id)
+    }
+    DownloadCommand.rejected_by(c, id, first)
 }

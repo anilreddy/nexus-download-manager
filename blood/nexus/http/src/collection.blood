@@ -372,6 +372,83 @@ pub fn DownloadCollection.cancel(
     }
 }
 
+/// The collection with `id` paused, or a failure explaining why it cannot be.
+///
+/// Pausing is a **state transition** and nothing more: the record moves to
+/// `nexus.core.DownloadState.Paused` through Phase 2.2's own table, and no socket, worker, thread or
+/// file is touched, because this build has none. The record keeps its identifier, its metadata, its
+/// progress, its priority, its integrity, its failure context and its position — only the state field
+/// changes, and only here.
+///
+/// Whether a record may be paused is not decided here. `Downloading` may become `Paused` because the
+/// table says so; `Queued`, `Preparing`, `Paused`, `Completed`, `Failed` and `Cancelled` may not, and
+/// are refused by the same table with the same messages a direct call produces.
+///
+/// A missing identifier is `not_found`, the collection's established answer, checked before the
+/// transition so a caller that named no download is told exactly that.
+pub fn DownloadCollection.pause(
+    c: DownloadCollection,
+    id: nexus.core.TaskId,
+) -> DownloadCollection fails { nexus.core.EngineError } {
+    match DownloadCollection.index_of(c, id) {
+        .Some(target) => {
+            let held = c.records[target].clone()
+            nexus.core.DownloadState.validate_transition(held.state, .Paused)?
+            DownloadCollection.restated(c, target, DownloadRecord { state: .Paused, ..held })
+        }
+        .None => {
+            let missing = DownloadCollection.missing_refusal()
+            fail missing
+        }
+    }
+}
+
+/// The collection with `id` resumed, or a failure explaining why it cannot be.
+///
+/// Resuming is the table's `paused` → `downloading` move and nothing else. A download that was never
+/// paused is refused: `queued` becomes `preparing`, not `downloading`, so a resume of a queued record is
+/// a caller mistake rather than a shortcut around the queue. Every other field is copied through as it
+/// was — resuming rewrites the state and never the measurement, because how far a download has got does
+/// not depend on whether it is running.
+///
+/// A missing identifier is `not_found`, checked first, as everywhere in the collection.
+pub fn DownloadCollection.resume(
+    c: DownloadCollection,
+    id: nexus.core.TaskId,
+) -> DownloadCollection fails { nexus.core.EngineError } {
+    match DownloadCollection.index_of(c, id) {
+        .Some(target) => {
+            let held = c.records[target].clone()
+            nexus.core.DownloadState.validate_transition(held.state, .Downloading)?
+            DownloadCollection.restated(c, target, DownloadRecord { state: .Downloading, ..held })
+        }
+        .None => {
+            let missing = DownloadCollection.missing_refusal()
+            fail missing
+        }
+    }
+}
+
+/// The collection with the record at `target` replaced by `record`, everything else untouched.
+///
+/// One pass over positions: the replacement lands where the record it replaces was, so a state change
+/// can never move a download, and every other record is copied through in its existing order.
+priv fn DownloadCollection.restated(
+    c: DownloadCollection,
+    target: u64,
+    move record: DownloadRecord,
+) -> DownloadCollection {
+    let updated: Vec<DownloadRecord> = Vec.new()
+    for i in 0..c.records.len() {
+        if i == target {
+            updated.push(record.clone())
+        } else {
+            updated.push(c.records[i].clone())
+        }
+    }
+    DownloadCollection { records: updated }
+}
+
 /// The snapshot of `id`, carrying the position it holds, or `None` when no such download is held.
 ///
 /// The position comes from the collection, because a record does not know where a queue put it; every
