@@ -54,6 +54,11 @@ transitioning it to `Failed` through the existing table. A record is failed if a
 usable context. No error is detected, no socket is read and no retry exists.
 [`phase2-failure-model.md`](phase2-failure-model.md) records the rules.
 
+**Phase 2.11 has landed:** `RetryPolicy` — a budget of attempts, an on/off switch and a pure `decide`
+that answers whether a failed download may be retried and why, in nine stable reason codes. It reuses
+Phase 2.10's classification instead of restating it, and it executes nothing: no retry, no timer, no
+backoff, no scheduling. [`phase2-retry-policy.md`](phase2-retry-policy.md) records the rules.
+
 ## 1. Goal and non-goals
 
 **Goal:** a Blood download provider that transfers real HTTP(S) bytes — single-stream and
