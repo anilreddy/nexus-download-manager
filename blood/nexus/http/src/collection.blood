@@ -13,6 +13,10 @@ namespace nexus.http;
 /// A record that states no priority is `Normal`: the field has that default, so creating, copying and
 /// updating a record never needs a priority the caller did not choose.
 ///
+/// Integrity metadata is separate from progress on purpose: how far a download has got and whether its
+/// bytes are what they should be are different questions with different answers, and folding them
+/// together would let one hide the other.
+///
 /// A record carries a failure context exactly when it is `Failed`, which [[DownloadRecord.issues]]
 /// enforces: a failed download without a reason is unexplainable, and a healthy download with one is a
 /// contradiction. The field is the context, not a history — replacing a download's failure would
@@ -24,6 +28,7 @@ pub struct DownloadRecord {
     pub progress: nexus.core.Progress,
     pub priority: Priority = .Normal,
     pub failure: Option<DownloadFailure> = .None,
+    pub integrity: IntegrityMetadata = IntegrityMetadata.none(),
 }
 
 /// The record a newly registered download starts as: the state model's initial state, and progress
@@ -49,7 +54,8 @@ pub fn DownloadRecord.id(r: DownloadRecord) -> nexus.core.TaskId {
 /// Every reason `r` must not be held, in a stable order.
 ///
 /// Metadata issues come first, in Phase 2.4's documented order, then progress issues, in Phase 2.3's,
-/// then the failure context's own issues and the state/context rule. The other fields need no rule:
+/// then integrity issues, in Phase 2.12's order, then the failure context's own issues and the
+/// state/context rule. The other fields need no rule:
 /// `DownloadState` and `Priority` are closed enums with no invalid value.
 ///
 /// The rule this record owns is consistency between state and failure context — a record is `Failed`
@@ -61,6 +67,9 @@ pub fn DownloadRecord.issues(r: DownloadRecord) -> Vec<nexus.core.EngineError> {
         issues.push(issue.clone())
     }
     for issue in r.progress.issues() {
+        issues.push(issue.clone())
+    }
+    for issue in r.integrity.issues() {
         issues.push(issue.clone())
     }
     match r.failure {

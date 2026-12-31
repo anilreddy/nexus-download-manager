@@ -59,6 +59,12 @@ that answers whether a failed download may be retried and why, in nine stable re
 Phase 2.10's classification instead of restating it, and it executes nothing: no retry, no timer, no
 backoff, no scheduling. [`phase2-retry-policy.md`](phase2-retry-policy.md) records the rules.
 
+**Phase 2.12 has landed:** `IntegrityMetadata` — an optional expected checksum, an optional calculated
+one, and a declared status that must equal the one they imply. Algorithms and digests are opaque text
+and are compared exactly; no hash is computed, no file is read and no security claim is made.
+[`phase2-integrity-model.md`](phase2-integrity-model.md) records the rules and the one status rule
+that replaces five.
+
 ## 1. Goal and non-goals
 
 **Goal:** a Blood download provider that transfers real HTTP(S) bytes — single-stream and
