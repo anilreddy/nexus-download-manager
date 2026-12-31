@@ -95,6 +95,12 @@ rule a field type already owns and adds exactly one of its own: a completed down
 every expected byte. Everything the model cannot yet state is written down rather than guessed.
 [`phase2-invariants.md`](phase2-invariants.md) records the rules and the gaps.
 
+**Phase 2.18 has landed:** the command handler foundation — `handle_add`, `handle_remove` and
+`handle_change_priority`, each answering the Phase 2.16 result and the collection to use from then on.
+Validation runs before anything is applied, and a refusal hands back the queue it was given. No other
+command is handled, and nothing leaves memory.
+[`phase2-handler.md`](phase2-handler.md) records the rules.
+
 ## 1. Goal and non-goals
 
 **Goal:** a Blood download provider that transfers real HTTP(S) bytes — single-stream and
