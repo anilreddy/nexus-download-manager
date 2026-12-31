@@ -77,6 +77,12 @@ borrowing the lifecycle table, the progress rules and the failure rules. No bus,
 queue, no history, no timestamp and no sequence number.
 [`phase2-event-model.md`](phase2-event-model.md) records the variants and the borrowed rules.
 
+**Phase 2.15 has landed:** `DownloadCommand` — eight typed variants (add, remove, pause, resume, cancel,
+change priority, move in queue, request retry) validated against a collection without touching it.
+Eligibility is borrowed from the lifecycle table, the queue-position rule from the collection, and retry
+permission from Phase 2.11's decision. No handler, no executor, no dispatcher, no side effect.
+[`phase2-command-model.md`](phase2-command-model.md) records the rules.
+
 ## 1. Goal and non-goals
 
 **Goal:** a Blood download provider that transfers real HTTP(S) bytes — single-stream and

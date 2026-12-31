@@ -152,6 +152,24 @@ pub fn DownloadCollection.find(
     .None
 }
 
+/// The refusal a mutation gives for an identifier the collection already holds.
+///
+/// One value, one place: `add` refuses a duplicate with exactly this, and a command that would add a
+/// held identifier reports the same thing, so the two cannot drift apart.
+pub fn DownloadCollection.duplicate_refusal() -> nexus.core.EngineError {
+    nexus.core.EngineError.conflict("a download with this identifier is already in the collection")
+}
+
+/// The refusal a mutation gives for an identifier the collection does not hold.
+pub fn DownloadCollection.missing_refusal() -> nexus.core.EngineError {
+    nexus.core.EngineError.not_found("no download with this identifier is in the collection")
+}
+
+/// The refusal a move gives for a position that addresses no record.
+pub fn DownloadCollection.position_refusal() -> nexus.core.EngineError {
+    nexus.core.EngineError.invalid_argument("queue position must be less than the number of downloads")
+}
+
 /// The collection with `record` appended, or a failure explaining why it cannot be held.
 ///
 /// The record is validated first with its own rules — Phase 2.4's metadata rules and Phase 2.3's
@@ -167,9 +185,7 @@ pub fn DownloadCollection.add(
     let id: nexus.core.TaskId = record.id()
     record.validate()?
     if c.contains(id) {
-        let duplicate = nexus.core.EngineError.conflict(
-            "a download with this identifier is already in the collection",
-        )
+        let duplicate = DownloadCollection.duplicate_refusal()
         fail duplicate
     }
     let grown: Vec<DownloadRecord> = Vec.new()
@@ -200,9 +216,7 @@ pub fn DownloadCollection.remove(
             DownloadCollection { records: kept }
         }
         .None => {
-            let missing = nexus.core.EngineError.not_found(
-                "no download with this identifier is in the collection",
-            )
+            let missing = DownloadCollection.missing_refusal()
             fail missing
         }
     }
@@ -234,9 +248,7 @@ pub fn DownloadCollection.set_priority(
             DownloadCollection { records: updated }
         }
         .None => {
-            let missing = nexus.core.EngineError.not_found(
-                "no download with this identifier is in the collection",
-            )
+            let missing = DownloadCollection.missing_refusal()
             fail missing
         }
     }
@@ -309,9 +321,7 @@ pub fn DownloadCollection.fail(
             DownloadCollection { records: updated }
         }
         .None => {
-            let missing = nexus.core.EngineError.not_found(
-                "no download with this identifier is in the collection",
-            )
+            let missing = DownloadCollection.missing_refusal()
             fail missing
         }
     }
@@ -356,9 +366,7 @@ pub fn DownloadCollection.cancel(
             DownloadCollection { records: updated }
         }
         .None => {
-            let missing = nexus.core.EngineError.not_found(
-                "no download with this identifier is in the collection",
-            )
+            let missing = DownloadCollection.missing_refusal()
             fail missing
         }
     }
@@ -436,9 +444,7 @@ pub fn DownloadCollection.move_to(
             DownloadCollection.moved(c, source, position)?
         }
         .None => {
-            let missing = nexus.core.EngineError.not_found(
-                "no download with this identifier is in the collection",
-            )
+            let missing = DownloadCollection.missing_refusal()
             fail missing
         }
     }
@@ -470,9 +476,7 @@ priv fn DownloadCollection.moved(
     position: u64,
 ) -> DownloadCollection fails { nexus.core.EngineError } {
     if position >= c.records.len() {
-        let outside = nexus.core.EngineError.invalid_argument(
-            "queue position must be less than the number of downloads",
-        )
+        let outside = DownloadCollection.position_refusal()
         fail outside
     }
     let rest: Vec<DownloadRecord> = Vec.new()
