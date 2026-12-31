@@ -178,6 +178,18 @@ the storage-neutral consumer contract, with an absent default and an in-memory s
 No socket, no file: the phase processes chunks in memory only.
 [`phase2-body-stream.md`](phase2-body-stream.md) records the rules and the limits.
 
+**Phase 2.28 has landed:** the storage contract, with no storage in it. `nexus.storage` is the ninth
+member and declares no capability: `StorageTarget` is Phase 2.4's destination plus the plain file name and
+an explicit `Refuse`/`Replace` policy, `StorageSession` walks `NotOpened → Opened → Writing → Finalized`
+(or `Aborted`, or `Failed`), and every attempt answers with a `StorageResult` that carries the session
+afterwards and the error exactly when the attempt was refused. Writing is allowed only after an open,
+finalization only from `Writing`, an aborted or failed destination accepts nothing further, and a failed
+destination can never report a finished download. Destination validation is the request contract's own
+rule — extracted into `Destination.issues` so there is one implementation — plus the workspace's single
+cross-platform name rule, and no path is parsed or rewritten. `StorageSink` is the port a writer for
+Linux, macOS or Windows will provide; today `StorageSink.Absent` refuses every operation that would need a
+file. [`phase2-storage-contract.md`](phase2-storage-contract.md) records the rules and the limits.
+
 ## 1. Goal and non-goals
 
 **Goal:** a Blood download provider that transfers real HTTP(S) bytes — single-stream and
