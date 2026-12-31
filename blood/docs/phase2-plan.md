@@ -48,6 +48,12 @@ terminal states with `invalid_state`. No socket, worker, thread or file is touch
 [`phase2-cancellation-model.md`](phase2-cancellation-model.md) records the rules and the
 already-cancelled answer.
 
+**Phase 2.10 has landed:** `DownloadFailure` — seven categories with stable snake_case codes, an
+optional retry classification that nothing acts on, and `fail`, which attaches a context to a record by
+transitioning it to `Failed` through the existing table. A record is failed if and only if it carries a
+usable context. No error is detected, no socket is read and no retry exists.
+[`phase2-failure-model.md`](phase2-failure-model.md) records the rules.
+
 ## 1. Goal and non-goals
 
 **Goal:** a Blood download provider that transfers real HTTP(S) bytes — single-stream and

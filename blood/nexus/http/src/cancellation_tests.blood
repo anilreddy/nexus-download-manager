@@ -38,6 +38,20 @@ priv fn downloading_at(
     }
 }
 
+/// The collection `c` with `id` failed by `failure`, or `None` when that was refused. A record can
+/// only be reached through `fail`, because a `Failed` record without a context is invalid.
+priv fn broke(
+    c: DownloadCollection,
+    id: nexus.core.TaskId,
+    move failure: DownloadFailure,
+) -> Option<DownloadCollection> {
+    try {
+        .Some(c.fail(id, failure)?)
+    } catch {
+        nexus.core.EngineError { .. } => .None,
+    }
+}
+
 /// The collection `c` with `id` cancelled, or `None` when the cancellation was refused.
 priv fn cancelled(c: DownloadCollection, id: nexus.core.TaskId) -> Option<DownloadCollection> {
     try {
@@ -111,7 +125,9 @@ test "a completed record cannot be cancelled" {
 
 test "a failed record cannot be cancelled" {
     let start = DownloadCollection.empty()
-    let queue = in_state(start, 1u64, .Failed, .Normal)
+    let loading = downloading_at(start, 1u64, 10u64, 100u64)
+    let context = DownloadFailure.of(.NetworkFailure, "the peer closed the connection")
+    let .Some(queue) = broke(loading, task_id_of(1u64), context) else { assert false }
     let .Some(e) = cancel_refusal(queue, task_id_of(1u64)) else { assert false }
     assert e.code is .InvalidState
     assert e.message == "failed is terminal and cannot become cancelled"
