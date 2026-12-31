@@ -19,13 +19,15 @@ them has not been validated for production use yet.
 | `nexus.core` | identifiers, protocol/state enums, structured errors, redaction, the create request and its validation, status/statistics snapshots, capabilities, configuration | none | — |
 | `nexus.engine` | the `DownloadEngine` service contract, command answers, shutdown reports, and two providers: the deterministic `Memory` fixture and the `Absent` default | none | `nexus.core` |
 | `nexus.runtime` | the event vocabulary, the bounded lossy event bus, shutdown coordination, the `std.Log` sink | `.Clock`, `.Stdio` | `nexus.core` |
+| `nexus.http` | the HTTP(S) request contract, its deterministic validation and the provider capability declaration (Phase 2.1: no transport) | none | `nexus.core` |
 | `nexus.session` | the application session, `NEXUS_*` environment configuration, shared exit codes and diagnostics, and the deterministic walkthrough | `.Clock`, `.Env`, `.Stdio` | `nexus.core`, `nexus.engine`, `nexus.runtime` |
 | `nexus.app` | the foundation bootstrap program — a program root | `.Clock`, `.Env`, `.Stdio` | `nexus.core`, `nexus.session`, `nexus.runtime` |
 | `nexus.conformance` | the deterministic end-to-end program over the fixture provider — the second program root | `.Clock`, `.Env`, `.Stdio` | `nexus.core`, `nexus.engine`, `nexus.runtime`, `nexus.session` |
 
-Six packages, not ten, and two of them are program roots: a workspace lets only a member with no
+Seven packages, not ten, and two of them are program roots: a workspace lets only a member with no
 incoming `deps` edge wire host layers, so the bootstrap and the conformance program are separate
-packages over the shared `nexus.session` library. `blood/docs/phase1-storage-compatibility.md` and
+packages over the shared `nexus.session` library. `nexus.http` has no incoming edge either, but it
+declares no capability and no `entry`: it is the Phase 2.1 contract, not a program. `blood/docs/phase1-storage-compatibility.md` and
 `blood/docs/phase1-desktop-ui-feasibility.md` explain why `storage`, `platform`, `ui`,
 `integration` and `benchmarks` are not members yet: Phase 1 cannot populate them without dead
 code, and an empty package is a promise the repository cannot keep. Each one lands in the phase

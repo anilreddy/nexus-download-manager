@@ -4,6 +4,10 @@ Phase 1 built the seam. Phase 2 fills it: one real provider, `nexus.engine.Http`
 the contract Phase 1 fixed and is measured against the same conformance cases the fixture passes
 today.
 
+**Phase 2.1 has landed:** the request contract, its deterministic validation and the provider
+capability declaration, with no transport at all. [`phase2-http-foundation.md`](phase2-http-foundation.md)
+records exactly what it shipped and what it deliberately left out.
+
 ## 1. Goal and non-goals
 
 **Goal:** a Blood download provider that transfers real HTTP(S) bytes — single-stream and
