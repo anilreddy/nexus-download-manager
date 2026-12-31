@@ -19,7 +19,7 @@ them has not been validated for production use yet.
 | `nexus.core` | identifiers, protocol/state enums, the download state model and progress measurement, structured errors, redaction, the create request and its validation, status/statistics snapshots, capabilities, configuration | none | — |
 | `nexus.engine` | the `DownloadEngine` service contract, command answers, shutdown reports, and two providers: the deterministic `Memory` fixture and the `Absent` default | none | `nexus.core` |
 | `nexus.runtime` | the event vocabulary, the bounded lossy event bus, shutdown coordination, the `std.Log` sink | `.Clock`, `.Stdio` | `nexus.core` |
-| `nexus.http` | the HTTP(S) request contract, its deterministic validation and the provider capability declaration (Phase 2.1: no transport) | none | `nexus.core` |
+| `nexus.http` | the HTTP(S) request contract, the download metadata model, their deterministic validation and the provider capability declaration (Phases 2.1 and 2.4: no transport) | none | `nexus.core` |
 | `nexus.session` | the application session, `NEXUS_*` environment configuration, shared exit codes and diagnostics, and the deterministic walkthrough | `.Clock`, `.Env`, `.Stdio` | `nexus.core`, `nexus.engine`, `nexus.runtime` |
 | `nexus.app` | the foundation bootstrap program — a program root | `.Clock`, `.Env`, `.Stdio` | `nexus.core`, `nexus.session`, `nexus.runtime` |
 | `nexus.conformance` | the deterministic end-to-end program over the fixture provider — the second program root | `.Clock`, `.Env`, `.Stdio` | `nexus.core`, `nexus.engine`, `nexus.runtime`, `nexus.session` |
@@ -54,8 +54,8 @@ error, or a database.
 
 | Question | Answer |
 | --- | --- |
-| Does the code exist and is it complete? | Yes — six members, two program roots, 15 test suites |
-| Was it compiled and tested? | **Yes, on a GitHub-hosted `ubuntu-24.04` runner.** `load`, `check`, `lint`, `test` (150 tests; 11 of them from Phase 2.3, 13 from Phase 2.2 and 25 from Phase 2.1), both programs twice byte-identically, and `build` all pass. The development container itself could not download the toolchain; `blood/docs/phase1-validation.md` records that, the three blocked paths and every step of the recorded run |
+| Does the code exist and is it complete? | Yes — six members, two program roots, 16 test suites |
+| Was it compiled and tested? | **Yes, on a GitHub-hosted `ubuntu-24.04` runner.** `load`, `check`, `lint`, `test` (163 tests; 13 of them from Phase 2.4, 11 from Phase 2.3, 13 from Phase 2.2 and 25 from Phase 2.1), both programs twice byte-identically, and `build` all pass. The development container itself could not download the toolchain; `blood/docs/phase1-validation.md` records that, the three blocked paths and every step of the recorded run |
 | Was the syntax checked against the real compiler's sources? | Yes — every construct was read from the `v0.0.28` tag, and `blood/docs/phase1-validation.md` lists what is settled by that reading and what still needs a compiler |
 | Does it run in CI? | Yes — `.github/workflows/blood-ci.yml` installs the pinned toolchain, verifies it against the release's `SHA256SUMS.txt`, and runs `load`/`check`/`lint`/`test`/`run`/`build`; it fails loudly when the toolchain is missing instead of skipping, and a failing command annotates the head and tail of its own log |
 | Does it change the product? | No. Rust remains the only provider, the database is untouched, and no Rust dependency was added |
@@ -83,6 +83,8 @@ error, or a database.
   eleven transitions and the refusals, with no execution.
 - [`phase2-progress-model.md`](phase2-progress-model.md) — Phase 2.3: the progress measurement, its
   exact integer permille and the rules it refuses, with no I/O and no timing.
+- [`phase2-metadata-model.md`](phase2-metadata-model.md) — Phase 2.4: the download metadata, its
+  borrowed request rules and the name precedence, with no network, file or clock.
 
 ## Invariants this phase keeps
 

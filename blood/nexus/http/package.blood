@@ -1,10 +1,11 @@
-/// `nexus.http`: the HTTP(S) request contract, its validation and the provider declaration.
+/// `nexus.http`: the HTTP(S) request contract, its metadata, and the provider declaration.
 ///
-/// Phase 2.1 of the Blood migration. This package is the contract only: it models what a caller
-/// asks an HTTP engine for, decides — purely and deterministically — whether that ask is
-/// well-formed, and states what the engine declares about itself. It opens no socket, starts no
-/// task, touches no file and reads no clock, so it holds no capability at all and every rule it
-/// states is testable off-line.
+/// Phases 2.1 and 2.4 of the Blood migration. This package is the contract only: it models what a
+/// caller asks an HTTP engine for, what a download *is* independently of its execution
+/// (`DownloadMetadata`), decides — purely and deterministically — whether either is well-formed, and
+/// states what the engine declares about itself. It opens no socket, starts no task, touches no
+/// file and reads no clock, so it holds no capability at all and every rule it states is testable
+/// off-line.
 ///
 /// The application lifecycle stays in `nexus.session`; nothing here knows what a session is.
 Package {
