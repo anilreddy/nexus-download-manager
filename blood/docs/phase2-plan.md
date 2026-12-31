@@ -158,6 +158,16 @@ bridge to Phase 2.3 progress and Phase 2.4 metadata is two small functions, and 
 second rule. No body is read, no request is made and no file is touched.
 [`phase2-response-validation.md`](phase2-response-validation.md) records the policy and the limits.
 
+**Phase 2.26 has landed:** the first orchestration layer. `HttpFetch.run` takes one
+`nexus.http.DownloadRecord` and one `FetchConfig`, validates the record through the domain's own rules,
+submits a single `GET` through an injected `HttpTransport`, validates the response with Phase 2.25's
+`ResponseCheck`, and answers with a `FetchResult` in Phase 2.16's shape — five outcomes, a stable code, a
+message that is the error's message, the check when a response was received, and the error when something
+failed. The transport is injected with `needs`/`provide`, so the engine names the service and never a
+layer, and the mock is the only one that answers today. Nothing is transferred: an accepted run says the
+response may be used, never that a download finished, and the record comes back exactly as it went in.
+[`phase2-fetch.md`](phase2-fetch.md) records the flow, the policy knobs and the limits.
+
 ## 1. Goal and non-goals
 
 **Goal:** a Blood download provider that transfers real HTTP(S) bytes — single-stream and
