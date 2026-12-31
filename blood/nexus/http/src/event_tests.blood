@@ -1,0 +1,211 @@
+/// Events: every variant, the rules they borrow, and the two they own.
+namespace nexus.http;
+
+/// The identifier no task may use.
+priv fn anonymous() -> nexus.core.TaskId {
+    nexus.core.TaskId.from_uuid(std.Uuid.nil())
+}
+
+/// A progress value of `received` out of `expected`.
+priv fn at(received: u64, expected: u64) -> nexus.core.Progress {
+    nexus.core.Progress { received: received, expected: .Some(expected) }
+}
+
+/// The first issue `e` reports, or `None` when it reports none.
+priv fn first_event_issue(e: DownloadEvent) -> Option<nexus.core.EngineError> {
+    let issues = e.issues()
+    if issues.is_empty() {
+        return .None
+    }
+    .Some(issues[0u64].clone())
+}
+
+/// The failure `validate` produced, or `None` when it accepted the event.
+priv fn event_refusal(e: DownloadEvent) -> Option<nexus.core.EngineError> {
+    try {
+        let _ = e.validate()?
+        .None
+    } catch {
+        err => .Some(err),
+    }
+}
+
+test "every event variant can be built and names its download" {
+    let id = task_id_of(1u64)
+    let created = DownloadEvent.Created { id: id }
+    let changed = DownloadEvent.StateChanged { id: id, previous: .Queued, next: .Preparing }
+    let measured = DownloadEvent.ProgressChanged { id: id, previous: at(0u64, 100u64), next: at(50u64, 100u64) }
+    let raised = DownloadEvent.PriorityChanged { id: id, previous: .Normal, next: .High }
+    let stopped = DownloadEvent.Cancelled { id: id, state: .Cancelled }
+    let dead = DownloadEvent.Failed { id: id, failure: DownloadFailure.of(.NetworkFailure, "cut") }
+    let done = DownloadEvent.Completed { id: id, state: .Completed }
+    assert DownloadEvent.record(created) == id
+    assert DownloadEvent.record(changed) == id
+    assert DownloadEvent.record(measured) == id
+    assert DownloadEvent.record(raised) == id
+    assert DownloadEvent.record(stopped) == id
+    assert DownloadEvent.record(dead) == id
+    assert DownloadEvent.record(done) == id
+    assert created.issues().is_empty()
+    assert changed.issues().is_empty()
+    assert measured.issues().is_empty()
+    assert raised.issues().is_empty()
+    assert stopped.issues().is_empty()
+    assert dead.issues().is_empty()
+    assert done.issues().is_empty()
+}
+
+test "a valid state change borrows the lifecycle table" {
+    let id = task_id_of(1u64)
+    let opening = DownloadEvent.StateChanged { id: id, previous: .Queued, next: .Preparing }
+    let running = DownloadEvent.StateChanged { id: id, previous: .Downloading, next: .Paused }
+    assert opening.issues().is_empty()
+    assert running.issues().is_empty()
+    assert event_refusal(opening) is .None
+    assert event_refusal(running) is .None
+}
+
+test "an invalid state change is refused by the lifecycle table" {
+    let id = task_id_of(1u64)
+    let backwards = DownloadEvent.StateChanged { id: id, previous: .Completed, next: .Downloading }
+    let reported = first_event_issue(backwards)
+    let .Some(first) = reported else { assert false }
+    assert first.code is .InvalidState
+    assert !first.retryable
+    assert first.message == "completed is terminal and cannot become downloading"
+    let skipping = DownloadEvent.StateChanged { id: id, previous: .Queued, next: .Downloading }
+    let skipped = first_event_issue(skipping)
+    let .Some(second) = skipped else { assert false }
+    assert second.message == "a download cannot move from queued to downloading"
+}
+
+test "a progress change borrows the measurement rules" {
+    let id = task_id_of(1u64)
+    let advancing = DownloadEvent.ProgressChanged { id: id, previous: at(100u64, 1_000u64), next: at(250u64, 1_000u64) }
+    assert advancing.issues().is_empty()
+    let overrun = DownloadEvent.ProgressChanged { id: id, previous: at(100u64, 1_000u64), next: at(1_200u64, 1_000u64) }
+    let reported = first_event_issue(overrun)
+    let .Some(first) = reported else { assert false }
+    assert first.code is .InvalidArgument
+    assert first.message == "received bytes must not exceed the expected total"
+    let stale = DownloadEvent.ProgressChanged { id: id, previous: at(2_000u64, 1_000u64), next: at(100u64, 1_000u64) }
+    let earlier = first_event_issue(stale)
+    let .Some(second) = earlier else { assert false }
+    assert second.message == "received bytes must not exceed the expected total"
+}
+
+test "a priority change has no rule because an invalid priority is unrepresentable" {
+    let id = task_id_of(1u64)
+    let raised = DownloadEvent.PriorityChanged { id: id, previous: .Normal, next: .High }
+    let relaxed = DownloadEvent.PriorityChanged { id: id, previous: .High, next: .Low }
+    let unchanged = DownloadEvent.PriorityChanged { id: id, previous: .Normal, next: .Normal }
+    assert raised.issues().is_empty()
+    assert relaxed.issues().is_empty()
+    assert unchanged.issues().is_empty()
+    assert event_refusal(raised) is .None
+}
+
+test "a failure event borrows the failure context rules" {
+    let id = task_id_of(1u64)
+    let context = DownloadFailure { retryable: .Some(true), ..DownloadFailure.of(.ServerFailure, "503") }
+    let dead = DownloadEvent.Failed { id: id, failure: context }
+    assert dead.issues().is_empty()
+    assert event_refusal(dead) is .None
+    let hollow = DownloadFailure { code: "", ..DownloadFailure.of(.ServerFailure, "503") }
+    let broken = DownloadEvent.Failed { id: id, failure: hollow }
+    let reported = first_event_issue(broken)
+    let .Some(first) = reported else { assert false }
+    assert first.code is .InvalidArgument
+    assert first.message == "the failure code is empty"
+    let wordless = DownloadFailure { description: "", ..DownloadFailure.of(.NetworkFailure, "cut") }
+    let silent = DownloadEvent.Failed { id: id, failure: wordless }
+    let empty_description = first_event_issue(silent)
+    let .Some(second) = empty_description else { assert false }
+    assert second.message == "the failure description is empty"
+}
+
+test "a completion event must record a completed download" {
+    let id = task_id_of(1u64)
+    let honest = DownloadEvent.Completed { id: id, state: .Completed }
+    assert honest.issues().is_empty()
+    assert event_refusal(honest) is .None
+    let mistaken = DownloadEvent.Completed { id: id, state: .Downloading }
+    let reported = first_event_issue(mistaken)
+    let .Some(first) = reported else { assert false }
+    assert first.code is .InvalidArgument
+    assert first.message == "a completion event must record that the download completed"
+    assert !first.retryable
+}
+
+test "a cancellation event must record a cancelled download" {
+    let id = task_id_of(1u64)
+    let honest = DownloadEvent.Cancelled { id: id, state: .Cancelled }
+    assert honest.issues().is_empty()
+    assert event_refusal(honest) is .None
+    let mistaken = DownloadEvent.Cancelled { id: id, state: .Paused }
+    let reported = first_event_issue(mistaken)
+    let .Some(first) = reported else { assert false }
+    assert first.message == "a cancellation event must record that the download is cancelled"
+}
+
+test "an event with the nil identifier is refused" {
+    let nobody = anonymous()
+    let created = DownloadEvent.Created { id: nobody }
+    let reported = first_event_issue(created)
+    let .Some(first) = reported else { assert false }
+    assert first.code is .InvalidArgument
+    assert first.message == "a download event needs a task identifier that is not nil"
+    let done = DownloadEvent.Completed { id: nobody, state: .Completed }
+    let refused = first_event_issue(done)
+    let .Some(second) = refused else { assert false }
+    assert second.message == "a download event needs a task identifier that is not nil"
+    let failed = DownloadEvent.Failed { id: nobody, failure: DownloadFailure.of(.UnknownFailure, "cut") }
+    assert failed.issues().len() == 1u64
+}
+
+test "the identifier rule is reported before the variant rule" {
+    let nobody = anonymous()
+    let wrong_twice = DownloadEvent.Completed { id: nobody, state: .Queued }
+    let issues = wrong_twice.issues()
+    assert issues.len() == 2u64
+    assert issues[0u64].message == "a download event needs a task identifier that is not nil"
+    assert issues[1u64].message == "a completion event must record that the download completed"
+    assert issues[0u64].describe()
+        == "invalid_argument: a download event needs a task identifier that is not nil"
+}
+
+test "events compare by value and describe themselves deterministically" {
+    let id = task_id_of(1u64)
+    let first = DownloadEvent.PriorityChanged { id: id, previous: .Normal, next: .High }
+    let second = DownloadEvent.PriorityChanged { id: task_id_of(1u64), previous: .Normal, next: .High }
+    assert first == second
+    let other = DownloadEvent.PriorityChanged { id: id, previous: .Normal, next: .Low }
+    assert first != other
+    let context = DownloadFailure.of(.NetworkFailure, "cut")
+    let third = DownloadEvent.Failed { id: id, failure: context }
+    let fourth = DownloadEvent.Failed { id: id, failure: DownloadFailure.of(.NetworkFailure, "cut") }
+    assert third == fourth
+    let created = DownloadEvent.Created { id: id }
+    let again = DownloadEvent.Created { id: task_id_of(1u64) }
+    assert created == again
+    assert created.issues().is_empty()
+    assert again.issues().is_empty()
+    assert third.issues().is_empty()
+    assert fourth.issues().is_empty()
+}
+
+test "repeated validation of one event is deterministic" {
+    let id = task_id_of(1u64)
+    let broken = DownloadEvent.StateChanged { id: id, previous: .Cancelled, next: .Queued }
+    let first = broken.issues()
+    let second = broken.issues()
+    assert first.len() == 1u64
+    assert first.len() == second.len()
+    assert first[0u64].message == second[0u64].message
+    assert first[0u64].code.as_str() == second[0u64].code.as_str()
+    assert first[0u64].describe() == second[0u64].describe()
+    let equal = DownloadEvent.StateChanged { id: task_id_of(1u64), previous: .Cancelled, next: .Queued }
+    let third = equal.issues()
+    assert third[0u64].message == first[0u64].message
+    assert equal == broken
+}
