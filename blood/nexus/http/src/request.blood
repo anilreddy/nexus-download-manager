@@ -32,10 +32,16 @@ pub struct HttpRequest {
 /// therefore always produces the same verdict, which is what lets the UI, the provider and the
 /// recovery path agree without coordinating.
 ///
-/// Order: source URI empty; protocol not HTTP(S); source URI scheme; scheme/protocol disagreement;
-/// missing host; empty destination; unsafe file name; non-positive expected length. The scheme
-/// rules only speak about a URI that has content, so an empty URI is reported once rather than
-/// once as empty and again as scheme-less.
+/// Order: source URI empty; protocol not HTTP(S); then, for a non-empty URI, at most one URI
+/// verdict — not a URL at all, a scheme that is not http/https, a scheme that disagrees with the
+/// selected protocol, or a missing host; then empty destination; unsafe file name; non-positive
+/// expected length. The URI verdicts are mutually exclusive, so a malformed source is reported once,
+/// by cause, instead of several times by symptom.
+///
+/// The URI itself is read by [[std.url.parse_view]], Blood 0.0.28's strict zero-allocation RFC 3986
+/// slice parser: this package does not implement a URL parser. `parse_view` deliberately leaves
+/// policy to the caller, so the http/https requirement, the scheme/protocol agreement and the
+/// non-empty host below are this contract's rules, not the parser's.
 pub fn HttpRequest.issues(r: HttpRequest) -> Vec<nexus.core.EngineError> {
     let issues: Vec<nexus.core.EngineError> = Vec.new()
     if r.source_uri.len() == 0u64 {
@@ -46,19 +52,21 @@ pub fn HttpRequest.issues(r: HttpRequest) -> Vec<nexus.core.EngineError> {
             "this engine accepts only http and https requests",
         ))
     }
-    if r.source_uri.len() > 0u64 && !has_http_scheme(r.source_uri) {
-        issues.push(nexus.core.EngineError.unsupported_protocol(
-            "source URI must start with http:// or https://",
-        ))
-    } else if r.source_uri.len() > 0u64 {
-        let found: nexus.core.Protocol = uri_scheme(r.source_uri)
-        if found != r.protocol {
-            issues.push(nexus.core.EngineError.invalid_argument(
+    if r.source_uri.len() > 0u64 {
+        match classify_source_uri(r.source_uri, r.protocol) {
+            .Unparseable => issues.push(nexus.core.EngineError.invalid_argument(
+                "source URI must be a valid URL",
+            )),
+            .OtherScheme => issues.push(nexus.core.EngineError.unsupported_protocol(
+                "source URI must start with http:// or https://",
+            )),
+            .SchemeMismatch => issues.push(nexus.core.EngineError.invalid_argument(
                 "protocol does not match the source URI scheme",
-            ))
-        }
-        if authority_len(r.source_uri, found) == 0u64 {
-            issues.push(nexus.core.EngineError.invalid_argument("source URI must name a host"))
+            )),
+            .NoHost => issues.push(nexus.core.EngineError.invalid_argument(
+                "source URI must name a host",
+            )),
+            .Acceptable => (),
         }
     }
     if r.destination.directory.len() == 0u64 {
@@ -106,29 +114,52 @@ fn is_http_protocol(p: nexus.core.Protocol) -> bool {
     p is .Http || p is .Https
 }
 
-/// Whether `uri` starts with one of the two schemes this package models.
-fn has_http_scheme(uri: str) -> bool {
-    uri.starts_with("http://") || uri.starts_with("https://")
+/// What a source URI says about itself, as far as this contract cares.
+///
+/// The variants are the verdicts a caller can act on, not parser errors: `parse_view` reports one
+/// `std.Malformed` failure for every malformed URI, and this contract turns that into a single
+/// "not a valid URL" answer rather than leaking a parser vocabulary into the engine's error model.
+@derive(std.Eq, Copy, Show)
+priv enum UriVerdict {
+    /// Not a URL at all: no scheme, a raw space or control byte, a backslash, a bad escape.
+    Unparseable,
+    /// A URL whose scheme is neither http nor https.
+    OtherScheme,
+    /// An http or https URL that disagrees with the protocol the request selected.
+    SchemeMismatch,
+    /// An http or https URL that names no host. `parse_view` accepts an empty host by design; a
+    /// download has nowhere to go without one, so requiring it is this contract's rule.
+    NoHost,
+    /// An http or https URL with a host, agreeing with the selected protocol.
+    Acceptable,
 }
 
-/// The protocol `uri`'s scheme names. Only called once [[has_http_scheme]] accepted the URI.
-fn uri_scheme(uri: str) -> nexus.core.Protocol {
-    if uri.starts_with("https://") {
-        .Https
-    } else {
-        .Http
+/// The verdict for `uri` under `protocol`.
+///
+/// Scheme comparison is ASCII case-insensitive, because RFC 3986 §3.1 makes scheme names
+/// case-insensitive and `parse_view` deliberately leaves the bytes as written.
+fn classify_source_uri(uri: str, protocol: nexus.core.Protocol) -> UriVerdict {
+    let parsed: Option<std.url.View> = try {
+        .Some(std.url.parse_view(uri)?)
+    } catch {
+        std.Malformed { .. } => .None
     }
-}
-
-/// How many bytes `uri` has after its scheme, which is its authority and path.
-fn authority_len(uri: str, p: nexus.core.Protocol) -> u64 {
-    let prefix: u64 = match p {
-        .Http => 7u64,
-        .Https => 8u64,
-        .BitTorrent => 8u64,
+    let .Some(view) = parsed else { return .Unparseable }
+    let is_http: bool = std.text.eq_ignore_ascii_case(view.scheme, "http")
+    let is_https: bool = std.text.eq_ignore_ascii_case(view.scheme, "https")
+    if !is_http && !is_https {
+        return .OtherScheme
     }
-    if uri.len() <= prefix {
-        return 0u64
+    let matches: bool = match protocol {
+        .Http => is_http,
+        .Https => is_https,
+        .BitTorrent => false,
     }
-    uri.len() - prefix
+    if !matches {
+        return .SchemeMismatch
+    }
+    if view.host.len() == 0u64 {
+        return .NoHost
+    }
+    .Acceptable
 }

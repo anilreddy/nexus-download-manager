@@ -53,6 +53,67 @@ test "an empty source URI is rejected" {
     assert issues[0u64].describe() == "invalid_argument: source URI must not be empty"
 }
 
+test "a stated expected content length is accepted" {
+    // An explicit length is a hint for the transfer, not a promise by the server: any positive
+    // value is well-formed, so the contract does not second-guess it.
+    let small = HttpRequest {
+        protocol: .Http,
+        source_uri: "http://example.invalid/nexus-phase2.bin",
+        destination: download_dir(),
+        expected_length: .Some(1u64),
+    }
+    assert HttpRequest.issues(small).is_empty()
+
+    let large = HttpRequest {
+        protocol: .Http,
+        source_uri: "http://example.invalid/nexus-phase2.bin",
+        destination: download_dir(),
+        expected_length: .Some(9_007_199_254_740_991u64),
+    }
+    assert HttpRequest.issues(large).is_empty()
+}
+
+test "a source that is not a URL is rejected once, as malformed" {
+    let spaced = HttpRequest {
+        protocol: .Http,
+        source_uri: "http://exa mple.invalid/nexus-phase2.bin",
+        destination: download_dir(),
+        expected_length: .None,
+    }
+    let issues = HttpRequest.issues(spaced)
+    assert issues.len() == 1u64
+    assert issues[0u64].code is .InvalidArgument
+    assert issues[0u64].describe() == "invalid_argument: source URI must be a valid URL"
+
+    let scheme_less = HttpRequest {
+        protocol: .Http,
+        source_uri: "example.invalid/nexus-phase2.bin",
+        destination: download_dir(),
+        expected_length: .None,
+    }
+    let scheme_less_issues = HttpRequest.issues(scheme_less)
+    assert scheme_less_issues.len() == 1u64
+    assert scheme_less_issues[0u64].message == "source URI must be a valid URL"
+}
+
+test "a scheme is compared case-insensitively, as RFC 3986 requires" {
+    let upper = HttpRequest {
+        protocol: .Http,
+        source_uri: "HTTP://example.invalid/nexus-phase2.bin",
+        destination: download_dir(),
+        expected_length: .None,
+    }
+    assert HttpRequest.issues(upper).is_empty()
+
+    let mixed_secure = HttpRequest {
+        protocol: .Https,
+        source_uri: "HtTpS://example.invalid/nexus-phase2.bin",
+        destination: download_dir(),
+        expected_length: .None,
+    }
+    assert HttpRequest.issues(mixed_secure).is_empty()
+}
+
 test "a URI whose scheme is not HTTP is rejected" {
     let ftp = HttpRequest {
         protocol: .Http,
