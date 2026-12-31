@@ -1,0 +1,696 @@
+/// The simulated download pipeline: a validated record, one HTTP exchange, a chunk sequence and a
+/// destination, joined in one deterministic order.
+///
+/// The pipeline is the phase that finally moves a byte — a byte of a *simulated* transfer. Every fact it
+/// acts on comes from a component that already owns it, and every seam it uses is injectable: the HTTP
+/// answer arrives through `nexus.transport.HttpTransport` (Phase 2.23's service, with `Mock` as the
+/// deterministic layer), and the bytes go to `nexus.storage.StorageSink` (Phase 2.28's port, with
+/// `Memory` as the in-memory layer of Phase 2.29). Nothing here opens a socket, resolves a name, writes
+/// a file or reads a clock.
+namespace nexus.pipeline;
+
+/// How one pipeline run turned out, in eleven categories that exist to be told apart.
+///
+/// The categories are the phase's failure list, one for one: an invalid record, a destination that
+/// cannot be opened, a transport failure, a client or server error, an unusable response, a chunk the
+/// body model refused (a defect, an ordering error or an overshoot), a body that ended short, a write the
+/// destination refused, a finalization the destination refused, and a body that carried nothing at all.
+///
+/// `Completed` is the only success: it means the whole body arrived, the destination accepted every byte
+/// and the destination is finalized. It claims nothing about durability — the bytes live in whatever
+/// `StorageSink` layer the caller provided, and today that is memory for the length of one `provide`
+/// scope.
+///
+/// `EmptyBody` is a category of its own rather than a success: the body arrived complete and empty, and
+/// Phase 2.28's contract cannot finalize a destination that accepted no bytes (finalization follows a
+/// write). The run therefore reports the refusal, abandons the destination and never presents an empty
+/// buffer as a finished download.
+@derive(std.Eq, std.Ord, Copy, Show)
+pub enum PipelineOutcome {
+    /// The body arrived, the destination accepted it and the destination is finalized.
+    Completed,
+    /// The body arrived complete and carried no bytes; the destination cannot be finalized.
+    EmptyBody,
+    /// The record was refused before a destination was opened or a request submitted.
+    InvalidRequest,
+    /// The destination could not be opened, so the transport was never asked.
+    StorageOpenFailed,
+    /// The transport reported a failure of its own, propagated unchanged.
+    TransportFailed,
+    /// The source answered with a client or server error; the carried check names which.
+    RejectedResponse,
+    /// A response arrived and failed the rules that own it.
+    InvalidResponse,
+    /// The body model refused a chunk: a defect, an ordering error or a length overshoot.
+    ChunkRejected,
+    /// The body ended before the total it stated.
+    IncompleteBody,
+    /// The destination refused a chunk the body model had accepted.
+    StorageWriteFailed,
+    /// The destination refused finalization.
+    StorageFinalizeFailed,
+}
+
+/// Stable snake_case text used in diagnostics and in the result's own code field.
+pub fn PipelineOutcome.as_str(o: PipelineOutcome) -> str {
+    match o {
+        .Completed => "completed",
+        .EmptyBody => "empty_body",
+        .InvalidRequest => "invalid_request",
+        .StorageOpenFailed => "storage_open_failed",
+        .TransportFailed => "transport_failed",
+        .RejectedResponse => "rejected_response",
+        .InvalidResponse => "invalid_response",
+        .ChunkRejected => "chunk_rejected",
+        .IncompleteBody => "incomplete_body",
+        .StorageWriteFailed => "storage_write_failed",
+        .StorageFinalizeFailed => "storage_finalize_failed",
+    }
+}
+
+/// Whether this category reports a finished download.
+pub fn PipelineOutcome.is_completed(o: PipelineOutcome) -> bool {
+    o is .Completed
+}
+
+/// Whether a response arrived in this category.
+///
+/// Exactly the categories that follow a successful engine run: a refusal before the transport, a
+/// destination that would not open and a transport failure have no response to carry, and every other
+/// category does. The result's own rules use this to keep `check` honest.
+priv fn PipelineOutcome.reached_response(o: PipelineOutcome) -> bool {
+    match o {
+        .Completed => true,
+        .EmptyBody => true,
+        .InvalidRequest => false,
+        .StorageOpenFailed => false,
+        .TransportFailed => false,
+        .RejectedResponse => true,
+        .InvalidResponse => true,
+        .ChunkRejected => true,
+        .IncompleteBody => true,
+        .StorageWriteFailed => true,
+        .StorageFinalizeFailed => true,
+    }
+}
+
+/// Whether a destination was opened in this category.
+///
+/// Everything but an invalid record: the record's own rules run first, so a run that refuses the record
+/// has opened nothing and must not claim a storage answer.
+priv fn PipelineOutcome.opened_storage(o: PipelineOutcome) -> bool {
+    !(o is .InvalidRequest)
+}
+
+/// The answer to one pipeline run: the category, its stable code, a message, the download it was about,
+/// the final byte accounting, how many chunks the destination accepted, the response check when a
+/// response arrived, the last storage answer, and the failure when something stopped the run.
+///
+/// The shape is the one every earlier phase uses — an outcome beside the code it reports, a message that
+/// cannot disagree with the error it carries, and the payloads each category produces — so a caller reads
+/// one vocabulary, not a second one invented here.
+///
+/// A result is **data about a run**: building one changes nothing, and no field is a record, a collection
+/// or a worker.
+@derive(std.Eq, Show)
+pub struct PipelineResult {
+    /// What happened.
+    pub outcome: PipelineOutcome,
+    /// `PipelineOutcome.as_str()` of [[PipelineResult.outcome]].
+    pub code: str,
+    /// One line a caller may log; the failure's own message when there is one.
+    pub message: str,
+    /// The download the run started from.
+    pub id: nexus.core.TaskId,
+    /// The byte accounting after the run: Phase 2.27's measurement of the body.
+    pub progress: nexus.core.Progress,
+    /// How many chunks the destination accepted. A refused chunk is never counted.
+    pub chunks: u64,
+    /// The response check, exactly when a response arrived.
+    pub check: Option<nexus.transport.ResponseCheck> = .None,
+    /// The last storage answer, exactly when a destination was opened.
+    pub storage: Option<nexus.storage.StorageResult> = .None,
+    /// The failure that stopped the run, exactly when it did not complete.
+    pub error: Option<nexus.core.EngineError> = .None,
+}
+
+/// A finished run: the destination holds the whole body and is finalized.
+pub fn PipelineResult.completed(
+    id: nexus.core.TaskId,
+    progress: nexus.core.Progress,
+    chunks: u64,
+    move check: nexus.transport.ResponseCheck,
+    move storage: nexus.storage.StorageResult,
+) -> PipelineResult {
+    let code = PipelineOutcome.as_str(.Completed)
+    let message = completed_message(progress)
+    PipelineResult {
+        outcome: .Completed,
+        code: code,
+        message: message,
+        id: id,
+        progress: progress,
+        chunks: chunks,
+        check: .Some(check),
+        storage: .Some(storage),
+        error: .None,
+    }
+}
+
+/// A run that stopped: `error` is the value that stopped it, and `message` is that value's message.
+pub fn PipelineResult.failed(
+    outcome: PipelineOutcome,
+    id: nexus.core.TaskId,
+    progress: nexus.core.Progress,
+    chunks: u64,
+    move check: Option<nexus.transport.ResponseCheck>,
+    move storage: Option<nexus.storage.StorageResult>,
+    move error: nexus.core.EngineError,
+) -> PipelineResult {
+    let code = PipelineOutcome.as_str(outcome)
+    let message = error.message.clone()
+    PipelineResult {
+        outcome: outcome,
+        code: code,
+        message: message,
+        id: id,
+        progress: progress,
+        chunks: chunks,
+        check: check,
+        storage: storage,
+        error: .Some(error),
+    }
+}
+
+/// A run whose source answered with a client or server error: the check is the answer, and no
+/// `nexus.core.EngineError` is invented for it.
+///
+/// Phase 2.26 decided that which code a `404` or a `503` records is product policy a later phase owns,
+/// and this phase does not own it: the status category is the answer, the check carries it, and the
+/// message states it. A run that ended this way therefore reports no error, exactly as the engine run
+/// that classified it does.
+pub fn PipelineResult.rejected_response(
+    id: nexus.core.TaskId,
+    progress: nexus.core.Progress,
+    chunks: u64,
+    move check: nexus.transport.ResponseCheck,
+    move storage: nexus.storage.StorageResult,
+) -> PipelineResult {
+    let status = check.status.code
+    let kind = check.kind.as_str()
+    let code = PipelineOutcome.as_str(.RejectedResponse)
+    PipelineResult {
+        outcome: .RejectedResponse,
+        code: code,
+        message: "the source answered ${status} (${kind})",
+        id: id,
+        progress: progress,
+        chunks: chunks,
+        check: .Some(check),
+        storage: .Some(storage),
+        error: .None,
+    }
+}
+
+/// Every reason `r` is not a coherent answer, in a stable order.
+///
+/// The rules are the pairing and nothing else, because the values are the components' own:
+///
+/// - the code names the outcome, and the message is present;
+/// - a category that follows a response carries its check, and one that does not carries none;
+/// - a category that opened a destination carries its storage answer, and an invalid record carries
+///   none;
+/// - `Completed` carries no error, a successful and finalized storage answer, and — when the total is
+///   known — exactly that many bytes;
+/// - every other category carries the error whose message it reports.
+pub fn PipelineResult.issues(r: PipelineResult) -> Vec<nexus.core.EngineError> {
+    let issues: Vec<nexus.core.EngineError> = Vec.new()
+    if r.code != PipelineOutcome.as_str(r.outcome) {
+        issues.push(nexus.core.EngineError.invalid_state(
+            "a pipeline result must report the code of its outcome",
+        ))
+    }
+    if r.message.len() == 0u64 {
+        issues.push(nexus.core.EngineError.invalid_argument(
+            "a pipeline result must carry a message",
+        ))
+    }
+    let answered = PipelineOutcome.reached_response(r.outcome)
+    if answered && r.check is .None {
+        issues.push(nexus.core.EngineError.invalid_state(
+            "a run that received a response must carry its check",
+        ))
+    }
+    if !answered && r.check is .Some(_) {
+        issues.push(nexus.core.EngineError.invalid_state(
+            "a run that received no response must not carry a check",
+        ))
+    }
+    let opened = PipelineOutcome.opened_storage(r.outcome)
+    if opened && r.storage is .None {
+        issues.push(nexus.core.EngineError.invalid_state(
+            "a run that opened a destination must carry its storage answer",
+        ))
+    }
+    if !opened && r.storage is .Some(_) {
+        issues.push(nexus.core.EngineError.invalid_state(
+            "a run that opened no destination must not carry a storage answer",
+        ))
+    }
+    match r.outcome {
+        .Completed => completed_rules(mut issues, r),
+        .EmptyBody => stopped_rules(mut issues, r),
+        .InvalidRequest => stopped_rules(mut issues, r),
+        .StorageOpenFailed => stopped_rules(mut issues, r),
+        .TransportFailed => stopped_rules(mut issues, r),
+        .RejectedResponse => rejected_rules(mut issues, r),
+        .InvalidResponse => stopped_rules(mut issues, r),
+        .ChunkRejected => stopped_rules(mut issues, r),
+        .IncompleteBody => stopped_rules(mut issues, r),
+        .StorageWriteFailed => stopped_rules(mut issues, r),
+        .StorageFinalizeFailed => stopped_rules(mut issues, r),
+    }
+    issues
+}
+
+/// The rules a completed run adds: no error, a successful and finalized storage answer, and the whole
+/// body when the total is known.
+fn completed_rules(mut issues: Vec<nexus.core.EngineError>, r: PipelineResult) {
+    if r.error is .Some(_) {
+        issues.push(nexus.core.EngineError.invalid_state(
+            "a completed run must not carry an error",
+        ))
+    }
+    match r.storage {
+        .None => (),
+        .Some(answer) => {
+            if !nexus.storage.StorageOutcome.is_success(answer.outcome) {
+                issues.push(nexus.core.EngineError.invalid_state(
+                    "a completed run must carry a successful storage answer",
+                ))
+            }
+            if !(answer.session.state is .Finalized) {
+                issues.push(nexus.core.EngineError.invalid_state(
+                    "a completed run must carry a finalized destination",
+                ))
+            }
+        }
+    }
+    match r.progress.expected {
+        .None => (),
+        .Some(total) => {
+            if r.progress.received != total {
+                issues.push(nexus.core.EngineError.invalid_state(
+                    "a completed run must have received the whole body",
+                ))
+            }
+        }
+    }
+}
+
+/// The rule every category but a completed run shares: it carries the failure whose message it reports.
+fn stopped_rules(mut issues: Vec<nexus.core.EngineError>, r: PipelineResult) {
+    match r.error {
+        .None => issues.push(nexus.core.EngineError.invalid_state(
+            "a run that did not complete must carry the failure that stopped it",
+        )),
+        .Some(held) => {
+            if r.message != held.message {
+                issues.push(nexus.core.EngineError.invalid_state(
+                    "a stopped run must report the message of its failure",
+                ))
+            }
+        }
+    }
+}
+
+/// The rules a rejected response adds: the check that rejected it, and no invented error.
+fn rejected_rules(mut issues: Vec<nexus.core.EngineError>, r: PipelineResult) {
+    if r.error is .Some(_) {
+        issues.push(nexus.core.EngineError.invalid_state(
+            "a rejected response must not carry an error it did not invent",
+        ))
+    }
+    match r.check {
+        .None => (),
+        .Some(check) => {
+            if check.kind is .Downloadable || check.kind is .Unexpected {
+                issues.push(nexus.core.EngineError.invalid_state(
+                    "a rejected response must carry a client or server error",
+                ))
+            }
+        }
+    }
+}
+
+/// Whether `r` satisfies [[PipelineResult.issues]].
+pub fn PipelineResult.is_coherent(r: PipelineResult) -> bool {
+    PipelineResult.issues(r).is_empty()
+}
+
+/// Refuses `r` with its first issue.
+pub fn PipelineResult.validate(r: PipelineResult) fails { nexus.core.EngineError } {
+    let issues = PipelineResult.issues(r)
+    if issues.is_empty() {
+        return
+    }
+    let first: nexus.core.EngineError = issues[0u64].clone()
+    fail first
+}
+
+/// What one run has done so far: the body model, the destination, the last storage answer, and the
+/// failure that stopped it, if one did.
+///
+/// The state exists so the chunk loop stays one loop instead of a chain of shadowed values: every step
+/// updates the model's own accounting, never a copy of it. Nothing is global and nothing outlives the
+/// call.
+priv struct PipelineRun {
+    priv stream: nexus.transport.BodyStream,
+    priv session: nexus.storage.StorageSession,
+    priv storage: nexus.storage.StorageResult,
+    priv chunks: u64,
+    priv outcome: PipelineOutcome,
+    priv failure: Option<nexus.core.EngineError> = .None,
+}
+
+/// A run that has just opened its destination and received nothing.
+priv fn PipelineRun.begin(
+    open: nexus.storage.StorageResult,
+    expected: Option<u64>,
+) -> PipelineRun {
+    let stream = nexus.transport.BodyStream.initial(expected)
+    let session = open.session.clone()
+    let outcome: PipelineOutcome = .Completed
+    let failure: Option<nexus.core.EngineError> = .None
+    PipelineRun {
+        stream: stream,
+        session: session,
+        storage: open,
+        chunks: 0u64,
+        outcome: outcome,
+        failure: failure,
+    }
+}
+
+/// Offers `chunk` to the body model, then to the destination, and records what happened.
+///
+/// The order is the phase's: the model decides first — a defective, misordered or oversized chunk is
+/// refused before storage is asked, and storage therefore never sees a byte the model did not count —
+/// and an accepted chunk is written next. A refused chunk moves no counter and is never counted as
+/// accepted. A run that has already stopped ignores every further chunk, so the loop needs no early
+/// exit to stay deterministic.
+priv fn PipelineRun.offer(
+    mut r: PipelineRun,
+    chunk: nexus.transport.BodyChunk,
+) -> bool needs { nexus.storage.StorageSink } {
+    if PipelineRun.has_failed(r) {
+        return false
+    }
+    let checked = nexus.transport.BodyStream.accept(r.stream, chunk.clone())
+    if !nexus.transport.ChunkOutcome.is_accepted(checked.outcome) {
+        let refused: PipelineOutcome = .ChunkRejected
+        r.outcome = refused
+        r.failure = checked.error.clone()
+        return false
+    }
+    r.stream = checked.stream
+    let written = nexus.storage.StorageSink.write(r.session.clone(), chunk)
+    if !nexus.storage.StorageOutcome.is_success(written.outcome) {
+        let refused: PipelineOutcome = .StorageWriteFailed
+        r.outcome = refused
+        r.failure = written.error.clone()
+        r.storage = written
+        return false
+    }
+    r.session = written.session.clone()
+    r.storage = written
+    r.chunks = r.chunks + 1u64
+    true
+}
+
+/// Declares the body finished and finalizes the destination, or records why not.
+///
+/// The model's completion is the gate: a body that ended before its stated total is refused here and
+/// storage is never asked to finalize a short transfer. Only a complete body reaches `finalize`, which is
+/// what makes "finalized" mean "the whole body arrived". A finalization the destination refuses keeps its
+/// own answer — and an empty body is told apart from a storage failure, because the only refusal a
+/// zero-byte destination can earn is the contract's own "accepted no bytes".
+priv fn PipelineRun.finish(mut r: PipelineRun) -> bool needs { nexus.storage.StorageSink } {
+    if PipelineRun.has_failed(r) {
+        return false
+    }
+    let declared = nexus.transport.BodyStream.complete(r.stream)
+    if declared.outcome is .Rejected {
+        let refused: PipelineOutcome = .IncompleteBody
+        r.outcome = refused
+        r.failure = declared.error.clone()
+        return false
+    }
+    r.stream = declared.stream
+    let finished = nexus.storage.StorageSink.finalize(r.session.clone())
+    if nexus.storage.StorageOutcome.is_success(finished.outcome) {
+        r.session = finished.session.clone()
+        r.storage = finished
+        return true
+    }
+    let nothing_stored = r.stream.progress.received == 0u64
+    if nothing_stored {
+        let empty: PipelineOutcome = .EmptyBody
+        r.outcome = empty
+    } else {
+        let refused: PipelineOutcome = .StorageFinalizeFailed
+        r.outcome = refused
+    }
+    r.storage = finished.clone()
+    r.failure = finished.error.clone()
+    false
+}
+
+/// Whether this run has stopped.
+priv fn PipelineRun.has_failed(r: PipelineRun) -> bool {
+    r.failure is .Some(_)
+}
+
+/// The body's measurement after the run.
+priv fn PipelineRun.progress(r: PipelineRun) -> nexus.core.Progress {
+    r.stream.progress
+}
+
+/// One pipeline run, in the order the phase fixes:
+///
+/// 1. **the record** — `nexus.http.DownloadMetadata.issues`; a refusal returns `InvalidRequest` and
+///    neither a destination nor a transport is touched, which is what the mock's submission count
+///    proves;
+/// 2. **the destination** — Phase 2.4's `preferred_filename` names the file, Phase 2.28's `StorageTarget`
+///    carries it and `StorageSink.open` decides whether it may be used; a refusal returns
+///    `StorageOpenFailed` and the transport is never asked;
+/// 3. **the exchange** — one `HttpFetch.run`: the request is validated again by the rules that own it,
+///    submitted through the injected transport, and the response is validated and classified. The
+///    pipeline never calls the transport itself, so there is one submit path, not two;
+/// 4. **the classification** — an accepted response continues; a transport failure, a client or server
+///    error and an unusable response each stop the run with their own category and the engine's own
+///    error, unchanged;
+/// 5. **the total** — `ResponseCheck.expected_bytes`, the bridge Phase 2.25 already defines: the
+///    response's stated length, otherwise the request's expectation, otherwise nothing;
+/// 6. **the body** — every chunk in the order the caller supplied it: the model orders it, counts it and
+///    refuses an overshoot, and the destination is written only what the model accepted;
+/// 7. **the declaration** — the model refuses an incomplete body, so storage is finalized only for a
+///    complete one;
+/// 8. **the answer** — the final progress, the accepted chunk count, the response check and the last
+///    storage answer.
+///
+/// Every stop after step 2 abandons the destination before returning, so a failed run can never be
+/// finalized later; the abort's own answer is not reinterpreted, because it changes nothing about why the
+/// run stopped.
+pub fn DownloadPipeline.run(
+    record: nexus.http.DownloadRecord,
+    chunks: Vec<nexus.transport.BodyChunk>,
+    policy: nexus.storage.OverwritePolicy,
+    config: nexus.transport.FetchConfig,
+) -> PipelineResult needs { nexus.transport.HttpTransport, nexus.storage.StorageSink } {
+    let id = record.metadata.task_id
+    let before = record.progress
+
+    let problems = nexus.http.DownloadMetadata.issues(record.metadata)
+    if problems.len() > 0u64 {
+        let first: nexus.core.EngineError = problems[0u64].clone()
+        return PipelineResult.failed(.InvalidRequest, id, before, 0u64, .None, .None, first)
+    }
+    let chosen = nexus.http.DownloadMetadata.preferred_filename(record.metadata)
+    let .Some(filename) = chosen else {
+        let unnamed = unnamed_refusal()
+        return PipelineResult.failed(.InvalidRequest, id, before, 0u64, .None, .None, unnamed)
+    }
+
+    let destination = record.metadata.request.destination.clone()
+    let target = nexus.storage.StorageTarget.of(destination, filename, policy)
+    let opened = nexus.storage.StorageSink.open(nexus.storage.StorageSession.initial(target))
+    if !nexus.storage.StorageOutcome.is_success(opened.outcome) {
+        let refused = carried_failure(opened.error.clone())
+        let answer = opened.clone()
+        return PipelineResult.failed(
+            .StorageOpenFailed,
+            id,
+            before,
+            0u64,
+            .None,
+            .Some(answer),
+            refused,
+        )
+    }
+
+    let fetched = nexus.transport.HttpFetch.run(record.clone(), config)
+    let check = fetched.check.clone()
+    if !nexus.transport.FetchOutcome.is_accepted(fetched.outcome) {
+        let mapped = fetch_outcome(fetched.outcome)
+        let answered = check.clone()
+        let classified = fetched.clone()
+        return fetch_stop(mapped, id, before, 0u64, answered, opened.clone(), classified)
+    }
+    let present = check.clone()
+    let .Some(answer) = present else {
+        let invented = missing_check()
+        return stopped(.InvalidResponse, id, before, 0u64, .None, opened.clone(), invented)
+    }
+
+    let request = record.metadata.request.clone()
+    let expected = nexus.transport.ResponseCheck.expected_bytes(answer.clone(), request)
+    let run = PipelineRun.begin(opened.clone(), expected)
+    for i in 0..chunks.len() {
+        let offered = chunks[i].clone()
+        let _ = run.offer(offered)
+    }
+    let _ = run.finish()
+    if PipelineRun.has_failed(run) {
+        let failure = carried_failure(run.failure.clone())
+        let carried = check.clone()
+        let last_storage = run.storage.clone()
+        let measured = PipelineRun.progress(run)
+        let moved = run.chunks
+        let outcome = run.outcome
+        return stopped(outcome, id, measured, moved, carried, last_storage, failure)
+    }
+    let final_progress = PipelineRun.progress(run)
+    let accepted = run.chunks
+    let last = run.storage.clone()
+    PipelineResult.completed(id, final_progress, accepted, answer, last)
+}
+
+/// The result of a run the engine run refused, after the destination has been abandoned.
+///
+/// A rejected response is the one stop the engine classified without an error, so it takes the
+/// constructor that states the status instead of one that carries a failure; every other stop carries
+/// the engine's own error unchanged.
+fn fetch_stop(
+    mapped: PipelineOutcome,
+    id: nexus.core.TaskId,
+    progress: nexus.core.Progress,
+    chunks: u64,
+    move check: Option<nexus.transport.ResponseCheck>,
+    move storage: nexus.storage.StorageResult,
+    move fetched: nexus.transport.FetchResult,
+) -> PipelineResult needs { nexus.storage.StorageSink } {
+    if mapped is .RejectedResponse {
+        let rejected = check
+        let .Some(answer) = rejected else {
+            let invented = missing_check()
+            return stopped(.InvalidResponse, id, progress, chunks, .None, storage, invented)
+        }
+        return stopped_rejected(id, progress, chunks, answer, storage)
+    }
+    let carried = response_carried(PipelineOutcome.reached_response(mapped), check)
+    let failure = carried_failure(fetched.error.clone())
+    stopped(mapped, id, progress, chunks, carried, storage, failure)
+}
+
+/// The result of a run whose source answered with a client or server error.
+fn stopped_rejected(
+    id: nexus.core.TaskId,
+    progress: nexus.core.Progress,
+    chunks: u64,
+    move check: nexus.transport.ResponseCheck,
+    move storage: nexus.storage.StorageResult,
+) -> PipelineResult needs { nexus.storage.StorageSink } {
+    let session = storage.session.clone()
+    let _ = nexus.storage.StorageSink.abort(session)
+    PipelineResult.rejected_response(id, progress, chunks, check, storage)
+}
+
+/// The result of a run that stopped after its destination was opened.
+///
+/// The destination is abandoned first — so no partial content can ever be finalized — and the answer
+/// carries the last storage answer unchanged, with the failure that stopped the run.
+fn stopped(
+    outcome: PipelineOutcome,
+    id: nexus.core.TaskId,
+    progress: nexus.core.Progress,
+    chunks: u64,
+    move check: Option<nexus.transport.ResponseCheck>,
+    move storage: nexus.storage.StorageResult,
+    move error: nexus.core.EngineError,
+) -> PipelineResult needs { nexus.storage.StorageSink } {
+    let session = storage.session.clone()
+    let _ = nexus.storage.StorageSink.abort(session)
+    PipelineResult.failed(outcome, id, progress, chunks, check, .Some(storage), error)
+}
+
+/// The pipeline category an engine outcome maps to.
+///
+/// `Accepted` maps to `Completed` for totality only: an accepted run never takes this path, because the
+/// pipeline continues with the body instead of stopping.
+fn fetch_outcome(o: nexus.transport.FetchOutcome) -> PipelineOutcome {
+    match o {
+        .Accepted => .Completed,
+        .RejectedResponse => .RejectedResponse,
+        .InvalidRequest => .InvalidRequest,
+        .InvalidResponse => .InvalidResponse,
+        .TransportFailure => .TransportFailed,
+    }
+}
+
+/// The check a stopped run may carry, which is exactly the categories that followed a response.
+fn response_carried(
+    answered: bool,
+    move check: Option<nexus.transport.ResponseCheck>,
+) -> Option<nexus.transport.ResponseCheck> {
+    if !answered {
+        return .None
+    }
+    check
+}
+
+/// The failure `carried` names, or a defensive one when a component reported none.
+///
+/// The defensive value is `invalid_state` and not retryable: a component that reports a stop without an
+/// error has broken a contract, and repeating the run cannot mend it.
+fn carried_failure(carried: Option<nexus.core.EngineError>) -> nexus.core.EngineError {
+    match carried {
+        .Some(failure) => failure,
+        .None => nexus.core.EngineError.invalid_state(
+            "the operation stopped without reporting a failure",
+        ),
+    }
+}
+
+/// The line a finished run reports.
+fn completed_message(p: nexus.core.Progress) -> str {
+    let received = p.received
+    match p.expected {
+        .Some(total) => "the destination is finalized; ${received} of ${total} bytes arrived",
+        .None => "the destination is finalized; ${received} bytes arrived, total unknown",
+    }
+}
+
+/// The refusal a record earns when it names no file to store.
+///
+/// The wording is Phase 2.28's: the pipeline resolves the name with the same precedence function the
+/// contract uses and refuses the same absence, because a run that invented a name would write somewhere
+/// nobody asked for.
+fn unnamed_refusal() -> nexus.core.EngineError {
+    nexus.core.EngineError.invalid_argument("the download states no file name to store")
+}
+
+/// The failure an accepted engine run that carried no check is reported with.
+fn missing_check() -> nexus.core.EngineError {
+    nexus.core.EngineError.invalid_state("the engine run accepted without a response check")
+}

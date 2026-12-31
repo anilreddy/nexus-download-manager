@@ -1,0 +1,86 @@
+/// Two storage backends that fail on purpose: the two stops the in-memory backend cannot produce.
+///
+/// The in-memory backend of Phase 2.29 answers honestly and therefore succeeds whenever the contract
+/// allows, which leaves two paths of the pipeline untestable with it: a chunk the destination refuses and
+/// a finalization the destination refuses. These layers exist for exactly those two paths, and they are
+/// deterministic test support in the same sense as `nexus.transport.HttpTransport.Mock` — a double that
+/// answers a scripted way instead of a real one.
+///
+/// Neither holds a capability, a byte or a global. Each answers by asking the contract first and deviating
+/// only at the one operation it is named for, and each reports its failure through
+/// `nexus.storage.StorageSession.fail`, the path Phase 2.28 gives a provider for exactly this purpose — so
+/// the session becomes `Failed` and can never be finalized, which is what "a failed destination never
+/// reports success" means in practice.
+namespace nexus.pipeline;
+
+/// A destination that accepts an open and refuses every chunk.
+///
+/// The refusal is reported as `.WriteFailed` carrying a `.Filesystem` error, the category the contract
+/// reserves for "writing the bytes failed". Nothing is stored, because nothing accepted a byte.
+pub layer WriteFault: nexus.storage.StorageSink {
+    fn open(session: nexus.storage.StorageSession) -> nexus.storage.StorageResult {
+        nexus.storage.StorageSession.open(session)
+    }
+
+    fn write(
+        session: nexus.storage.StorageSession,
+        chunk: nexus.transport.BodyChunk,
+    ) -> nexus.storage.StorageResult {
+        let checked = nexus.storage.StorageSession.write(session, chunk)
+        if checked.outcome is .Succeeded {
+            let refused = write_refusal()
+            return nexus.storage.StorageSession.fail(session, .WriteFailed, refused)
+        }
+        checked
+    }
+
+    fn finalize(session: nexus.storage.StorageSession) -> nexus.storage.StorageResult {
+        nexus.storage.StorageSession.finalize(session)
+    }
+
+    fn abort(session: nexus.storage.StorageSession) -> nexus.storage.StorageResult {
+        nexus.storage.StorageSession.abort(session)
+    }
+}
+
+/// A destination that accepts chunks and refuses to finalize.
+///
+/// The chunks are accepted by the contract and then dropped, because this layer keeps nothing: it exists to
+/// reach the finalization step, not to be storage. The refusal is reported as `.FinalizeFailed` carrying a
+/// `.Filesystem` error, and the session becomes `Failed` — a failed destination cannot be finalized later
+/// and no `content` is ever exposed, because this layer has none to expose.
+pub layer FinalizeFault: nexus.storage.StorageSink {
+    fn open(session: nexus.storage.StorageSession) -> nexus.storage.StorageResult {
+        nexus.storage.StorageSession.open(session)
+    }
+
+    fn write(
+        session: nexus.storage.StorageSession,
+        chunk: nexus.transport.BodyChunk,
+    ) -> nexus.storage.StorageResult {
+        nexus.storage.StorageSession.write(session, chunk)
+    }
+
+    fn finalize(session: nexus.storage.StorageSession) -> nexus.storage.StorageResult {
+        let checked = nexus.storage.StorageSession.finalize(session)
+        if checked.outcome is .Succeeded {
+            let refused = finalize_refusal()
+            return nexus.storage.StorageSession.fail(session, .FinalizeFailed, refused)
+        }
+        checked
+    }
+
+    fn abort(session: nexus.storage.StorageSession) -> nexus.storage.StorageResult {
+        nexus.storage.StorageSession.abort(session)
+    }
+}
+
+/// The failure [[WriteFault]] reports for a chunk the contract would have accepted.
+fn write_refusal() -> nexus.core.EngineError {
+    nexus.core.EngineError.new(.Filesystem, "the write fault refuses every chunk it is offered")
+}
+
+/// The failure [[FinalizeFault]] reports for a destination the contract would have finalized.
+fn finalize_refusal() -> nexus.core.EngineError {
+    nexus.core.EngineError.new(.Filesystem, "the finalize fault refuses to finish the destination")
+}
