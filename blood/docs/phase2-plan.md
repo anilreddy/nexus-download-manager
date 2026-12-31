@@ -65,6 +65,12 @@ and are compared exactly; no hash is computed, no file is read and no security c
 [`phase2-integrity-model.md`](phase2-integrity-model.md) records the rules and the one status rule
 that replaces five.
 
+**Phase 2.13 has landed:** `DownloadSnapshot` — a read-only value holding one record's identifier,
+metadata, state, measurement, priority, queue position, failure, integrity and optional retry budget,
+taken through `DownloadCollection.snapshot` or `DownloadRecord.snapshot`. No mutating operation exists,
+an invalid record produces no snapshot, and no clock is read.
+[`phase2-snapshot.md`](phase2-snapshot.md) records the guarantees and their limits.
+
 ## 1. Goal and non-goals
 
 **Goal:** a Blood download provider that transfers real HTTP(S) bytes — single-stream and

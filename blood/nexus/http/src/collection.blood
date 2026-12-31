@@ -364,6 +364,24 @@ pub fn DownloadCollection.cancel(
     }
 }
 
+/// The snapshot of `id`, carrying the position it holds, or `None` when no such download is held.
+///
+/// The position comes from the collection, because a record does not know where a queue put it; every
+/// other field comes from the record. The snapshot is a value, so taking one cannot disturb the record,
+/// the queue or anything else, and the answer is the only side effect.
+pub fn DownloadCollection.snapshot(
+    c: DownloadCollection,
+    id: nexus.core.TaskId,
+) -> Option<DownloadSnapshot> {
+    match DownloadCollection.index_of(c, id) {
+        .Some(at) => {
+            let record = c.records[at].clone()
+            DownloadSnapshot.of(record, .Some(at))
+        }
+        .None => .None,
+    }
+}
+
 /// The records in priority order — `High`, then `Normal`, then `Low` — leaving the collection alone.
 ///
 /// This is an explicit **read**. The queue keeps its own order: `ordered` still answers insertion
