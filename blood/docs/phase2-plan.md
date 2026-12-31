@@ -32,6 +32,11 @@ contiguous positions, append at the end, move to a position, remove without dist
 no scheduler, no priority and no execution. [`phase2-queue-ordering.md`](phase2-queue-ordering.md)
 records the position convention and the invariants.
 
+**Phase 2.7 has landed:** download priority — three descriptive levels, `Normal` by default, updatable
+without touching the queue, the state, the progress or the metadata. No sorting, no scheduling and no
+preemption. [`phase2-priority-model.md`](phase2-priority-model.md) records the rules and the seam it
+leaves to a future priority-ordering phase.
+
 ## 1. Goal and non-goals
 
 **Goal:** a Blood download provider that transfers real HTTP(S) bytes — single-stream and

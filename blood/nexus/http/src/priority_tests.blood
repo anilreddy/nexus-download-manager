@@ -1,0 +1,161 @@
+/// Priority: the default, the three stated levels, reading, updating, and what an update must not
+/// disturb.
+///
+/// The record and queue builders live with the collection's own suite; this file adds only what is
+/// specific to priority.
+namespace nexus.http;
+
+/// The collection `c` with the priority of `id` set, or `None` when the update was refused.
+priv fn priority_set(
+    c: DownloadCollection,
+    id: nexus.core.TaskId,
+    priority: Priority,
+) -> Option<DownloadCollection> {
+    try {
+        .Some(c.set_priority(id, priority)?)
+    } catch {
+        nexus.core.EngineError { .. } => .None,
+    }
+}
+
+/// The failure `set_priority` produced, or `None` when it accepted the update.
+priv fn priority_refusal(
+    c: DownloadCollection,
+    id: nexus.core.TaskId,
+    priority: Priority,
+) -> Option<nexus.core.EngineError> {
+    try {
+        let _ = c.set_priority(id, priority)?
+        .None
+    } catch {
+        e => .Some(e),
+    }
+}
+
+test "a record with no stated priority is normal" {
+    assert record_of(1u64, "first").priority is .Normal
+    let anonymous = record_of(2u64, "second")
+    let .Some(queue) = added(DownloadCollection.empty(), anonymous) else { assert false }
+    let .Some(found) = queue.find(task_id_of(2u64)) else { assert false }
+    assert found.priority is .Normal
+    assert found.priority.as_str() == "normal"
+}
+
+test "low priority can be stated" {
+    let base = record_of(1u64, "first")
+    let low = DownloadRecord { priority: .Low, ..base }
+    assert low.priority is .Low
+    let .Some(queue) = added(DownloadCollection.empty(), low) else { assert false }
+    let .Some(found) = queue.find(task_id_of(1u64)) else { assert false }
+    assert found.priority is .Low
+    assert found.priority.as_str() == "low"
+}
+
+test "normal priority can be stated explicitly" {
+    let base = record_of(1u64, "first")
+    let normal = DownloadRecord { priority: .Normal, ..base }
+    let .Some(queue) = added(DownloadCollection.empty(), normal) else { assert false }
+    let .Some(found) = queue.find(task_id_of(1u64)) else { assert false }
+    assert found.priority is .Normal
+}
+
+test "high priority can be stated" {
+    let base = record_of(1u64, "first")
+    let high = DownloadRecord { priority: .High, ..base }
+    let .Some(queue) = added(DownloadCollection.empty(), high) else { assert false }
+    let .Some(found) = queue.find(task_id_of(1u64)) else { assert false }
+    assert found.priority is .High
+    assert found.priority.as_str() == "high"
+}
+
+test "the priority of a held record can be read" {
+    let queue = queue_of_three()
+    let .Some(first) = queue.find(task_id_of(1u64)) else { assert false }
+    let .Some(second) = queue.find(task_id_of(2u64)) else { assert false }
+    let .Some(third) = queue.find(task_id_of(3u64)) else { assert false }
+    assert first.priority is .Normal
+    assert second.priority is .Normal
+    assert third.priority is .Normal
+}
+
+test "a priority can be updated" {
+    let queue = queue_of_three()
+    let .Some(raised) = priority_set(queue, task_id_of(2u64), .High) else { assert false }
+    assert raised.count() == 3u64
+    let .Some(second) = raised.find(task_id_of(2u64)) else { assert false }
+    assert second.priority is .High
+    let .Some(first) = raised.find(task_id_of(1u64)) else { assert false }
+    let .Some(third) = raised.find(task_id_of(3u64)) else { assert false }
+    assert first.priority is .Normal
+    assert third.priority is .Normal
+}
+
+test "updating a missing record fails not_found" {
+    let queue = queue_of_three()
+    let .Some(e) = priority_refusal(queue, task_id_of(9u64), .High) else { assert false }
+    assert e.code is .NotFound
+    assert !e.retryable
+    assert e.message == "no download with this identifier is in the collection"
+    assert e.describe() == "not_found: no download with this identifier is in the collection"
+    assert queue.count() == 3u64
+}
+
+test "a priority update keeps every queue position" {
+    let queue = queue_of_three()
+    let .Some(raised) = priority_set(queue, task_id_of(1u64), .High) else { assert false }
+    let .Some(relaxed) = priority_set(raised, task_id_of(3u64), .Low) else { assert false }
+    assert relaxed.position_of(task_id_of(1u64)) is .Some(0u64)
+    assert relaxed.position_of(task_id_of(2u64)) is .Some(1u64)
+    assert relaxed.position_of(task_id_of(3u64)) is .Some(2u64)
+    let before = order_of(queue)
+    let after = order_of(relaxed)
+    assert after[0u64] == before[0u64]
+    assert after[1u64] == before[1u64]
+    assert after[2u64] == before[2u64]
+}
+
+test "a priority update keeps state and progress" {
+    let base = record_of(1u64, "moving")
+    let running = DownloadRecord {
+        state: .Downloading,
+        progress: nexus.core.Progress { received: 250u64, expected: .Some(1_000u64) },
+        ..base
+    }
+    let .Some(queue) = added(DownloadCollection.empty(), running) else { assert false }
+    let .Some(raised) = priority_set(queue, task_id_of(1u64), .High) else { assert false }
+    let .Some(record) = raised.find(task_id_of(1u64)) else { assert false }
+    assert record.priority is .High
+    assert record.state is .Downloading
+    assert record.progress.received == 250u64
+    assert record.progress.expected is .Some(_)
+    assert record.progress.permille() is .Some(250u64)
+}
+
+test "a priority update keeps the identifier and the metadata" {
+    let queue = queue_of_three()
+    let .Some(raised) = priority_set(queue, task_id_of(2u64), .Low) else { assert false }
+    let .Some(record) = raised.find(task_id_of(2u64)) else { assert false }
+    assert record.id() == task_id_of(2u64)
+    assert record.metadata.task_id == task_id_of(2u64)
+    assert record.metadata.display_name == "second"
+    assert record.metadata.request.source_uri == "http://example.invalid/file.bin"
+    assert raised.contains(task_id_of(2u64))
+}
+
+test "repeating a priority update is deterministic" {
+    let queue = queue_of_three()
+    let .Some(once) = priority_set(queue, task_id_of(1u64), .High) else { assert false }
+    let .Some(twice) = priority_set(once, task_id_of(1u64), .High) else { assert false }
+    let .Some(first) = once.find(task_id_of(1u64)) else { assert false }
+    let .Some(second) = twice.find(task_id_of(1u64)) else { assert false }
+    assert first.priority is .High
+    assert second.priority is .High
+    assert twice.count() == once.count()
+    let .Some(again) = priority_set(queue, task_id_of(1u64), .High) else { assert false }
+    let .Some(from_scratch) = again.find(task_id_of(1u64)) else { assert false }
+    assert from_scratch.priority.as_str() == second.priority.as_str()
+    let .Some(failed_once) = priority_refusal(queue, task_id_of(9u64), .Low) else { assert false }
+    let .Some(failed_twice) = priority_refusal(queue, task_id_of(9u64), .Low) else { assert false }
+    assert failed_once.message == failed_twice.message
+    assert failed_once.code.as_str() == failed_twice.code.as_str()
+}
