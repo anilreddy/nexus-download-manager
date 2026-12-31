@@ -159,6 +159,62 @@ priv fn DownloadCommand.priority_value(cmd: DownloadCommand) -> Option<Priority>
     }
 }
 
+/// The identifier a `MoveInQueue` names, or `None` when `cmd` is another kind of command.
+priv fn DownloadCommand.queue_move_target(cmd: DownloadCommand) -> Option<nexus.core.TaskId> {
+    match cmd {
+        .MoveInQueue { id, .. } => .Some(id),
+        .Add { .. } => .None,
+        .Remove { .. } => .None,
+        .Pause { .. } => .None,
+        .Resume { .. } => .None,
+        .Cancel { .. } => .None,
+        .ChangePriority { .. } => .None,
+        .RequestRetry { .. } => .None,
+    }
+}
+
+/// The position a `MoveInQueue` names, or `None` when `cmd` is another kind of command.
+priv fn DownloadCommand.queue_move_position(cmd: DownloadCommand) -> Option<u64> {
+    match cmd {
+        .MoveInQueue { position, .. } => .Some(position),
+        .Add { .. } => .None,
+        .Remove { .. } => .None,
+        .Pause { .. } => .None,
+        .Resume { .. } => .None,
+        .Cancel { .. } => .None,
+        .ChangePriority { .. } => .None,
+        .RequestRetry { .. } => .None,
+    }
+}
+
+/// The identifier a `RequestRetry` names, or `None` when `cmd` is another kind of command.
+priv fn DownloadCommand.retry_target(cmd: DownloadCommand) -> Option<nexus.core.TaskId> {
+    match cmd {
+        .RequestRetry { id, .. } => .Some(id),
+        .Add { .. } => .None,
+        .Remove { .. } => .None,
+        .Pause { .. } => .None,
+        .Resume { .. } => .None,
+        .Cancel { .. } => .None,
+        .ChangePriority { .. } => .None,
+        .MoveInQueue { .. } => .None,
+    }
+}
+
+/// The budget a `RequestRetry` carries, or `None` when `cmd` is another kind of command.
+priv fn DownloadCommand.retry_budget(cmd: DownloadCommand) -> Option<RetryPolicy> {
+    match cmd {
+        .RequestRetry { policy, .. } => .Some(policy),
+        .Add { .. } => .None,
+        .Remove { .. } => .None,
+        .Pause { .. } => .None,
+        .Resume { .. } => .None,
+        .Cancel { .. } => .None,
+        .ChangePriority { .. } => .None,
+        .MoveInQueue { .. } => .None,
+    }
+}
+
 /// The outcome category an existing refusal maps to.
 ///
 /// The classification is read off the error's own code rather than invented here: a missing download is
@@ -263,6 +319,34 @@ priv fn DownloadCommand.dropped(
     } catch {
         nexus.core.EngineError { .. } => .None
     }
+}
+
+/// `c` with `id` moved to `position`, or `None` when the collection refused the move.
+///
+/// The move is [[DownloadCollection.move_to]] itself — Phase 2.6's ordering, not a second copy of it —
+/// so the position rule, the order the survivors keep and the position the moved record lands on are
+/// decided in one place.
+priv fn DownloadCommand.reordered(
+    c: DownloadCollection,
+    id: nexus.core.TaskId,
+    position: u64,
+) -> Option<DownloadCollection> {
+    try {
+        .Some(c.move_to(id, position)?)
+    } catch {
+        nexus.core.EngineError { .. } => .None
+    }
+}
+
+/// `policy` with exactly one attempt spent.
+///
+/// Phase 2.11 keeps the budget with the caller and states that "an attempt is spent by whoever made
+/// one"; the handler that accepts a retry request is that somebody, so this is where the one increment
+/// lives. Nothing else about the policy moves: the switch and the maximum are copied through, and a
+/// policy whose count would exceed its maximum is never produced here, because
+/// [[RetryPolicy.decide]] refuses an exhausted budget before this is reached.
+priv fn DownloadCommand.spent_attempt(move policy: RetryPolicy) -> RetryPolicy {
+    RetryPolicy { attempts: policy.attempts + 1u64, ..policy }
 }
 
 /// The domain check on the record `id` names, as a refusal or `None`.
@@ -535,6 +619,160 @@ pub fn DownloadCommand.handle_cancel(
     let breached = DownloadCommand.held_refusal(c, id)
     let .Some(first) = breached else {
         return DownloadCommand.cancelled(c, id)
+    }
+    DownloadCommand.rejected_by(c, id, first)
+}
+
+/// Applying `MoveInQueue` once the command and the record have both been cleared.
+///
+/// The move is the collection's own, so a refusal here would mean the handler and the collection
+/// disagreed about which positions exist, which is a bug: it is reported as `internal_failure` and the
+/// queue is handed back untouched.
+priv fn DownloadCommand.moved_into(
+    move c: DownloadCollection,
+    id: nexus.core.TaskId,
+    position: u64,
+) -> HandledCommand {
+    let reordered = DownloadCommand.reordered(c, id, position)
+    let .Some(queue) = reordered else {
+        let surprised = nexus.core.EngineError.internal(
+            "the collection refused a queue move its own rules had accepted",
+        )
+        return DownloadCommand.rejected_by(c, id, surprised)
+    }
+    HandledCommand.accepted(queue, id)
+}
+
+/// Handling `MoveInQueue`: validate the command, check the held record, move it, answer.
+///
+/// The position rule is Phase 2.6's, borrowed rather than restated: [[DownloadCommand.issues]] asks
+/// [[DownloadCollection.move_to]]'s question — zero-based, contiguous, less than the number of
+/// downloads — and the collection asks it again when it applies the move. A missing identifier is
+/// `not_found` and is reported before any position is considered, so a caller that named no download is
+/// not also told about a position.
+///
+/// The move changes **order and nothing else**. The moved record keeps its identifier, metadata, state,
+/// progress, priority, integrity and failure context; every record it did not displace keeps its own
+/// place; and the survivors keep their relative order because the collection lifts one record out and
+/// sets it back down. Positions stay zero-based and contiguous afterwards, because a position is only
+/// ever the record's index in the one ordered vector.
+///
+/// Priority is **not** consulted: a `High` record that sits last stays last after someone else's move,
+/// and moving a record never re-sorts the queue by importance. Ordering by priority is
+/// [[DownloadCollection.priority_ordered]] — a read a caller asks for — and not something a move does
+/// behind the caller's back. Moving a record to the position it already holds succeeds and rebuilds the
+/// same queue, which is what makes repeating a move predictable.
+///
+/// The answer's snapshot is taken from the resulting collection, so its `position` is the one the queue
+/// now holds for the moved download. Phase 2.17's domain check runs before the move, so an incoherent
+/// record is refused rather than carried to a new place.
+pub fn DownloadCommand.handle_move_in_queue(
+    cmd: DownloadCommand,
+    move c: DownloadCollection,
+) -> HandledCommand {
+    let named = DownloadCommand.queue_move_target(cmd)
+    let .Some(id) = named else {
+        return HandledCommand.refused(c, DownloadCommand.unhandled("move_in_queue"))
+    }
+    let asked = DownloadCommand.queue_move_position(cmd)
+    let .Some(position) = asked else {
+        return HandledCommand.refused(c, DownloadCommand.unhandled("move_in_queue"))
+    }
+    let problems = DownloadCommand.issues(cmd, c)
+    if !problems.is_empty() {
+        let first: nexus.core.EngineError = problems[0u64].clone()
+        return DownloadCommand.rejected_by(c, id, first)
+    }
+    let breached = DownloadCommand.held_refusal(c, id)
+    let .Some(first) = breached else {
+        return DownloadCommand.moved_into(c, id, position)
+    }
+    DownloadCommand.rejected_by(c, id, first)
+}
+
+/// The accepted answer for a retry request: the record as it still is, with the spent budget beside it.
+///
+/// **No state transition is applied, because the state model declares none.** Phase 2.2's table makes
+/// `failed` terminal — `DownloadState.can_transition_to(.Failed, …)` is false for every state — so a
+/// retry cannot move a record back into the queue without inventing a transition, and this handler
+/// invents nothing: the transition validator is not bypassed, it is simply never asked to do the
+/// impossible. What the record is afterwards is exactly what it was before.
+///
+/// The failure context is therefore **preserved, not cleared**, and that is the internally consistent
+/// choice: a record carries a failure context exactly when it is `Failed`, so clearing the context while
+/// remaining failed would produce the contradiction [[DownloadRecord.issues]] refuses
+/// (`a failed download needs a failure context`). The context also stays useful — it is the reason the
+/// next attempt is worth making, and the reason a caller can say why the last one stopped.
+///
+/// What the request does change is the **answer**: one attempt is spent
+/// ([[DownloadCommand.spent_attempt]]) and the resulting budget travels in the snapshot through
+/// [[DownloadSnapshot.with_retry]], the place Phase 2.13 already gives a caller's budget. Feeding that
+/// budget back into a second request is judged by [[RetryPolicy.decide]] and refused as
+/// `retry_budget_exhausted` once it is spent, which is what makes "exactly one attempt per accepted
+/// request" observable rather than merely claimed.
+///
+/// Re-queueing a failed download is a **new download**, not a move of this one — a caller that wants
+/// the bytes again removes the record and adds it, and a later phase that decides a failed download may
+/// return to the queue will change the table, not this handler.
+priv fn DownloadCommand.spent_retry(
+    move c: DownloadCollection,
+    id: nexus.core.TaskId,
+    move policy: RetryPolicy,
+) -> HandledCommand {
+    let held = c.snapshot(id)
+    let .Some(shot) = held else {
+        let surprised = nexus.core.EngineError.internal(
+            "the collection lost the download whose retry request it had accepted",
+        )
+        return DownloadCommand.rejected_by(c, id, surprised)
+    }
+    let spent = DownloadCommand.spent_attempt(policy)
+    let shared = DownloadSnapshot.with_retry(shot, spent)
+    HandledCommand { result: CommandResult.succeeded(id, .Some(shared)), collection: c }
+}
+
+/// Handling `RequestRetry`: validate the command, check the held record, spend one attempt, answer.
+///
+/// Eligibility is Phase 2.11's, borrowed whole: [[DownloadCommand.issues]] runs
+/// [[RetryPolicy.issues]] and then [[RetryPolicy.decide]], so a switched-off policy is refused
+/// `retry_disabled`, a failure that will not improve `retry_failure_not_retryable`, a failure with no
+/// opinion `retry_failure_unclassified`, a spent budget `retry_budget_exhausted`, and a record that is
+/// not failed `retry_state_not_failed` — each with its own stable reason code, never a second opinion
+/// invented here. A policy whose attempt count exceeds its maximum reports its own `invalid_argument`
+/// (`the retry attempt count 9 exceeds the maximum of 3`) and is never repaired.
+///
+/// A missing identifier is `not_found`, checked first, and a record that is not `Failed` is refused by
+/// the decision rather than by a rule of this handler's own: `queued`, `preparing`, `downloading` and
+/// `paused` downloads have nothing to retry, and `completed` and `cancelled` downloads never will.
+///
+/// **Nothing is retried.** No request is sent, no socket is opened, no file is written, no timer waits,
+/// no backoff is computed and no worker is woken: this build has none of those. An accepted request is a
+/// counted, in-memory acknowledgement — see [[DownloadCommand.spent_retry]] for what it does and does
+/// not change — and the record keeps its source URI, destination, metadata, progress, priority, failure
+/// context and queue position exactly as they were.
+///
+/// A refused request leaves the collection exactly as it was, because the collection is a value and every
+/// rule runs before anything is applied.
+pub fn DownloadCommand.handle_request_retry(
+    cmd: DownloadCommand,
+    move c: DownloadCollection,
+) -> HandledCommand {
+    let named = DownloadCommand.retry_target(cmd)
+    let .Some(id) = named else {
+        return HandledCommand.refused(c, DownloadCommand.unhandled("request_retry"))
+    }
+    let asked = DownloadCommand.retry_budget(cmd)
+    let .Some(policy) = asked else {
+        return HandledCommand.refused(c, DownloadCommand.unhandled("request_retry"))
+    }
+    let problems = DownloadCommand.issues(cmd, c)
+    if !problems.is_empty() {
+        let first: nexus.core.EngineError = problems[0u64].clone()
+        return DownloadCommand.rejected_by(c, id, first)
+    }
+    let breached = DownloadCommand.held_refusal(c, id)
+    let .Some(first) = breached else {
+        return DownloadCommand.spent_retry(c, id, policy)
     }
     DownloadCommand.rejected_by(c, id, first)
 }
