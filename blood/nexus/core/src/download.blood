@@ -1,0 +1,107 @@
+/// The download lifecycle: seven states, one transition table, no execution.
+namespace nexus.core;
+
+/// Where one download is in its own lifecycle.
+///
+/// This is the download's state, not a provider's. `nexus.core.State` is the provider-facing task
+/// lifecycle fixed by the Phase 0 engine contract: it names the transients a provider reports
+/// (`Initializing`, `Pausing`, `Cancelling`) and keeps `Failed` resumable, because a failed task may
+/// still be retried with the engine's `resume` command. `DownloadState` is the smaller vocabulary a
+/// download itself uses, and it treats `Failed` as final — a failed download is finished, and
+/// starting it again is a new download rather than a move of this one. Relating the two vocabularies
+/// is deliberately not attempted here; Phase 2.2 defines the download's lifecycle only.
+///
+/// The seven states and the table in [[DownloadState.can_transition_to]] are the whole contract.
+/// Nothing in this file starts, pauses, resumes, cancels or retries anything, opens a socket, reads
+/// a clock or touches a file: the type says where a download is, and
+/// [[DownloadState.validate_transition]] says whether one move is declared.
+@derive(std.Eq, std.Ord, Copy, Show)
+pub enum DownloadState {
+    Queued,
+    Preparing,
+    Downloading,
+    Paused,
+    Completed,
+    Failed,
+    Cancelled,
+}
+
+/// The state a download is created in, and the only one it can be created in.
+pub fn DownloadState.initial() -> DownloadState {
+    DownloadState.Queued
+}
+
+/// Stable snake_case text used in diagnostics.
+pub fn DownloadState.as_str(s: DownloadState) -> str {
+    match s {
+        .Queued => "queued",
+        .Preparing => "preparing",
+        .Downloading => "downloading",
+        .Paused => "paused",
+        .Completed => "completed",
+        .Failed => "failed",
+        .Cancelled => "cancelled",
+    }
+}
+
+/// Whether no further transition leaves this state.
+///
+/// `Failed` is terminal for a download: the engine task that reported it stays resumable
+/// (`nexus.core.State` says so), but the download itself is over.
+pub fn DownloadState.is_terminal(s: DownloadState) -> bool {
+    s is .Completed || s is .Failed || s is .Cancelled
+}
+
+/// Whether the move from `from` to `to` is one of the eleven declared transitions.
+///
+/// | From | To |
+/// | --- | --- |
+/// | `queued` | `preparing`, `cancelled` |
+/// | `preparing` | `downloading`, `failed`, `cancelled` |
+/// | `downloading` | `paused`, `completed`, `failed`, `cancelled` |
+/// | `paused` | `downloading`, `cancelled` |
+/// | `completed`, `failed`, `cancelled` | nothing — terminal |
+///
+/// There are no others. A state never moves to itself, never skips a stage and never moves
+/// backwards, and no transition leaves a terminal state. The answer depends on the two arguments
+/// alone: this function reads no global, no clock and no history, so the same pair always gets the
+/// same answer.
+pub fn DownloadState.can_transition_to(from: DownloadState, to: DownloadState) -> bool {
+    match from {
+        .Queued => to is .Preparing || to is .Cancelled,
+        .Preparing => to is .Downloading || to is .Failed || to is .Cancelled,
+        .Downloading => to is .Paused || to is .Completed || to is .Failed || to is .Cancelled,
+        .Paused => to is .Downloading || to is .Cancelled,
+        .Completed => false,
+        .Failed => false,
+        .Cancelled => false,
+    }
+}
+
+/// Refuses the move from `from` to `to` unless it is declared.
+///
+/// The failing half of [[DownloadState.can_transition_to]], for callers that only need to know
+/// whether they may proceed. Every refusal carries `nexus.core.ErrorCode.InvalidState`, which is
+/// not retryable: an undeclared move is a caller mistake, and repeating it cannot succeed. The
+/// message names both ends of the refused move, so a diagnostic says what was attempted.
+///
+/// The validator is pure and stateless: it answers whether a move is *allowed*, not whether it has
+/// already happened. A caller that keeps a current state must pass the state it actually holds.
+pub fn DownloadState.validate_transition(
+    from: DownloadState,
+    to: DownloadState,
+) fails { EngineError } {
+    if from.can_transition_to(to) {
+        return
+    }
+    if from.is_terminal() {
+        let terminal = EngineError.invalid_state(
+            "${from.as_str()} is terminal and cannot become ${to.as_str()}",
+        )
+        fail terminal
+    }
+    let undeclared = EngineError.invalid_state(
+        "a download cannot move from ${from.as_str()} to ${to.as_str()}",
+    )
+    fail undeclared
+}
