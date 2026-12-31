@@ -79,13 +79,49 @@ No repository code needed changing to make the matrix run.
 
 ## 5. Results
 
-Three jobs, three verdicts, recorded in the pull request that added this workflow:
+Run [`52911949653`](https://github.com/anilreddy/nexus-download-manager/actions/runs/52911949653) — the
+matrix on the commit this phase merged — is green in all three jobs:
 
-| Platform | Result |
-| --- | --- |
-| ubuntu-latest | see the run links in the PR |
-| windows-latest | see the run links in the PR |
-| macos-latest | see the run links in the PR |
+| Platform | Job | Verdict |
+| --- | --- | --- |
+| ubuntu-latest | [`163811263330`](https://github.com/anilreddy/nexus-download-manager/actions/runs/52911949653/job/163811263330) | success |
+| windows-latest | [`163811263323`](https://github.com/anilreddy/nexus-download-manager/actions/runs/52911949653/job/163811263323) | success |
+| macos-latest | [`163811262911`](https://github.com/anilreddy/nexus-download-manager/actions/runs/52911949653/job/163811262911) | success |
+
+What the three jobs reported, read from their own annotations rather than from a local machine:
+
+| Platform | Compiler | Standard library | Tests | Build artifact |
+| --- | --- | --- | --- | --- |
+| ubuntu-latest | `blood 0.0.28 (#de7e0ab5)` | store vintage `#b6a0044a` | `picked=377 executed=377 passed=377 failed=0` | `app` |
+| windows-latest | `blood 0.0.28 (#905363dd)` | store vintage `#b6a0044a` | `picked=377 executed=377 passed=377 failed=0` | `app.exe` |
+| macos-latest | `blood 0.0.28 (#43475fb3)` | store vintage `#b6a0044a` | `picked=377 executed=377 passed=377 failed=0` | `app` |
+
+The three build stamps differ (`#de7e0ab5`, `#905363dd`, `#43475fb3`) because they are per-build
+identifiers of the same `0.0.28` release compiled for three targets; the *store vintage* is identical
+everywhere, which is what makes the precompiled standard library interchangeable across platforms.
+
+## 5a. Platform-specific issues found and fixed
+
+None were platform defects. The work the matrix forced was entirely in the workflow:
+
+- **One pipeline, not three.** The checks run under `bash` on every runner (Git Bash on Windows), so the
+  same script produces the same verdicts; PowerShell is confined to the three operations Windows needs it
+  for (download, `Get-FileHash`, `Expand-Archive`).
+- **Hash tool variance.** macOS has no `sha256sum`; the installer falls back to `shasum -a 256` and fails
+  outright if neither exists, so verification cannot be silently skipped on any runner.
+- **Executable resolution.** The Unix archives place `blood` inside the unpacked tree and the Windows zip
+  places `blood.exe` there; both are located by search rather than by an assumed path, made executable
+  where that applies, and exported through `GITHUB_PATH`/`$env:GITHUB_PATH` instead of a hardcoded
+  directory. The standard library is located the same way and exported as `BLOOD_STD_STORE`.
+- **Path separators.** Every workspace path in the workflow is relative (`blood`), and scratch space comes
+  from `$RUNNER_TEMP`/`$HOME`, so no path is assembled by hand for any platform.
+- **Build output naming.** The build step's own verdict shows `app` on Linux and macOS and `app.exe` on
+  Windows — the matrix checks the toolchain's output naming on each platform instead of assuming it.
+- **macOS arch.** `macos-latest` is arm64 and the release publishes `macos-arm64`; no Intel runner is
+  used, because no `macos-x86_64` asset exists for `0.0.28`.
+
+No Blood source file and no Rust file changed in this phase: the workspace touches no filesystem,
+process or platform capability, so there was nothing platform-specific to repair.
 
 ## 6. Remaining limitations
 
