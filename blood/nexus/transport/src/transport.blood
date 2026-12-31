@@ -155,9 +155,10 @@ pub fn TransportResult.validate(r: TransportResult) fails { nexus.core.EngineErr
 /// A transport never answers `.Responded` for a request it did not complete, and never validates by
 /// performing: the first row must be decided before anything is opened.
 ///
-/// **Phase 2.23 implements no transport.** `HttpTransport.Absent` is the default layer and the only one
-/// in this workspace: it validates, then refuses with `provider_unavailable`, so no build of this tree
-/// can open a socket, resolve a name or report a response it never received.
+/// **Phase 2.23 implements no transport, and Phase 2.24 adds none.** `HttpTransport.Absent` is the
+/// default layer and the only transport a program wires; `HttpTransport.Mock` (in `src/mock.blood`) is
+/// deterministic test support that answers only from registered data. Neither opens a socket, resolves a
+/// name, reads a file or reports a response it never received.
 pub service HttpTransport default HttpTransport.Absent {
     /// Submits `request` and answers with the response it received, or a failure explaining why not.
     ///
