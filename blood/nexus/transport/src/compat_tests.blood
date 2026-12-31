@@ -35,10 +35,10 @@ priv fn named_request(expected: Option<u64>, move name: str) -> nexus.http.HttpR
 /// A response with a status, one header and the optional metadata a test states.
 priv fn answer(
     code: u64,
-    header_name: str,
-    header_value: str,
+    move header_name: str,
+    move header_value: str,
     length: Option<u64>,
-    media: Option<str>,
+    move media: Option<str>,
 ) -> TransportResponse {
     let headers = Headers.empty()
     if header_name.len() > 0u64 {
