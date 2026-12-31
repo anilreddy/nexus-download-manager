@@ -1,0 +1,321 @@
+/// The handler foundation: three commands, one collection, and what a refusal leaves behind.
+namespace nexus.http;
+
+/// `c` with `r` appended, or `c` when the collection refused it.
+priv fn handler_added(c: DownloadCollection, move r: DownloadRecord) -> DownloadCollection {
+    try {
+        c.add(r)?
+    } catch {
+        nexus.core.EngineError { .. } => c
+    }
+}
+
+/// A queue of three queued downloads, named "first", "second" and "third".
+priv fn handler_queue() -> DownloadCollection {
+    let one = handler_added(DownloadCollection.empty(), record_of(1u64, "first"))
+    let two = handler_added(one, record_of(2u64, "second"))
+    handler_added(two, record_of(3u64, "third"))
+}
+
+/// The identifiers `c` holds, in queue order.
+priv fn handler_ids(c: DownloadCollection) -> Vec<nexus.core.TaskId> {
+    let ids: Vec<nexus.core.TaskId> = Vec.new()
+    for record in c.ordered() {
+        ids.push(record.id())
+    }
+    ids
+}
+
+/// Whether `a` and `b` hold equal records in the same order.
+priv fn same_queue(a: DownloadCollection, b: DownloadCollection) -> bool {
+    if a.count() != b.count() {
+        return false
+    }
+    let left = a.ordered()
+    let right = b.ordered()
+    for i in 0..left.len() {
+        if left[i] != right[i] {
+            return false
+        }
+    }
+    true
+}
+
+test "adding a valid download appends it and reports success" {
+    let empty = DownloadCollection.empty()
+    let record = record_of(1u64, "record")
+    let handled = DownloadCommand.handle_add(DownloadCommand.Add { record: record.clone() }, empty.clone())
+    assert handled.is_success()
+    assert handled.result.outcome is .Success
+    assert handled.result.code == "success"
+    assert handled.result.message == "the command was accepted"
+    assert handled.result.error is .None
+    assert handled.collection.count() == 1u64
+    let .Some(shot) = handled.result.snapshot else { assert false }
+    assert shot.id == task_id_of(1u64)
+    assert shot.display_name == "record"
+    assert shot.state is .Queued
+    assert shot.received == 0u64
+    assert shot.expected_length == .Some(1_000u64)
+    let .Some(placed) = shot.position else { assert false }
+    assert placed == 0u64
+}
+
+test "adding to a queue that already holds downloads appends at the end" {
+    let queue = handler_queue()
+    let handled = DownloadCommand.handle_add(
+        DownloadCommand.Add { record: record_of(4u64, "fourth") },
+        queue.clone(),
+    )
+    assert handled.is_success()
+    assert handled.collection.count() == 4u64
+    let .Some(placed) = handled.collection.position_of(task_id_of(4u64)) else { assert false }
+    assert placed == 3u64
+}
+
+test "an invalid download request is refused and the queue is left alone" {
+    let empty = DownloadCollection.empty()
+    let nameless = DownloadRecord.initial(invariant_metadata("", "http://example.invalid/file.bin"))
+    let handled = DownloadCommand.handle_add(DownloadCommand.Add { record: nameless }, empty.clone())
+    assert handled.result.outcome is .ValidationRejected
+    assert handled.result.code == "validation_rejected"
+    assert handled.result.message == "display name must not be empty"
+    assert handled.result.snapshot is .None
+    assert handled.collection.count() == 0u64
+}
+
+test "a duplicate identifier is refused as a conflict" {
+    let queue = handler_queue()
+    let handled = DownloadCommand.handle_add(
+        DownloadCommand.Add { record: record_of(1u64, "again") },
+        queue.clone(),
+    )
+    assert handled.result.outcome is .Conflict
+    assert handled.result.code == "conflict"
+    assert handled.result.message == "a download with this identifier is already in the collection"
+    assert same_queue(handled.collection, queue.clone())
+}
+
+test "the add handler asks the domain check before it appends" {
+    let empty = DownloadCollection.empty()
+    let short = invariant_record(1u64, .Completed, 900u64, .Some(1_000u64))
+    assert short.issues().is_empty()
+    let handled = DownloadCommand.handle_add(DownloadCommand.Add { record: short }, empty.clone())
+    assert handled.result.outcome is .ValidationRejected
+    assert handled.result.message == "a completed download must have received every expected byte"
+    assert handled.collection.count() == 0u64
+}
+
+test "removing a record removes only that one and keeps the order of the rest" {
+    let queue = handler_queue()
+    let handled = DownloadCommand.handle_remove(
+        DownloadCommand.Remove { id: task_id_of(2u64) },
+        queue.clone(),
+    )
+    assert handled.is_success()
+    assert handled.result.snapshot is .None
+    assert handled.result.id is .Some(_)
+    assert handled.collection.count() == 2u64
+    let ids = handler_ids(handled.collection)
+    assert ids.len() == 2u64
+    assert ids[0u64] == task_id_of(1u64)
+    assert ids[1u64] == task_id_of(3u64)
+    let .Some(closed_up) = handled.collection.position_of(task_id_of(3u64)) else { assert false }
+    assert closed_up == 1u64
+    assert !handled.collection.contains(task_id_of(2u64))
+}
+
+test "removing a missing record is refused as not found" {
+    let queue = handler_queue()
+    let handled = DownloadCommand.handle_remove(
+        DownloadCommand.Remove { id: task_id_of(9u64) },
+        queue.clone(),
+    )
+    assert handled.result.outcome is .NotFound
+    assert handled.result.code == "not_found"
+    assert handled.result.message == "no download with this identifier is in the collection"
+    assert same_queue(handled.collection, queue.clone())
+}
+
+test "changing priority rewrites the priority and nothing else" {
+    let queue = handler_queue()
+    let .Some(before) = queue.find(task_id_of(2u64)) else { assert false }
+    let command = DownloadCommand.ChangePriority { id: task_id_of(2u64), priority: .High }
+    let handled = DownloadCommand.handle_change_priority(command, queue.clone())
+    assert handled.is_success()
+    let .Some(shot) = handled.result.snapshot else { assert false }
+    assert shot.priority is .High
+    assert shot.id == task_id_of(2u64)
+    let .Some(after) = handled.collection.find(task_id_of(2u64)) else { assert false }
+    assert after.priority is .High
+    assert after.state == before.state
+    assert after.progress == before.progress
+    assert after.metadata == before.metadata
+    assert after.integrity == before.integrity
+    assert after.failure is .None
+    let .Some(was) = queue.position_of(task_id_of(2u64)) else { assert false }
+    let .Some(now) = handled.collection.position_of(task_id_of(2u64)) else { assert false }
+    assert was == now
+    assert was == 1u64
+}
+
+test "changing priority for a missing record is refused as not found" {
+    let queue = handler_queue()
+    let command = DownloadCommand.ChangePriority { id: task_id_of(9u64), priority: .Low }
+    let handled = DownloadCommand.handle_change_priority(command, queue.clone())
+    assert handled.result.outcome is .NotFound
+    assert handled.result.message == "no download with this identifier is in the collection"
+    assert same_queue(handled.collection, queue.clone())
+}
+
+test "unrelated records are untouched by every handler" {
+    let queue = handler_queue()
+    let .Some(kept_third) = queue.find(task_id_of(3u64)) else { assert false }
+    let added = DownloadCommand.handle_add(
+        DownloadCommand.Add { record: record_of(4u64, "fourth") },
+        queue.clone(),
+    )
+    let .Some(after_add) = added.collection.find(task_id_of(3u64)) else { assert false }
+    assert after_add == kept_third
+    let removed = DownloadCommand.handle_remove(
+        DownloadCommand.Remove { id: task_id_of(1u64) },
+        queue.clone(),
+    )
+    let .Some(after_remove) = removed.collection.find(task_id_of(3u64)) else { assert false }
+    assert after_remove == kept_third
+    let .Some(kept_second) = queue.find(task_id_of(2u64)) else { assert false }
+    let raised = DownloadCommand.handle_change_priority(
+        DownloadCommand.ChangePriority { id: task_id_of(3u64), priority: .High },
+        queue.clone(),
+    )
+    let .Some(after_priority) = raised.collection.find(task_id_of(2u64)) else { assert false }
+    assert after_priority == kept_second
+}
+
+test "a refused command leaves the queue exactly as it was" {
+    let queue = handler_queue()
+    let ids_before = handler_ids(queue)
+    let refused_add = DownloadCommand.handle_add(
+        DownloadCommand.Add { record: record_of(1u64, "again") },
+        queue.clone(),
+    )
+    assert same_queue(refused_add.collection, queue.clone())
+    let refused_remove = DownloadCommand.handle_remove(
+        DownloadCommand.Remove { id: task_id_of(9u64) },
+        queue.clone(),
+    )
+    assert same_queue(refused_remove.collection, queue.clone())
+    let refused_priority = DownloadCommand.handle_change_priority(
+        DownloadCommand.ChangePriority { id: task_id_of(9u64), priority: .Low },
+        queue.clone(),
+    )
+    assert same_queue(refused_priority.collection, queue.clone())
+    let ids_after = handler_ids(queue)
+    assert ids_before.len() == ids_after.len()
+    assert ids_before[0u64] == ids_after[0u64]
+    assert ids_before[2u64] == ids_after[2u64]
+    assert queue.count() == 3u64
+}
+
+test "a returned snapshot is the snapshot of the resulting queue" {
+    let queue = handler_queue()
+    let added = DownloadCommand.handle_add(
+        DownloadCommand.Add { record: record_of(4u64, "fourth") },
+        queue.clone(),
+    )
+    let from_result = added.result.snapshot
+    let from_queue = added.collection.snapshot(task_id_of(4u64))
+    let .Some(reported) = from_result else { assert false }
+    let .Some(held) = from_queue else { assert false }
+    assert reported == held
+    let raised = DownloadCommand.handle_change_priority(
+        DownloadCommand.ChangePriority { id: task_id_of(1u64), priority: .Low },
+        queue.clone(),
+    )
+    let .Some(changed) = raised.result.snapshot else { assert false }
+    let .Some(kept) = raised.collection.snapshot(task_id_of(1u64)) else { assert false }
+    assert changed == kept
+    assert changed.priority is .Low
+}
+
+test "a handler refuses a command of another kind" {
+    let queue = handler_queue()
+    let wrong_for_add = DownloadCommand.handle_add(
+        DownloadCommand.Remove { id: task_id_of(1u64) },
+        queue.clone(),
+    )
+    assert wrong_for_add.result.outcome is .InternalFailure
+    assert wrong_for_add.result.code == "internal_failure"
+    assert wrong_for_add.result.message == "the add handler was given a command it does not handle"
+    assert same_queue(wrong_for_add.collection, queue.clone())
+    let wrong_for_remove = DownloadCommand.handle_remove(
+        DownloadCommand.ChangePriority { id: task_id_of(1u64), priority: .High },
+        queue.clone(),
+    )
+    assert wrong_for_remove.result.outcome is .InternalFailure
+    assert wrong_for_remove.result.message
+        == "the remove handler was given a command it does not handle"
+    assert same_queue(wrong_for_remove.collection, queue.clone())
+    let wrong_for_priority = DownloadCommand.handle_change_priority(
+        DownloadCommand.Pause { id: task_id_of(1u64) },
+        queue.clone(),
+    )
+    assert wrong_for_priority.result.outcome is .InternalFailure
+    assert wrong_for_priority.result.message
+        == "the change_priority handler was given a command it does not handle"
+    assert same_queue(wrong_for_priority.collection, queue.clone())
+}
+
+test "repeating a command produces the same outcome and the same queue" {
+    let empty = DownloadCollection.empty()
+    let first = DownloadCommand.handle_add(
+        DownloadCommand.Add { record: record_of(1u64, "record") },
+        empty.clone(),
+    )
+    let second = DownloadCommand.handle_add(
+        DownloadCommand.Add { record: record_of(1u64, "record") },
+        empty.clone(),
+    )
+    assert first.result == second.result
+    assert same_queue(first.collection, second.collection)
+    let queue = handler_queue()
+    let first_remove = DownloadCommand.handle_remove(
+        DownloadCommand.Remove { id: task_id_of(2u64) },
+        queue.clone(),
+    )
+    let second_remove = DownloadCommand.handle_remove(
+        DownloadCommand.Remove { id: task_id_of(2u64) },
+        queue.clone(),
+    )
+    assert first_remove.result == second_remove.result
+    assert same_queue(first_remove.collection, second_remove.collection)
+}
+
+test "a nil identifier is refused before anything is applied" {
+    let queue = handler_queue()
+    let nil = nexus.core.TaskId.from_uuid(std.Uuid.nil())
+    let handled = DownloadCommand.handle_remove(
+        DownloadCommand.Remove { id: nil },
+        queue.clone(),
+    )
+    assert handled.result.outcome is .ValidationRejected
+    assert handled.result.message == "a download command needs a task identifier that is not nil"
+    assert same_queue(handled.collection, queue.clone())
+}
+
+test "a handler reports its outcome through the result it carries" {
+    let queue = handler_queue()
+    let accepted = DownloadCommand.handle_remove(
+        DownloadCommand.Remove { id: task_id_of(1u64) },
+        queue.clone(),
+    )
+    assert accepted.is_success()
+    assert accepted.result.outcome.is_success()
+    let refused = DownloadCommand.handle_remove(
+        DownloadCommand.Remove { id: task_id_of(9u64) },
+        queue.clone(),
+    )
+    assert !refused.is_success()
+    assert !refused.result.outcome.is_success()
+    assert refused.result.code == "not_found"
+}

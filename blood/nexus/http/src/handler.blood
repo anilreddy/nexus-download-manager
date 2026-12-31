@@ -1,0 +1,295 @@
+/// Handling three commands against one in-memory collection: validate, apply, answer. Nothing else.
+namespace nexus.http;
+
+/// What handling one command came to: the typed result, and the collection to use from now on.
+///
+/// The two travel together because the collection is a **value**, not a store: a handler cannot edit the
+/// queue it was given, so a successful command returns the new collection and a refused one returns the
+/// collection it was handed, unchanged. That is the whole atomicity story — a refusal has nothing to
+/// roll back, because there is no partially applied change anywhere to undo.
+///
+/// A handler never touches a record it was not asked about: it applies at most one collection
+/// operation, that operation rebuilds the queue in place, and every other record is copied through as
+/// it was. Nothing here reads a clock, a socket, a file or a database, and no result claims a byte moved.
+pub struct HandledCommand {
+    pub result: CommandResult,
+    pub collection: DownloadCollection,
+}
+
+/// Whether `h` reports success.
+pub fn HandledCommand.is_success(h: HandledCommand) -> bool {
+    h.result.outcome.is_success()
+}
+
+/// The accepted answer for `id` against `c`: success, and the snapshot the collection now holds for it.
+///
+/// The snapshot is taken from the collection that resulted from the command, so it cannot disagree with
+/// it. When the download is no longer in the collection — a removal — the snapshot is absent, which is
+/// exactly what a success without a snapshot means.
+priv fn HandledCommand.accepted(
+    move c: DownloadCollection,
+    id: nexus.core.TaskId,
+) -> HandledCommand {
+    let snapshot = c.snapshot(id)
+    HandledCommand { result: CommandResult.succeeded(id, snapshot), collection: c }
+}
+
+/// The refusal of `result` against the unchanged collection `c`.
+priv fn HandledCommand.refused(
+    move c: DownloadCollection,
+    move result: CommandResult,
+) -> HandledCommand {
+    HandledCommand { result: result, collection: c }
+}
+
+/// The refusal for a command of a kind a handler was not written for.
+///
+/// Handlers are typed entry points, so being handed the wrong variant is a caller mistake rather than a
+/// bad command: it is reported as `internal_failure`, and the collection is left alone. Nothing is
+/// dispatched, guessed at or handed on to another handler.
+priv fn DownloadCommand.unhandled(move handler: str) -> CommandResult {
+    CommandResult.rejected(
+        CommandOutcome.InternalFailure,
+        .None,
+        nexus.core.EngineError.internal(
+            "the ${handler} handler was given a command it does not handle",
+        ),
+    )
+}
+
+/// The record an `Add` carries, or `None` when `cmd` is another kind of command.
+///
+/// The four extractors below are how a handler recognises the command it was written for: they are the
+/// variants read, not a second command model, and a handler that is handed another kind answers
+/// `None` and refuses rather than guessing what was meant.
+priv fn DownloadCommand.added_record(cmd: DownloadCommand) -> Option<DownloadRecord> {
+    match cmd {
+        .Add { record } => .Some(record.clone()),
+        .Remove { .. } => .None,
+        .Pause { .. } => .None,
+        .Resume { .. } => .None,
+        .Cancel { .. } => .None,
+        .ChangePriority { .. } => .None,
+        .MoveInQueue { .. } => .None,
+        .RequestRetry { .. } => .None,
+    }
+}
+
+/// The identifier a `Remove` names, or `None` when `cmd` is another kind of command.
+priv fn DownloadCommand.removed_id(cmd: DownloadCommand) -> Option<nexus.core.TaskId> {
+    match cmd {
+        .Remove { id } => .Some(id),
+        .Add { .. } => .None,
+        .Pause { .. } => .None,
+        .Resume { .. } => .None,
+        .Cancel { .. } => .None,
+        .ChangePriority { .. } => .None,
+        .MoveInQueue { .. } => .None,
+        .RequestRetry { .. } => .None,
+    }
+}
+
+/// The identifier a `ChangePriority` names, or `None` when `cmd` is another kind of command.
+priv fn DownloadCommand.priority_target(cmd: DownloadCommand) -> Option<nexus.core.TaskId> {
+    match cmd {
+        .ChangePriority { id, .. } => .Some(id),
+        .Add { .. } => .None,
+        .Remove { .. } => .None,
+        .Pause { .. } => .None,
+        .Resume { .. } => .None,
+        .Cancel { .. } => .None,
+        .MoveInQueue { .. } => .None,
+        .RequestRetry { .. } => .None,
+    }
+}
+
+/// The priority a `ChangePriority` names, or `None` when `cmd` is another kind of command.
+priv fn DownloadCommand.priority_value(cmd: DownloadCommand) -> Option<Priority> {
+    match cmd {
+        .ChangePriority { priority, .. } => .Some(priority),
+        .Add { .. } => .None,
+        .Remove { .. } => .None,
+        .Pause { .. } => .None,
+        .Resume { .. } => .None,
+        .Cancel { .. } => .None,
+        .MoveInQueue { .. } => .None,
+        .RequestRetry { .. } => .None,
+    }
+}
+
+/// The outcome category an existing refusal maps to.
+///
+/// The classification is read off the error's own code rather than invented here: a missing download is
+/// `not_found`, a collision is `conflict`, a lifecycle problem is `invalid_state`, an engine-internal
+/// fault is `internal_failure`, and everything else is a malformed command — `validation_rejected`. No
+/// rule is restated; only the vocabulary changes, and the mapping is fixed, so the same refusal always
+/// produces the same category.
+priv fn DownloadCommand.outcome_for(failure: nexus.core.EngineError) -> CommandOutcome {
+    if failure.code is .NotFound {
+        return CommandOutcome.NotFound
+    }
+    if failure.code is .Conflict {
+        return CommandOutcome.Conflict
+    }
+    if failure.code is .InvalidState {
+        return CommandOutcome.InvalidState
+    }
+    if failure.code is .Internal {
+        return CommandOutcome.InternalFailure
+    }
+    CommandOutcome.ValidationRejected
+}
+
+/// The refusal of `failure` for `id`, categorised from the failure itself, against the unchanged `c`.
+priv fn DownloadCommand.rejected_by(
+    move c: DownloadCollection,
+    id: nexus.core.TaskId,
+    move failure: nexus.core.EngineError,
+) -> HandledCommand {
+    let outcome = DownloadCommand.outcome_for(failure)
+    HandledCommand.refused(c, CommandResult.rejected(outcome, .Some(id), failure))
+}
+
+/// `c` with `record` appended, or `None` when the collection refused it.
+priv fn DownloadCommand.grown(
+    c: DownloadCollection,
+    move record: DownloadRecord,
+) -> Option<DownloadCollection> {
+    try {
+        .Some(c.add(record)?)
+    } catch {
+        nexus.core.EngineError { .. } => .None
+    }
+}
+
+/// `c` without `id`, or `None` when the collection refused the removal.
+priv fn DownloadCommand.shrunk(
+    c: DownloadCollection,
+    id: nexus.core.TaskId,
+) -> Option<DownloadCollection> {
+    try {
+        .Some(c.remove(id)?)
+    } catch {
+        nexus.core.EngineError { .. } => .None
+    }
+}
+
+/// `c` with `id` given `priority`, or `None` when the collection refused the change.
+priv fn DownloadCommand.rewritten(
+    c: DownloadCollection,
+    id: nexus.core.TaskId,
+    priority: Priority,
+) -> Option<DownloadCollection> {
+    try {
+        .Some(c.set_priority(id, priority)?)
+    } catch {
+        nexus.core.EngineError { .. } => .None
+    }
+}
+
+/// Handling `Add`: validate the command, check the domain's invariants, append the record, answer.
+///
+/// The order is fixed and each step borrows its rules rather than restating them:
+///
+/// 1. the command must be an `Add` — anything else is `internal_failure`, unexplored;
+/// 2. [[DownloadCommand.issues]] — the nil-identifier rule, the record's own issues and the duplicate
+///    refusal, in Phase 2.15's order;
+/// 3. [[DownloadRecord.invariant_issues]] — Phase 2.17's domain check, which catches what the field
+///    rules cannot: a `Completed` record that claims to have arrived short. `add` itself would accept
+///    such a record, which is exactly why the handler asks first;
+/// 4. `add`, the collection's own append, which re-validates and refuses duplicates on its own account.
+///
+/// A record is added whole or not at all: nothing is repaired, nothing is defaulted, and a refused add
+/// returns the collection it was given.
+pub fn DownloadCommand.handle_add(
+    cmd: DownloadCommand,
+    move c: DownloadCollection,
+) -> HandledCommand {
+    let requested = DownloadCommand.added_record(cmd)
+    let .Some(record) = requested else {
+        return HandledCommand.refused(c, DownloadCommand.unhandled("add"))
+    }
+    let problems = DownloadCommand.issues(cmd, c)
+    if !problems.is_empty() {
+        let first: nexus.core.EngineError = problems[0u64].clone()
+        return DownloadCommand.rejected_by(c, DownloadCommand.target(cmd), first)
+    }
+    let id: nexus.core.TaskId = record.id()
+    let invariant_issues = record.invariant_issues()
+    if !invariant_issues.is_empty() {
+        let breach: nexus.core.EngineError = invariant_issues[0u64].clone()
+        return DownloadCommand.rejected_by(c, id, breach)
+    }
+    let grown = DownloadCommand.grown(c, record)
+    let .Some(reached) = grown else {
+        let surprised = nexus.core.EngineError.internal(
+            "the collection refused a record its own rules had accepted",
+        )
+        return DownloadCommand.rejected_by(c, id, surprised)
+    }
+    HandledCommand.accepted(reached, id)
+}
+
+/// Handling `Remove`: validate the command, drop one record, answer.
+///
+/// A missing download is the collection's own `not_found` refusal — read off the same
+/// [[DownloadCommand.issues]] every other caller uses — and nothing is removed: the refusal carries the
+/// unchanged queue. A successful removal preserves the relative order of the survivors, because
+/// `remove` copies them through in their original order, and the answer carries no snapshot: the
+/// download the caller named is gone, so there is nothing to show for it.
+pub fn DownloadCommand.handle_remove(
+    cmd: DownloadCommand,
+    move c: DownloadCollection,
+) -> HandledCommand {
+    let named = DownloadCommand.removed_id(cmd)
+    let .Some(id) = named else {
+        return HandledCommand.refused(c, DownloadCommand.unhandled("remove"))
+    }
+    let problems = DownloadCommand.issues(cmd, c)
+    if !problems.is_empty() {
+        let first: nexus.core.EngineError = problems[0u64].clone()
+        return DownloadCommand.rejected_by(c, id, first)
+    }
+    let shrunk = DownloadCommand.shrunk(c, id)
+    let .Some(smaller) = shrunk else {
+        let surprised = nexus.core.EngineError.internal(
+            "the collection refused a removal its own rules had accepted",
+        )
+        return DownloadCommand.rejected_by(c, id, surprised)
+    }
+    HandledCommand.accepted(smaller, id)
+}
+
+/// Handling `ChangePriority`: validate the command, rewrite one field, answer.
+///
+/// `Priority` is a closed enum, so an invalid priority cannot be written down and no priority rule
+/// exists to apply. The change rewrites the queued record's `priority` and nothing else: metadata,
+/// state, progress, integrity, failure context and queue position are untouched, which is what
+/// `set_priority` already promises and what the result's snapshot shows — it is taken from the
+/// collection after the change, so a caller can compare it with the record it had.
+pub fn DownloadCommand.handle_change_priority(
+    cmd: DownloadCommand,
+    move c: DownloadCollection,
+) -> HandledCommand {
+    let named = DownloadCommand.priority_target(cmd)
+    let .Some(id) = named else {
+        return HandledCommand.refused(c, DownloadCommand.unhandled("change_priority"))
+    }
+    let chosen = DownloadCommand.priority_value(cmd)
+    let .Some(priority) = chosen else {
+        return HandledCommand.refused(c, DownloadCommand.unhandled("change_priority"))
+    }
+    let problems = DownloadCommand.issues(cmd, c)
+    if !problems.is_empty() {
+        let first: nexus.core.EngineError = problems[0u64].clone()
+        return DownloadCommand.rejected_by(c, id, first)
+    }
+    let raised = DownloadCommand.rewritten(c, id, priority)
+    let .Some(changed) = raised else {
+        let surprised = nexus.core.EngineError.internal(
+            "the collection refused a priority change its own rules had accepted",
+        )
+        return DownloadCommand.rejected_by(c, id, surprised)
+    }
+    HandledCommand.accepted(changed, id)
+}
