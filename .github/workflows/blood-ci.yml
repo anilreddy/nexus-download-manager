@@ -1,18 +1,30 @@
 name: Blood foundation
 
-# Blood-only checks for the migration workspace in `blood/`.
+# Blood-only checks for the migration workspace in `blood/`, on Linux, Windows and macOS.
 #
 # This workflow is deliberately separate from `ci.yml`, which owns every Rust check for the
 # shipping product: no step is shared, no job is duplicated, and nothing here can turn a Rust
 # failure into a pass. It runs only for migration branches (`blood` and the `arena/*` working
 # branches), never for `main`, so a merge of the experimental tree cannot ship on a green Blood run.
 #
-# The toolchain is pinned to the exact release the workspace declares in `blood/workspace.blood`
-# and is verified against the release's own `SHA256SUMS` before use. A missing or unverifiable
-# toolchain fails the job with an annotation: this workflow never skips its checks silently.
+# Three runners, one pipeline. `ubuntu-latest`, `windows-latest` and `macos-latest` each install the
+# same pinned compiler release, verify the archive against the release's own `SHA256SUMS.txt`, and run
+# the identical sequence of Blood commands. A platform that fails says so in its own job name; nothing
+# is skipped, softened or made conditional to obtain green CI, and `fail-fast` is off so one platform's
+# failure cannot hide another's result.
 #
-# It has not been executed yet: no runner has run it, and the container this tree was written in
-# could not reach the release CDN (see `blood/docs/phase1-validation.md`).
+# The toolchain is pinned to the exact release the workspace declares in `blood/workspace.blood` and is
+# verified before use. A missing or unverifiable toolchain fails the job with an annotation: this
+# workflow never skips its checks silently.
+#
+# Release assets used (Blood `v0.0.28`, published by the toolchain vendor):
+#   linux   blood-0.0.28-linux-x86_64.tar.gz
+#   windows blood-0.0.28-windows-x86_64.zip
+#   macos   blood-0.0.28-macos-arm64.tar.gz   (macos-latest is arm64; macos-13 is not used)
+#
+# No dependency cache is configured on purpose: the compiler archive is the only large input, and a
+# stale cache entry could flatter a platform into passing with a toolchain the release manifest does not
+# describe. Downloading and verifying it on every run is the safer default for a compatibility workflow.
 
 on:
   push:
@@ -37,74 +49,184 @@ permissions:
 
 env:
   BLOOD_VERSION: "0.0.28"
-  BLOOD_ASSET: "blood-0.0.28-linux-x86_64.tar.gz"
   WORKSPACE_DIR: blood
 
 jobs:
   foundation:
-    name: "Blood ${{ github.workflow }} · ubuntu-24.04"
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    name: "Blood foundation · ${{ matrix.os }}"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      # One platform failing must not cancel the others: a red Windows job and a green macOS job are
+      # both results, and hiding the second would misreport the matrix.
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            platform: linux
+            asset: blood-0.0.28-linux-x86_64.tar.gz
+            archive: tar
+          - os: windows-latest
+            platform: windows
+            asset: blood-0.0.28-windows-x86_64.zip
+            archive: zip
+          - os: macos-latest
+            platform: macos
+            asset: blood-0.0.28-macos-arm64.tar.gz
+            archive: tar
     steps:
       - name: Check out the repository
         uses: actions/checkout@v4
 
-      - name: Install the pinned Blood toolchain
-        # Fails loudly: no `continue-on-error`, no `|| true`, no fallback to an unverified binary.
+      - name: Install the pinned Blood toolchain (tar archive)
+        # Linux and macOS. `sha256sum` is not present on every macOS image, `shasum` is; both are
+        # required to agree with the release manifest before the compiler is used, and a machine with
+        # neither fails the step instead of skipping verification.
+        if: matrix.archive == 'tar'
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          BLOOD_ASSET: ${{ matrix.asset }}
         run: |
           set -euo pipefail
           release="https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}"
           tools="$RUNNER_TEMP/blood-toolchain"
           mkdir -p "$tools"
           if ! curl -fsSL --retry 3 --retry-delay 5 -o "$tools/$BLOOD_ASSET" "$release/$BLOOD_ASSET"; then
-            echo "::error title=Blood toolchain unavailable::Could not download $BLOOD_ASSET from $release."
+            echo "::error title=Blood toolchain unavailable (${{ matrix.os }})::Could not download $BLOOD_ASSET from $release."
             echo "::error::Reproduce locally with: curl -fsSL $release/$BLOOD_ASSET | tar -xz -C ~/.local/bin"
             exit 1
           fi
           if ! curl -fsSL --retry 3 --retry-delay 5 -o "$tools/SHA256SUMS.txt" "$release/SHA256SUMS.txt"; then
-            echo "::error title=Blood checksum unavailable::Could not download SHA256SUMS from $release; refusing to use an unverified compiler."
+            echo "::error title=Blood checksum unavailable (${{ matrix.os }})::Could not download SHA256SUMS from $release; refusing to use an unverified compiler."
             exit 1
           fi
-          # Verify against the release's own manifest; `--ignore-missing` skips the platform
-          # assets this job did not download, and any checksum mismatch fails the step.
-          ( cd "$tools" && sha256sum -c --ignore-missing SHA256SUMS.txt )
+          expected="$(awk -v asset="$BLOOD_ASSET" '$2 == asset || $2 == "*" asset { print $1 }' "$tools/SHA256SUMS.txt" | head -n 1)"
+          if [ -z "$expected" ]; then
+            echo "::error title=Blood checksum missing (${{ matrix.os }})::SHA256SUMS.txt does not list $BLOOD_ASSET; refusing to use an unverified compiler."
+            exit 1
+          fi
+          if command -v sha256sum >/dev/null 2>&1; then
+            actual="$(sha256sum "$tools/$BLOOD_ASSET" | awk '{ print $1 }')"
+          elif command -v shasum >/dev/null 2>&1; then
+            actual="$(shasum -a 256 "$tools/$BLOOD_ASSET" | awk '{ print $1 }')"
+          else
+            echo "::error title=No SHA-256 tool (${{ matrix.os }})::neither sha256sum nor shasum is available; refusing to use an unverified compiler."
+            exit 1
+          fi
+          if [ "$expected" != "$actual" ]; then
+            echo "::error title=Blood checksum mismatch (${{ matrix.os }})::expected $expected, got $actual for $BLOOD_ASSET."
+            exit 1
+          fi
           mkdir -p "$tools/unpacked"
           tar -xzf "$tools/$BLOOD_ASSET" -C "$tools/unpacked"
-          binary="$(find "$tools/unpacked" -maxdepth 3 -type f -name blood -perm -u+x | head -n 1)"
+          binary="$(find "$tools/unpacked" -maxdepth 3 -type f -name blood | head -n 1)"
           if [ -z "$binary" ]; then
-            echo "::error title=Blood binary missing::The release archive extracted, but no executable named 'blood' was found inside it."
+            echo "::error title=Blood binary missing (${{ matrix.os }})::The release archive extracted, but no executable named 'blood' was found inside it."
             find "$tools/unpacked" -maxdepth 3 -type f | head -n 20
             exit 1
           fi
+          chmod +x "$binary"
           mkdir -p "$HOME/.local/bin"
           install -m 0755 "$binary" "$HOME/.local/bin/blood"
           std_store="$(find "$tools/unpacked" -maxdepth 4 -type d -name std-store | head -n 1)"
           if [ -z "$std_store" ]; then
-            echo "::error title=Blood standard library missing::The pinned release archive does not contain the std-store required by this compiler."
+            echo "::error title=Blood standard library missing (${{ matrix.os }})::The pinned release archive does not contain the std-store required by this compiler."
             find "$tools/unpacked" -maxdepth 3 -type d | head -n 40
             exit 1
           fi
           echo "BLOOD_STD_STORE=$std_store" >> "$GITHUB_ENV"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
+      - name: Install the pinned Blood toolchain (zip archive)
+        # Windows. PowerShell owns the download, the hash comparison and the extraction, because the zip
+        # needs no external archiver and `Expand-Archive` is present on every hosted Windows image. The
+        # checksum is compared against the release manifest exactly as on the other platforms.
+        if: matrix.archive == 'zip'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BLOOD_ASSET: ${{ matrix.asset }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $release = "https://github.com/anomalyco/blood/releases/download/v$env:BLOOD_VERSION"
+          $tools = Join-Path $env:RUNNER_TEMP 'blood-toolchain'
+          New-Item -ItemType Directory -Force -Path $tools | Out-Null
+          $archive = Join-Path $tools $env:BLOOD_ASSET
+          try {
+            Invoke-WebRequest -Uri "$release/$env:BLOOD_ASSET" -OutFile $archive -MaximumRetryCount 3 -RetryIntervalSec 5
+          } catch {
+            Write-Output "::error title=Blood toolchain unavailable (${{ matrix.os }})::Could not download $env:BLOOD_ASSET from $release."
+            Write-Output "::error::$($_.Exception.Message)"
+            exit 1
+          }
+          $manifest = Join-Path $tools 'SHA256SUMS.txt'
+          try {
+            Invoke-WebRequest -Uri "$release/SHA256SUMS.txt" -OutFile $manifest -MaximumRetryCount 3 -RetryIntervalSec 5
+          } catch {
+            Write-Output "::error title=Blood checksum unavailable (${{ matrix.os }})::Could not download SHA256SUMS from $release; refusing to use an unverified compiler."
+            exit 1
+          }
+          $expected = $null
+          foreach ($line in Get-Content -Path $manifest) {
+            $parts = $line.Trim() -split '\s+'
+            if ($parts.Count -ge 2) {
+              $name = $parts[1].TrimStart('*')
+              if ($name -eq $env:BLOOD_ASSET) { $expected = $parts[0].ToLowerInvariant() }
+            }
+          }
+          if (-not $expected) {
+            Write-Output "::error title=Blood checksum missing (${{ matrix.os }})::SHA256SUMS.txt does not list $env:BLOOD_ASSET; refusing to use an unverified compiler."
+            exit 1
+          }
+          $actual = (Get-FileHash -Path $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($expected -ne $actual) {
+            Write-Output "::error title=Blood checksum mismatch (${{ matrix.os }})::expected $expected, got $actual for $env:BLOOD_ASSET."
+            exit 1
+          }
+          $unpacked = Join-Path $tools 'unpacked'
+          New-Item -ItemType Directory -Force -Path $unpacked | Out-Null
+          Expand-Archive -Path $archive -DestinationPath $unpacked -Force
+          $binary = Get-ChildItem -Path $unpacked -Recurse -File -Filter 'blood.exe' | Select-Object -First 1
+          if (-not $binary) {
+            Write-Output "::error title=Blood binary missing (${{ matrix.os }})::The release archive extracted, but no blood.exe was found inside it."
+            Get-ChildItem -Path $unpacked -Recurse -File | Select-Object -First 20 | ForEach-Object { Write-Output $_.FullName }
+            exit 1
+          }
+          $bin = Join-Path $env:RUNNER_TEMP 'blood-bin'
+          New-Item -ItemType Directory -Force -Path $bin | Out-Null
+          Copy-Item -Path $binary.FullName -Destination (Join-Path $bin 'blood.exe') -Force
+          $store = Get-ChildItem -Path $unpacked -Recurse -Directory -Filter 'std-store' | Select-Object -First 1
+          if (-not $store) {
+            Write-Output "::error title=Blood standard library missing (${{ matrix.os }})::The pinned release archive does not contain the std-store required by this compiler."
+            Get-ChildItem -Path $unpacked -Recurse -Directory | Select-Object -First 40 | ForEach-Object { Write-Output $_.FullName }
+            exit 1
+          }
+          Add-Content -Path $env:GITHUB_PATH -Value $bin
+          Add-Content -Path $env:GITHUB_ENV -Value "BLOOD_STD_STORE=$($store.FullName)"
+
       - name: Confirm the toolchain before any check
+        # Bash is available on all three hosted runners (Git Bash on Windows), so the confirmation is
+        # one script rather than three: whatever the platform, the same question is asked of it.
+        shell: bash
         run: |
           set -euo pipefail
           if ! command -v blood >/dev/null 2>&1; then
-            echo "::error title=Blood missing::The compiler is not on PATH; every Blood check below would be a false pass, so the job stops here."
+            echo "::error title=Blood missing (${{ matrix.os }})::The compiler is not on PATH; every Blood check below would be a false pass, so the job stops here."
             exit 1
           fi
-          blood --version
+          echo "platform=${{ matrix.platform }} runner=${{ matrix.os }} std_store=${BLOOD_STD_STORE:-<unset>}"
+          version="$(blood --version 2>&1 | head -n 1)"
+          printf '::notice title=Blood compiler (%s)::%s\n' "${{ matrix.os }}" "$version"
 
       - name: Run the Blood checks
+        shell: bash
         working-directory: ${{ env.WORKSPACE_DIR }}
-        # One step, one helper: every Blood command keeps its own captured log, and a failure
-        # becomes an annotation carrying the head and tail of that log. Annotations are readable
-        # from the API, so a red job explains itself even when the raw job log cannot be fetched.
-        # The first failure also attaches the CLI's own help output, so a wrong subcommand or a
-        # missing standard library is diagnosed from the run instead of guessed at.
+        # One step, one helper: every Blood command keeps its own captured log, and a failure becomes an
+        # annotation carrying the head and tail of that log. Annotations are readable from the API, so a
+        # red job explains itself even when the raw job log cannot be fetched. The first failure also
+        # attaches the CLI's own help output, so a wrong subcommand or a missing standard library is
+        # diagnosed from the run instead of guessed at.
         run: |
           # GitHub runs `bash -e`, which would abort on the first failing Blood command before its
           # output could be captured. Failures are handled explicitly below instead.
@@ -125,7 +247,7 @@ jobs:
           blood_step() {
             local name="$1"
             shift
-            printf '\n== blood %s\n' "$*"
+            printf '\n== blood %s (%s)\n' "$*" "${{ matrix.os }}"
             : > "$name.log"
             blood "$@" >> "$name.log" 2>&1
             local rc=$?
@@ -133,14 +255,14 @@ jobs:
             if [ "$rc" -ne 0 ]; then
               printf '   FAILED (exit %s): %s\n' "$rc" "$name"
               # Compiler diagnostics and test verdicts, without the surrounding source excerpts.
-              annotate "blood $*: diagnostics" "$(grep -aE '^\[(check|lint)\]|^error|^ *--> |fail cases=|assert failed|^blood ' "$name.log" | head -c 24000)"
-              annotate "blood $*: tail" "$(tail -c 3000 "$name.log")"
+              annotate "blood $* (${{ matrix.os }}): diagnostics" "$(grep -aE '^\[(check|lint)\]|^error|^ *--> |fail cases=|assert failed|^blood ' "$name.log" | head -c 24000)"
+              annotate "blood $* (${{ matrix.os }}): tail" "$(tail -c 3000 "$name.log")"
               failures=$((failures + 1))
               if [ "$diagnosed" -eq 0 ]; then
                 diagnosed=1
-                annotate "blood --help" "$(blood --help 2>&1 | head -c 6000)"
-                annotate "blood load --help" "$(blood load --help 2>&1 | head -c 6000)"
-                annotate "checks environment" "pwd=$(pwd) BLOOD_STD_STORE=${BLOOD_STD_STORE:-<unset>} entries=$(ls -A | tr '\n' ' ')"
+                annotate "blood --help (${{ matrix.os }})" "$(blood --help 2>&1 | head -c 6000)"
+                annotate "blood load --help (${{ matrix.os }})" "$(blood load --help 2>&1 | head -c 6000)"
+                annotate "checks environment (${{ matrix.os }})" "pwd=$(pwd) BLOOD_STD_STORE=${BLOOD_STD_STORE:-<unset>} entries=$(ls -A | tr '\n' ' ')"
               fi
             else
               printf '   ok: %s\n' "$name"
@@ -154,15 +276,16 @@ jobs:
           blood_step check check
           blood_step lint lint
           blood_step test test
+          printf '::notice title=Blood test verdict (%s)::%s\n' "${{ matrix.os }}" "$(tail -n 4 test.log | tr '\n' ' ')"
           blood_step bootstrap run nexus.app.main
 
           # Phase 1 ships no transfer provider, so `main` must say so and exit 0.
           if ! grep -q "provider=none" bootstrap.log; then
-            annotate "bootstrap did not report provider=none" "$(head -c 6000 bootstrap.log)"
+            annotate "bootstrap did not report provider=none (${{ matrix.os }})" "$(head -c 6000 bootstrap.log)"
             failures=$((failures + 1))
           fi
           if ! grep -q "nexus: stopped" bootstrap.log; then
-            annotate "bootstrap did not finish its shutdown" "$(head -c 6000 bootstrap.log)"
+            annotate "bootstrap did not finish its shutdown (${{ matrix.os }})" "$(head -c 6000 bootstrap.log)"
             failures=$((failures + 1))
           fi
 
@@ -171,34 +294,37 @@ jobs:
           blood_step conformance_1 run nexus.conformance.main
           blood_step conformance_2 run nexus.conformance.main
           if ! diff -u conformance_1.log conformance_2.log > conformance.diff; then
-            annotate "conformance output is not deterministic" "$(head -c 6000 conformance.diff)"
+            annotate "conformance output is not deterministic (${{ matrix.os }})" "$(head -c 6000 conformance.diff)"
             failures=$((failures + 1))
           fi
           if ! grep -q "events=6 dropped=0 coalesced=0" conformance_1.log; then
-            annotate "conformance event counters" "$(head -c 6000 conformance_1.log)"
+            annotate "conformance event counters (${{ matrix.os }})" "$(head -c 6000 conformance_1.log)"
             failures=$((failures + 1))
           fi
           if ! grep -q "step=complete applied state=completed" conformance_1.log; then
-            annotate "conformance did not complete its fixture download" "$(head -c 6000 conformance_1.log)"
+            annotate "conformance did not complete its fixture download (${{ matrix.os }})" "$(head -c 6000 conformance_1.log)"
             failures=$((failures + 1))
           fi
 
           blood_step build build nexus.app.main
+          printf '::notice title=Blood build (%s)::%s\n' "${{ matrix.os }}" "$(tail -n 3 build.log | tr '\n' ' ')"
 
           if [ "$failures" -ne 0 ]; then
-            printf '::error title=Blood foundation::%s Blood check(s) failed. This job is red on purpose: passing checks are not claimed to cover the failing ones.\n' "$failures"
+            printf '::error title=Blood foundation (%s)::%s Blood check(s) failed on %s. This job is red on purpose: passing checks are not claimed to cover the failing ones.\n' "${{ matrix.os }}" "$failures" "${{ matrix.os }}"
             exit 1
           fi
-          printf '::notice::Blood: load, check, lint, test, bootstrap, deterministic conformance and build all passed on ubuntu-24.04.\n'
+          printf '::notice::Blood (%s): load, check, lint, test, bootstrap, deterministic conformance and build all passed.\n' "${{ matrix.os }}"
 
       - name: Report the outcome
         if: always()
+        shell: bash
         env:
           JOB_STATUS: ${{ job.status }}
+          OS_NAME: ${{ matrix.os }}
         run: |
           if [ "$JOB_STATUS" = "success" ]; then
-            echo "::notice::Blood: toolchain verification, check, lint, test, bootstrap, conformance and build all passed on ubuntu-24.04."
+            echo "::notice::Blood ($OS_NAME): toolchain verification, check, lint, test, bootstrap, conformance and build all passed."
           else
-            echo "::error::Blood foundation job did not complete successfully; inspect the failed step above. No claim is made that later checks ran."
+            echo "::error title=Blood foundation ($OS_NAME)::Job did not complete successfully; inspect the failed step above. No claim is made that later checks ran."
           fi
           echo "Rust checks live in ci.yml and were not modified by this workflow."

@@ -57,7 +57,7 @@ error, or a database.
 | Does the code exist and is it complete? | Yes — six members, two program roots, 32 test suites (one per file that declares tests) |
 | Was it compiled and tested? | **Yes, on a GitHub-hosted `ubuntu-24.04` runner.** `load`, `check`, `lint`, `test` (377 tests; 23 of them from Phase 2.19, 16 from Phase 2.18, 23 from Phase 2.17, 11 from Phase 2.16, 15 from Phase 2.15, 12 from Phase 2.14, 12 from Phase 2.13, 14 from Phase 2.12, 15 from Phase 2.11, 14 from Phase 2.10, 12 from Phase 2.9, 11 from Phase 2.8, 11 from Phase 2.7, 13 from Phase 2.6, 12 from Phase 2.5, 13 from Phase 2.4, 11 from Phase 2.3, 13 from Phase 2.2 and 25 from Phase 2.1), both programs twice byte-identically, and `build` all pass. The development container itself could not download the toolchain; `blood/docs/phase1-validation.md` records that, the three blocked paths and every step of the recorded run |
 | Was the syntax checked against the real compiler's sources? | Yes — every construct was read from the `v0.0.28` tag, and `blood/docs/phase1-validation.md` lists what is settled by that reading and what still needs a compiler |
-| Does it run in CI? | Yes — `.github/workflows/blood-ci.yml` installs the pinned toolchain, verifies it against the release's `SHA256SUMS.txt`, and runs `load`/`check`/`lint`/`test`/`run`/`build`; it fails loudly when the toolchain is missing instead of skipping, and a failing command annotates the head and tail of its own log |
+| Does it run in CI? | Yes — on **Linux, Windows and macOS**. `.github/workflows/blood-ci.yml` is one matrix workflow: each runner installs the pinned toolchain, verifies it against the release's `SHA256SUMS.txt`, and runs `load`/`check`/`lint`/`test`/`run`/`build`; it fails loudly when the toolchain is missing instead of skipping, and a failing command annotates the head and tail of its own log |
 | Does it change the product? | No. Rust remains the only provider, the database is untouched, and no Rust dependency was added |
 
 ## Documents
@@ -115,6 +115,8 @@ error, or a database.
   validation and application, and why a refusal has nothing to roll back.
 - [`phase2-lifecycle.md`](phase2-lifecycle.md) — Phase 2.19: pause, resume and cancel as state
   changes, the transitions the table allows, and the fact that no transfer is touched.
+- [`phase2-ci.md`](phase2-ci.md) — Phase 2.20: the three-runner matrix, the platform-specific
+  choices, and the difference between compiler compatibility and desktop support.
 
 ## Invariants this phase keeps
 

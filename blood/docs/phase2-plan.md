@@ -107,6 +107,12 @@ command is handled, and nothing leaves memory.
 metadata, priority and position are preserved, and no transfer is interrupted because there is none.
 [`phase2-lifecycle.md`](phase2-lifecycle.md) records the rules.
 
+**Phase 2.20 has landed:** the Blood pipeline is one matrix workflow over `ubuntu-latest`,
+`windows-latest` and `macos-latest`, each installing the same pinned compiler, verifying it against the
+release manifest, and running the identical check sequence. A platform's verdict is its own job's
+verdict; nothing is conditional, and no cache can flatter a runner.
+[`phase2-ci.md`](phase2-ci.md) records the matrix, the platform-specific choices and the limits.
+
 ## 1. Goal and non-goals
 
 **Goal:** a Blood download provider that transfers real HTTP(S) bytes — single-stream and
