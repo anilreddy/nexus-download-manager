@@ -27,6 +27,11 @@ and count, with duplicates refused and lookups answering instead of failing. It 
 mutation returns a new collection. [`phase2-collection-model.md`](phase2-collection-model.md) records
 the API, the refusal messages and why nothing is scheduled, executed or persisted.
 
+**Phase 2.6 has landed:** deterministic queue ordering inside the same collection — zero-based
+contiguous positions, append at the end, move to a position, remove without disturbing the rest — with
+no scheduler, no priority and no execution. [`phase2-queue-ordering.md`](phase2-queue-ordering.md)
+records the position convention and the invariants.
+
 ## 1. Goal and non-goals
 
 **Goal:** a Blood download provider that transfers real HTTP(S) bytes — single-stream and
