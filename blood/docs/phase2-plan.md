@@ -17,6 +17,11 @@ and an exact integer permille that refuses inconsistent data instead of clamping
 read, written or timed. [`phase2-progress-model.md`](phase2-progress-model.md) records the numeric
 rules and the seam it leaves to `TaskSnapshot.progress_permille`.
 
+**Phase 2.4 has landed:** the download metadata model — an identifier, a display name, the Phase 2.1
+request carried whole, an optional content type and an optional suggested file name, with the
+request's own rules borrowed rather than restated. [`phase2-metadata-model.md`](phase2-metadata-model.md)
+records the fields, the rule order and why there is no timestamp.
+
 ## 1. Goal and non-goals
 
 **Goal:** a Blood download provider that transfers real HTTP(S) bytes — single-stream and

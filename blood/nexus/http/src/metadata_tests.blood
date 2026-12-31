@@ -1,0 +1,227 @@
+/// Metadata: identity, display name, the borrowed request rules, the optional fields and the name
+/// precedence.
+namespace nexus.http;
+
+/// A task identifier that is not nil, built from fixed bits so every run is identical.
+priv fn fixed_id() -> nexus.core.TaskId {
+    nexus.core.TaskId.from_uuid(std.Uuid.v7_from(1u64, 0u64, 1u64))
+}
+
+/// Complete metadata for `uri`: every optional field stated, and a request that fixes the file name.
+priv fn complete(uri: str) -> DownloadMetadata {
+    DownloadMetadata {
+        task_id: fixed_id(),
+        display_name: "NEXUS release archive",
+        request: HttpRequest {
+            protocol: nexus.core.Protocol.Http,
+            source_uri: uri.clone(),
+            destination: Destination { directory: "/tmp/nexus", filename: .Some("release.tar") },
+            expected_length: .Some(2_048u64),
+        },
+        content_type: .Some("application/gzip"),
+        suggested_filename: .Some("release.tar"),
+    }
+}
+
+/// Metadata for `uri` with every optional field absent, no stated length and no requested name.
+priv fn plain(uri: str) -> DownloadMetadata {
+    DownloadMetadata {
+        task_id: fixed_id(),
+        display_name: "release.tar",
+        request: HttpRequest {
+            protocol: nexus.core.Protocol.Http,
+            source_uri: uri.clone(),
+            destination: Destination { directory: "/tmp/nexus", filename: .None },
+        },
+    }
+}
+
+/// The failure `validate` produced, or `None` when it accepted the metadata. Returning the failure
+/// keeps every test explicit about the fact that validation must refuse.
+priv fn refusal(m: DownloadMetadata) -> Option<nexus.core.EngineError> {
+    try {
+        m.validate()?
+        .None
+    } catch {
+        e => .Some(e),
+    }
+}
+
+test "complete metadata is accepted as stated" {
+    let m = complete("http://example.invalid/releases/release.tar")
+    assert m.display_name == "NEXUS release archive"
+    assert m.content_type is .Some(_)
+    assert m.suggested_filename is .Some(_)
+    assert m.request.expected_length is .Some(_)
+    assert DownloadMetadata.issues(m).is_empty()
+    assert refusal(complete("http://example.invalid/releases/release.tar")) is .None
+}
+
+test "metadata without optional fields is accepted" {
+    let m = plain("http://example.invalid/file.bin")
+    assert m.content_type is .None
+    assert m.suggested_filename is .None
+    assert m.request.expected_length is .None
+    assert DownloadMetadata.issues(m).is_empty()
+    assert refusal(plain("http://example.invalid/file.bin")) is .None
+}
+
+test "a nil identifier is refused" {
+    let base = plain("http://example.invalid/file.bin")
+    let anonymous = DownloadMetadata {
+        task_id: nexus.core.TaskId.from_uuid(std.Uuid.nil()),
+        ..base
+    }
+    let .Some(e) = refusal(anonymous) else { assert false }
+    assert e.code is .InvalidArgument
+    assert !e.retryable
+    assert e.message == "download identifier must not be nil"
+    assert e.describe() == "invalid_argument: download identifier must not be nil"
+}
+
+test "an empty display name is refused" {
+    let base = plain("http://example.invalid/file.bin")
+    let nameless = DownloadMetadata { display_name: "", ..base }
+    let .Some(e) = refusal(nameless) else { assert false }
+    assert e.code is .InvalidArgument
+    assert e.message == "display name must not be empty"
+}
+
+test "the request rules are borrowed, not restated" {
+    let broken = complete("not a url")
+    let expected = broken.request.issues()
+    let found = DownloadMetadata.issues(complete("not a url"))
+    assert found.len() == expected.len()
+    let first: nexus.core.EngineError = found[0u64].clone()
+    assert first.message == "source URI must be a valid URL"
+    let .Some(e) = refusal(complete("not a url")) else { assert false }
+    assert e.message == "source URI must be a valid URL"
+}
+
+test "an invalid destination is refused by the request contract" {
+    let base = plain("http://example.invalid/file.bin")
+    let homeless = DownloadMetadata {
+        request: HttpRequest {
+            protocol: nexus.core.Protocol.Http,
+            source_uri: "http://example.invalid/file.bin",
+            destination: Destination { directory: "", filename: .None },
+        },
+        ..base
+    }
+    let .Some(e) = refusal(homeless) else { assert false }
+    assert e.message == "destination directory must not be empty"
+}
+
+test "a non-positive expected length is refused by the request contract" {
+    let base = plain("http://example.invalid/file.bin")
+    let empty = DownloadMetadata {
+        request: HttpRequest {
+            protocol: nexus.core.Protocol.Http,
+            source_uri: "http://example.invalid/file.bin",
+            destination: Destination { directory: "/tmp/nexus", filename: .None },
+            expected_length: .Some(0u64),
+        },
+        ..base
+    }
+    let .Some(e) = refusal(empty) else { assert false }
+    assert e.message == "expected content length must be greater than zero when stated"
+}
+
+test "valid optional metadata is accepted" {
+    let base = plain("http://example.invalid/report.pdf")
+    let stated = DownloadMetadata {
+        content_type: .Some("application/pdf"),
+        suggested_filename: .Some("report.pdf"),
+        ..base
+    }
+    assert DownloadMetadata.issues(stated).is_empty()
+    let base = plain("http://example.invalid/report.pdf")
+    assert refusal(DownloadMetadata {
+        content_type: .Some("application/pdf"),
+        suggested_filename: .Some("report.pdf"),
+        ..base
+    }) is .None
+}
+
+test "empty or unsafe optional metadata is refused" {
+    let base = plain("http://example.invalid/file.bin")
+    let untyped = DownloadMetadata { content_type: .Some(""), ..base }
+    let .Some(kind) = refusal(untyped) else { assert false }
+    assert kind.message == "content type must not be empty when stated"
+
+    let base = plain("http://example.invalid/file.bin")
+    let escape = DownloadMetadata { suggested_filename: .Some("../escape.bin"), ..base }
+    let .Some(name) = refusal(escape) else { assert false }
+    assert name.message == "suggested file name is not a plain file name"
+}
+
+test "a requested name wins and a suggestion is only a fallback" {
+    let base = complete("http://example.invalid/release.tar")
+    let contested = DownloadMetadata { suggested_filename: .Some("proposed.bin"), ..base }
+    assert DownloadMetadata.issues(contested).is_empty()
+    let base = complete("http://example.invalid/release.tar")
+    let contested = DownloadMetadata { suggested_filename: .Some("proposed.bin"), ..base }
+    let .Some(chosen) = DownloadMetadata.preferred_filename(contested) else { assert false }
+    assert chosen == "release.tar"
+
+    let base = plain("http://example.invalid/file.bin")
+    let suggested = DownloadMetadata { suggested_filename: .Some("from-source.bin"), ..base }
+    let .Some(fallback) = DownloadMetadata.preferred_filename(suggested) else { assert false }
+    assert fallback == "from-source.bin"
+
+    assert DownloadMetadata.preferred_filename(plain("http://example.invalid/file.bin")) is .None
+}
+
+test "every problem is reported once, in a documented order" {
+    let broken = DownloadMetadata {
+        task_id: nexus.core.TaskId.from_uuid(std.Uuid.nil()),
+        display_name: "",
+        request: HttpRequest {
+            protocol: nexus.core.Protocol.Http,
+            source_uri: "not a url",
+            destination: Destination { directory: "", filename: .None },
+            expected_length: .Some(0u64),
+        },
+        content_type: .Some(""),
+        suggested_filename: .Some("../escape.bin"),
+    }
+    let found = DownloadMetadata.issues(broken)
+    assert found.len() == 7u64
+    let first: nexus.core.EngineError = found[0u64].clone()
+    let second: nexus.core.EngineError = found[1u64].clone()
+    let third: nexus.core.EngineError = found[2u64].clone()
+    let fourth: nexus.core.EngineError = found[3u64].clone()
+    let fifth: nexus.core.EngineError = found[4u64].clone()
+    let sixth: nexus.core.EngineError = found[5u64].clone()
+    let seventh: nexus.core.EngineError = found[6u64].clone()
+    assert first.message == "download identifier must not be nil"
+    assert second.message == "display name must not be empty"
+    assert third.message == "content type must not be empty when stated"
+    assert fourth.message == "suggested file name is not a plain file name"
+    assert fifth.message == "source URI must be a valid URL"
+    assert sixth.message == "destination directory must not be empty"
+    assert seventh.message == "expected content length must be greater than zero when stated"
+}
+
+test "metadata compares by value" {
+    let uri = "http://example.invalid/release.tar"
+    assert complete(uri) == complete(uri)
+    let base = complete(uri)
+    let renamed = DownloadMetadata { display_name: "Another name", ..base }
+    assert renamed != complete(uri)
+    let base = complete(uri)
+    let retyped = DownloadMetadata { content_type: .Some("application/x-tar"), ..base }
+    assert retyped != complete(uri)
+}
+
+test "the same metadata always produces the same answer" {
+    let .Some(first) = refusal(complete("ftp://example.invalid/release.tar")) else { assert false }
+    let .Some(second) = refusal(complete("ftp://example.invalid/release.tar")) else { assert false }
+    assert first.code.as_str() == second.code.as_str()
+    assert first.message == second.message
+    assert first.retryable == second.retryable
+    assert first.code.as_str() == "unsupported_protocol"
+    assert !first.retryable
+    assert first.describe()
+        == "unsupported_protocol: source URI must start with http:// or https://"
+}
