@@ -175,16 +175,17 @@ test "an unregistered request is a transport failure, not a fake response" {
 
 test "a response that fails validation is an invalid response, with the rule that refused it" {
     provide { HttpTransport.Mock } {
-        let untyped = answer(200u64, "", "", .Some(4_096u64), .Some("plain"))
-        MockControl.register_response(sample_request(), untyped)?
+        let escape = disposition_response("attachment; filename=\"../escape.txt\"")
+        MockControl.register_response(sample_request(), escape)?
         let result = HttpFetch.run(fixture_record(.None), FetchConfig.default())
         assert result.outcome is .InvalidResponse
         assert result.code == "invalid_response"
         let .Some(error) = result.error else { assert false }
-        assert error.message == "a content type must be a media type: type/subtype"
+        assert error.message == "a content-disposition file name must be a plain file name"
         assert result.message == error.message
         let .Some(check) = result.check else { assert false }
         assert check.kind is .Downloadable
+        assert check.suggested_filename is .None
         assert !ResponseCheck.is_accepted(check)
         assert FetchResult.is_coherent(result)
     }
