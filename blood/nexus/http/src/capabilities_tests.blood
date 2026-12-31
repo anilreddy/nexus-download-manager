@@ -17,7 +17,7 @@ test "the Phase 2.1 declaration claims nothing it has not verified" {
     assert !info.capabilities.durable_recovery
     assert !info.capabilities.production_tls
     assert !info.capabilities.is_production_ready()
-    assert info.max_concurrent_tasks is .Some(5u64)
+    assert info.capabilities.max_concurrent_tasks is .Some(5u64)
 }
 
 test "protocol support is declared per protocol and never borrowed from a provider name" {

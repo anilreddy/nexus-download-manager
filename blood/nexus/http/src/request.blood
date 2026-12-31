@@ -33,7 +33,9 @@ pub struct HttpRequest {
 /// recovery path agree without coordinating.
 ///
 /// Order: source URI empty; protocol not HTTP(S); source URI scheme; scheme/protocol disagreement;
-/// missing host; empty destination; unsafe file name; non-positive expected length.
+/// missing host; empty destination; unsafe file name; non-positive expected length. The scheme
+/// rules only speak about a URI that has content, so an empty URI is reported once rather than
+/// once as empty and again as scheme-less.
 pub fn HttpRequest.issues(r: HttpRequest) -> Vec<nexus.core.EngineError> {
     let issues: Vec<nexus.core.EngineError> = Vec.new()
     if r.source_uri.len() == 0u64 {
@@ -44,11 +46,11 @@ pub fn HttpRequest.issues(r: HttpRequest) -> Vec<nexus.core.EngineError> {
             "this engine accepts only http and https requests",
         ))
     }
-    if !has_http_scheme(r.source_uri) {
+    if r.source_uri.len() > 0u64 && !has_http_scheme(r.source_uri) {
         issues.push(nexus.core.EngineError.unsupported_protocol(
             "source URI must start with http:// or https://",
         ))
-    } else {
+    } else if r.source_uri.len() > 0u64 {
         let found: nexus.core.Protocol = uri_scheme(r.source_uri)
         if found != r.protocol {
             issues.push(nexus.core.EngineError.invalid_argument(

@@ -170,24 +170,22 @@ test "validation reports every problem in one stable order" {
         expected_length: .Some(0u64),
     }
     let issues = HttpRequest.issues(broken)
-    assert issues.len() == 5u64
+    assert issues.len() == 4u64
     assert issues[0u64].code is .InvalidArgument
     assert issues[0u64].message == "source URI must not be empty"
     assert issues[1u64].code is .UnsupportedProtocol
     assert issues[1u64].message == "this engine accepts only http and https requests"
-    assert issues[2u64].code is .UnsupportedProtocol
-    assert issues[2u64].message == "source URI must start with http:// or https://"
+    assert issues[2u64].code is .InvalidArgument
+    assert issues[2u64].message == "destination directory must not be empty"
     assert issues[3u64].code is .InvalidArgument
-    assert issues[3u64].message == "destination directory must not be empty"
-    assert issues[4u64].code is .InvalidArgument
-    assert issues[4u64].message == "expected content length must be greater than zero when stated"
+    assert issues[3u64].message == "expected content length must be greater than zero when stated"
 
     // The same request produces the same verdict, every time and in the same order.
     let repeated = HttpRequest.issues(broken)
     assert repeated.len() == issues.len()
     assert repeated[0u64].describe() == issues[0u64].describe()
     assert repeated[2u64].describe() == issues[2u64].describe()
-    assert repeated[4u64].describe() == issues[4u64].describe()
+    assert repeated[3u64].describe() == issues[3u64].describe()
 }
 
 test "validate refuses with the first issue the report would print" {

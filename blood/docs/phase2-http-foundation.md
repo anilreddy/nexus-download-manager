@@ -35,6 +35,9 @@ reach a host service by accident, and the application lifecycle cannot leak into
 | 7 | a stated file name is not a plain file name | `invalid_argument` | `requested file name is not a plain file name` |
 | 8 | a stated expected length is zero | `invalid_argument` | `expected content length must be greater than zero when stated` |
 
+Rules 3–5 only speak about a URI that has content, so an empty URI is reported once rather than
+once as empty and again as scheme-less.
+
 None of these codes is retryable (`nexus.core.ErrorCode.is_retryable`), which is the point: a
 malformed request never becomes a retry loop. An omitted expected length is valid — most servers
 answer with a length, and a caller that does not know it must not be forced to guess.
