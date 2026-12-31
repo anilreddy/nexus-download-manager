@@ -1,0 +1,322 @@
+/// The in-memory storage backend: what it keeps, what it refuses, and what it never claims.
+namespace nexus.storage;
+
+/// The directory a memory test stores into, with no name fixed by the request.
+priv fn store_destination() -> nexus.http.Destination {
+    nexus.http.Destination { directory: "downloads", filename: .None }
+}
+
+/// A target for `filename` under `policy`, in the memory fixture directory.
+priv fn store_target(filename: str, policy: OverwritePolicy) -> StorageTarget {
+    StorageTarget.of(store_destination(), filename.clone(), policy)
+}
+
+/// A session for `filename` under `policy`, with nothing opened.
+priv fn store_session(filename: str, policy: OverwritePolicy) -> StorageSession {
+    StorageSession.initial(store_target(filename, policy))
+}
+
+/// One chunk carrying exactly `text`.
+priv fn stored_chunk(text: str) -> nexus.transport.BodyChunk {
+    let data: std.bytes.Bytes = std.bytes.Bytes.new()
+    std.bytes.Bytes.push_str(mut data, text)
+    nexus.transport.BodyChunk.of(0u64, data)
+}
+
+test "the memory sink opens a usable destination and names it" {
+    provide { StorageSink.Memory } {
+        let session = store_session("download-3.bin", .Refuse)
+        let opened = StorageSink.open(session)
+        assert opened.outcome is .Succeeded
+        assert opened.session.state is .Opened
+        assert StorageControl.state() is .Opened
+        assert StorageControl.filename() is .Some
+        let .Some(name) = StorageControl.filename() else { assert false }
+        assert name == "download-3.bin"
+        assert StorageControl.received_bytes() == 0u64
+        assert StorageControl.chunk_count() == 0u64
+        assert StorageControl.content() is .None
+        assert StorageResult.is_coherent(opened)
+    }
+}
+
+test "the memory sink refuses a destination the contract refuses" {
+    provide { StorageSink.Memory } {
+        let destination = nexus.http.Destination { directory: "", filename: .None }
+        let session = StorageSession.initial(StorageTarget.of(destination, "a.bin", .Refuse))
+        let refused = StorageSink.open(session)
+        assert refused.outcome is .InvalidDestination
+        assert refused.message == "destination directory must not be empty"
+        assert refused.session == session
+        assert refused.session.state is .NotOpened
+        assert StorageControl.state() is .NotOpened
+        assert StorageControl.filename() is .None
+        assert StorageResult.is_coherent(refused)
+    }
+}
+
+test "one chunk is kept with its exact bytes" {
+    provide { StorageSink.Memory } {
+        let opened = StorageSink.open(store_session("download-3.bin", .Refuse))
+        let written = StorageSink.write(opened.session, stored_chunk("abcd"))
+        assert written.outcome is .Succeeded
+        assert written.session.state is .Writing
+        assert StorageControl.state() is .Writing
+        assert StorageControl.received_bytes() == 4u64
+        assert StorageControl.chunk_count() == 1u64
+        assert StorageControl.content() is .None
+        let finished = StorageSink.finalize(written.session)
+        assert finished.outcome is .Succeeded
+        let .Some(data) = StorageControl.content() else { assert false }
+        assert std.bytes.eq(data.view_of(), b"abcd")
+    }
+}
+
+test "several chunks are kept in the order they arrived" {
+    provide { StorageSink.Memory } {
+        let opened = StorageSink.open(store_session("download-3.bin", .Refuse))
+        let one = StorageSink.write(opened.session, stored_chunk("ab"))
+        let two = StorageSink.write(one.session, stored_chunk("cd"))
+        let three = StorageSink.write(two.session, stored_chunk("ef"))
+        assert three.outcome is .Succeeded
+        let finished = StorageSink.finalize(three.session)
+        assert finished.outcome is .Succeeded
+        assert StorageControl.chunk_count() == 3u64
+        assert StorageControl.received_bytes() == 6u64
+        let .Some(data) = StorageControl.content() else { assert false }
+        assert std.bytes.eq(data.view_of(), b"abcdef")
+    }
+}
+
+test "the byte count is the sum of the accepted chunks" {
+    provide { StorageSink.Memory } {
+        let opened = StorageSink.open(store_session("download-3.bin", .Refuse))
+        assert StorageControl.received_bytes() == 0u64
+        let one = StorageSink.write(opened.session, stored_chunk("abc"))
+        assert StorageControl.received_bytes() == 3u64
+        let two = StorageSink.write(one.session, stored_chunk("de"))
+        assert StorageControl.received_bytes() == 5u64
+        let three = StorageSink.write(two.session, stored_chunk("fghij"))
+        assert three.outcome is .Succeeded
+        assert StorageControl.received_bytes() == 10u64
+        assert StorageControl.chunk_count() == 3u64
+    }
+}
+
+test "finalizing makes the content readable" {
+    provide { StorageSink.Memory } {
+        let opened = StorageSink.open(store_session("download-3.bin", .Refuse))
+        let written = StorageSink.write(opened.session, stored_chunk("abcd"))
+        assert StorageControl.content() is .None
+        let finished = StorageSink.finalize(written.session)
+        assert finished.outcome is .Succeeded
+        assert finished.session.state is .Finalized
+        assert StorageControl.state() is .Finalized
+        assert StorageControl.received_bytes() == 4u64
+        let .Some(held) = StorageControl.content() else { assert false }
+        assert std.bytes.eq(held.view_of(), b"abcd")
+        let .Some(again) = StorageControl.content() else { assert false }
+        assert std.bytes.eq(again.view_of(), b"abcd")
+    }
+}
+
+test "a write after finalization is refused and changes nothing" {
+    provide { StorageSink.Memory } {
+        let opened = StorageSink.open(store_session("download-3.bin", .Refuse))
+        let written = StorageSink.write(opened.session, stored_chunk("abcd"))
+        let finished = StorageSink.finalize(written.session)
+        let refused = StorageSink.write(finished.session, stored_chunk("ef"))
+        assert refused.outcome is .Refused
+        assert refused.message == "the destination is finalized; it accepts no further chunk"
+        assert refused.session == finished.session
+        let .Some(error) = refused.error else { assert false }
+        assert error.code is .InvalidState
+        assert StorageControl.received_bytes() == 4u64
+        assert StorageControl.chunk_count() == 1u64
+        assert StorageControl.state() is .Finalized
+        let .Some(held) = StorageControl.content() else { assert false }
+        assert std.bytes.eq(held.view_of(), b"abcd")
+        assert StorageResult.is_coherent(refused)
+    }
+}
+
+test "aborting makes the content unreadable and keeps the bytes honest" {
+    provide { StorageSink.Memory } {
+        let opened = StorageSink.open(store_session("download-3.bin", .Refuse))
+        let written = StorageSink.write(opened.session, stored_chunk("abcd"))
+        let aborted = StorageSink.abort(written.session)
+        assert aborted.outcome is .Succeeded
+        assert aborted.session.state is .Aborted
+        assert StorageControl.state() is .Aborted
+        assert StorageControl.received_bytes() == 4u64
+        assert StorageControl.chunk_count() == 1u64
+        assert StorageControl.content() is .None
+    }
+}
+
+test "a write after an abort is refused" {
+    provide { StorageSink.Memory } {
+        let opened = StorageSink.open(store_session("download-3.bin", .Refuse))
+        let written = StorageSink.write(opened.session, stored_chunk("abcd"))
+        let aborted = StorageSink.abort(written.session)
+        let refused = StorageSink.write(aborted.session, stored_chunk("ef"))
+        assert refused.outcome is .Refused
+        assert refused.message == "the destination is aborted; it accepts no further chunk"
+        assert refused.session == aborted.session
+        let abandoned = "the destination is aborted; an abandoned download cannot be finalized"
+        let finished = StorageSink.finalize(aborted.session)
+        assert finished.outcome is .Refused
+        assert finished.message == abandoned
+        assert StorageControl.received_bytes() == 4u64
+        assert StorageControl.chunk_count() == 1u64
+        assert StorageControl.content() is .None
+    }
+}
+
+test "finalizing twice answers the same thing and keeps the content" {
+    provide { StorageSink.Memory } {
+        let opened = StorageSink.open(store_session("download-3.bin", .Refuse))
+        let written = StorageSink.write(opened.session, stored_chunk("abcd"))
+        let first = StorageSink.finalize(written.session)
+        let second = StorageSink.finalize(first.session)
+        assert first == second
+        assert second.session.state is .Finalized
+        assert StorageControl.chunk_count() == 1u64
+        assert StorageControl.received_bytes() == 4u64
+        let .Some(held) = StorageControl.content() else { assert false }
+        assert std.bytes.eq(held.view_of(), b"abcd")
+    }
+}
+
+test "two scopes do not share content" {
+    let first_total = provide { StorageSink.Memory } {
+        let opened = StorageSink.open(store_session("download-3.bin", .Refuse))
+        let written = StorageSink.write(opened.session, stored_chunk("abcd"))
+        let _ = StorageSink.finalize(written.session)
+        StorageControl.received_bytes()
+    }
+    let second_total = provide { StorageSink.Memory } {
+        StorageControl.received_bytes()
+    }
+    assert first_total == 4u64
+    assert second_total == 0u64
+}
+
+test "a refused replacement keeps the finalized content" {
+    provide { StorageSink.Memory } {
+        let opened = StorageSink.open(store_session("download-3.bin", .Refuse))
+        let written = StorageSink.write(opened.session, stored_chunk("abcd"))
+        let _ = StorageSink.finalize(written.session)
+        let again = StorageSink.open(store_session("download-3.bin", .Refuse))
+        assert again.outcome is .InvalidDestination
+        assert again.message.contains("already holds download-3.bin")
+        assert again.message.contains("refuses to replace it")
+        assert again.session.state is .NotOpened
+        let .Some(error) = again.error else { assert false }
+        assert error.code is .Conflict
+        assert StorageControl.state() is .Finalized
+        assert StorageControl.received_bytes() == 4u64
+        let .Some(held) = StorageControl.content() else { assert false }
+        assert std.bytes.eq(held.view_of(), b"abcd")
+    }
+}
+
+test "a replacement drops the earlier content on purpose" {
+    provide { StorageSink.Memory } {
+        let opened = StorageSink.open(store_session("download-3.bin", .Replace))
+        let written = StorageSink.write(opened.session, stored_chunk("abcd"))
+        let _ = StorageSink.finalize(written.session)
+        let replaced = StorageSink.open(store_session("download-3.bin", .Replace))
+        assert replaced.outcome is .Succeeded
+        assert replaced.session.state is .Opened
+        assert StorageControl.state() is .Opened
+        assert StorageControl.received_bytes() == 0u64
+        assert StorageControl.chunk_count() == 0u64
+        assert StorageControl.content() is .None
+        let rewritten = StorageSink.write(replaced.session, stored_chunk("wxyz"))
+        let done = StorageSink.finalize(rewritten.session)
+        assert done.outcome is .Succeeded
+        let .Some(held) = StorageControl.content() else { assert false }
+        assert std.bytes.eq(held.view_of(), b"wxyz")
+    }
+}
+
+test "one scope stores one destination" {
+    provide { StorageSink.Memory } {
+        let opened = StorageSink.open(store_session("download-3.bin", .Replace))
+        let written = StorageSink.write(opened.session, stored_chunk("abcd"))
+        let _ = StorageSink.finalize(written.session)
+        let other = StorageSink.open(store_session("other.bin", .Replace))
+        assert other.outcome is .InvalidDestination
+        let one_scope = "this store already holds download-3.bin; one scope stores one destination"
+        assert other.message == one_scope
+        let .Some(error) = other.error else { assert false }
+        assert error.code is .Conflict
+        let .Some(name) = StorageControl.filename() else { assert false }
+        assert name == "download-3.bin"
+        assert StorageControl.received_bytes() == 4u64
+    }
+}
+
+test "storage errors are stable in the memory sink" {
+    provide { StorageSink.Memory } {
+        let session = store_session("download-3.bin", .Refuse)
+        let first = StorageSink.write(session, stored_chunk("abcd"))
+        let second = StorageSink.write(session, stored_chunk("abcd"))
+        assert first == second
+        assert first.code == "refused"
+        let .Some(error) = first.error else { assert false }
+        assert error.code is .InvalidState
+        assert error.describe().contains("invalid_state: the destination is not open")
+        assert StorageControl.received_bytes() == 0u64
+        assert StorageControl.chunk_count() == 0u64
+    }
+}
+
+test "the same operations produce the same content twice" {
+    let left = provide { StorageSink.Memory } {
+        let opened = StorageSink.open(store_session("download-3.bin", .Refuse))
+        let written = StorageSink.write(opened.session, stored_chunk("abcd"))
+        let _ = StorageSink.finalize(written.session)
+        StorageControl.received_bytes()
+    }
+    let right = provide { StorageSink.Memory } {
+        let opened = StorageSink.open(store_session("download-3.bin", .Refuse))
+        let written = StorageSink.write(opened.session, stored_chunk("abcd"))
+        let _ = StorageSink.finalize(written.session)
+        StorageControl.received_bytes()
+    }
+    assert left == right
+    assert left == 4u64
+}
+
+test "a failed destination never reports finalized content" {
+    provide { StorageSink.Memory } {
+        let opened = StorageSink.open(store_session("download-3.bin", .Refuse))
+        let written = StorageSink.write(opened.session, stored_chunk("abcd"))
+        let failure = nexus.core.EngineError.provider_fault("the store lost its bytes")
+        let failed = StorageSession.fail(written.session, .InsufficientSpace, failure)
+        assert failed.outcome is .InsufficientSpace
+        assert failed.session.state is .Failed
+        let finished = StorageSink.finalize(failed.session)
+        assert finished.outcome is .Refused
+        let lost = "the destination failed; a failed destination cannot be finalized"
+        assert finished.message == lost
+        assert finished.session.state is .Failed
+        assert StorageControl.content() is .None
+    }
+}
+
+test "reset forgets everything in the scope" {
+    provide { StorageSink.Memory } {
+        let opened = StorageSink.open(store_session("download-3.bin", .Refuse))
+        let written = StorageSink.write(opened.session, stored_chunk("abcd"))
+        let _ = StorageSink.finalize(written.session)
+        StorageControl.reset()
+        assert StorageControl.state() is .NotOpened
+        assert StorageControl.filename() is .None
+        assert StorageControl.received_bytes() == 0u64
+        assert StorageControl.chunk_count() == 0u64
+        assert StorageControl.content() is .None
+    }
+}

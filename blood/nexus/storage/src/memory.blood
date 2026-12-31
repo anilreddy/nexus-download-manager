@@ -1,0 +1,308 @@
+/// A deterministic in-memory storage backend: the contract of Phase 2.28, holding bytes and nothing else.
+///
+/// This is the first implementation of [[StorageSink]] that stores anything, and it stores that
+/// everything in memory: a scope's bytes live in a `std.bytes.Bytes` inside the layer, are readable
+/// through [[StorageControl]] while the scope lasts, and are gone when it ends. No file, no directory, no
+/// temporary file, no rename and no descriptor is created, opened or read — the package declares no
+/// capability, so the compiler is what guarantees it.
+///
+/// The lifecycle is **not** re-implemented here. Every operation asks [[StorageSession]] first and does
+/// what the contract decided: the sink answers exactly the result the contract produced, and only adds
+/// where the bytes went. That is the whole of the duplication this phase avoids — there is one rulebook,
+/// and this layer is a place to put bytes that satisfies it.
+///
+/// What it adds beyond the contract is what a storage *backend* has to answer and a contract cannot: a
+/// destination that is already occupied, which [[OverwritePolicy]] decides, and one scope's worth of
+/// isolation, so two tests never see each other's bytes.
+namespace nexus.storage;
+
+/// What one in-memory storage scope holds: one destination, its bytes, and where it is in its life.
+///
+/// The bytes are `std.bytes.Bytes` — the same representation a chunk carries — so a chunk's content
+/// arrives without a conversion and in the order it was offered. There is no second byte counter beside
+/// `data`: [[StorageControl.received_bytes]] reads the buffer's length, so a count that disagreed with the
+/// content is unrepresentable.
+priv struct MemoryStore {
+    priv state: StorageState,
+    priv filename: Option<str>,
+    priv policy: OverwritePolicy,
+    priv data: std.bytes.Bytes,
+    priv chunks: u64,
+}
+
+/// A store that holds nothing and has opened nothing.
+priv fn MemoryStore.empty() -> MemoryStore {
+    let state: StorageState = .NotOpened
+    let name: Option<str> = .None
+    MemoryStore {
+        state: state,
+        filename: name,
+        policy: .Refuse,
+        data: std.bytes.Bytes.new(),
+        chunks: 0u64,
+    }
+}
+
+/// Everything wrong with opening this store for `target`, in a stable order.
+///
+/// An empty store never objects. A store that finalized the same destination is a **replacement**: the
+/// target's [[OverwritePolicy]] decides, `Replace` dropping the earlier bytes on purpose and `Refuse`
+/// answering with `conflict`. Anything else is one destination too many — this store models one
+/// destination per `provide` scope, so a second one is refused rather than silently discarding the first.
+priv fn MemoryStore.open_issue(
+    st: MemoryStore,
+    target: StorageTarget,
+) -> Option<nexus.core.EngineError> {
+    match st.state {
+        .NotOpened => .None,
+        .Finalized => MemoryStore.replacement_issue(st, target),
+        .Opened => MemoryStore.second_destination(st),
+        .Writing => MemoryStore.second_destination(st),
+        .Aborted => MemoryStore.second_destination(st),
+        .Failed => MemoryStore.second_destination(st),
+    }
+}
+
+/// The verdict for a store that already finalized a destination.
+priv fn MemoryStore.replacement_issue(
+    st: MemoryStore,
+    target: StorageTarget,
+) -> Option<nexus.core.EngineError> {
+    match st.filename {
+        .None => .None,
+        .Some(held) => MemoryStore.decide(held, target),
+    }
+}
+
+/// The verdict for a store that finalized `held` and is asked for `target`.
+priv fn MemoryStore.decide(held: str, target: StorageTarget) -> Option<nexus.core.EngineError> {
+    if held != target.filename {
+        return .Some(one_destination_error(held))
+    }
+    if target.policy is .Refuse {
+        return .Some(occupied_error(held))
+    }
+    .None
+}
+
+/// The refusal for a store that is already holding a destination it has not finalized.
+priv fn MemoryStore.second_destination(st: MemoryStore) -> Option<nexus.core.EngineError> {
+    match st.filename {
+        .None => .None,
+        .Some(held) => .Some(one_destination_error(held)),
+    }
+}
+
+/// Starts a destination: the earlier bytes are dropped on purpose, because the contract allowed the open.
+priv fn MemoryStore.open_for(mut st: MemoryStore, target: StorageTarget) {
+    st.data.clear()
+    st.chunks = 0u64
+    let opened: StorageState = .Opened
+    st.state = opened
+    let name: Option<str> = .Some(target.filename.clone())
+    st.filename = name
+    st.policy = target.policy
+}
+
+/// Keeps one accepted chunk's bytes, in order, and counts it.
+priv fn MemoryStore.hold(mut st: MemoryStore, chunk: nexus.transport.BodyChunk) {
+    st.data.push_bytes(nexus.transport.BodyChunk.view(chunk))
+    st.chunks = st.chunks + 1u64
+    let writing: StorageState = .Writing
+    st.state = writing
+}
+
+/// Records that the destination is finished. The bytes stay exactly as they are.
+priv fn MemoryStore.finish(mut st: MemoryStore) {
+    let finalized: StorageState = .Finalized
+    st.state = finalized
+}
+
+/// Records that the destination was abandoned. Nothing is dropped, and nothing is readable either.
+priv fn MemoryStore.abandon(mut st: MemoryStore) {
+    let aborted: StorageState = .Aborted
+    st.state = aborted
+}
+
+/// Forgets everything. The scope stays usable.
+priv fn MemoryStore.forget(mut st: MemoryStore) {
+    let state: StorageState = .NotOpened
+    let name: Option<str> = .None
+    st.state = state
+    st.filename = name
+    st.policy = .Refuse
+    st.data.clear()
+    st.chunks = 0u64
+}
+
+/// The refusal a store reports when it finalized the same destination and may not replace it.
+priv fn occupied_error(filename: str) -> nexus.core.EngineError {
+    nexus.core.EngineError.conflict(
+        "the destination already holds ${filename}; this target refuses to replace it",
+    )
+}
+
+/// The refusal a store reports when it already holds a different destination.
+priv fn one_destination_error(filename: str) -> nexus.core.EngineError {
+    nexus.core.EngineError.conflict(
+        "this store already holds ${filename}; one scope stores one destination",
+    )
+}
+
+/// Reading what a [[StorageSink.Memory]] scope holds, so a test can inspect storage itself.
+///
+/// The shape is `MockControl`'s and `BodyControl`'s: the service under test answers like a port, and a
+/// separate sealed service reports what it holds. Every operation reads in-memory state; none of them
+/// opens a file, reads a clock or runs anything in the background.
+pub service StorageControl {
+    /// The finalized content, copied out, or `None` when this store holds no finalized destination.
+    ///
+    /// The copy belongs to the caller, so a test can keep it after the scope ends. `None` is the answer
+    /// for a destination that is open, still being written, aborted or failed: only a finished download
+    /// is content.
+    fn content() -> Option<std.bytes.Bytes>
+
+    /// How many bytes this store holds now — the buffer's own length, never a second counter.
+    fn received_bytes() -> u64
+
+    /// How many chunks it has accepted.
+    fn chunk_count() -> u64
+
+    /// The store's own record of its lifecycle.
+    fn state() -> StorageState
+
+    /// The destination it was opened for, when it was opened for one.
+    fn filename() -> Option<str>
+
+    /// Forgets every byte, every chunk and the destination. The scope stays usable.
+    fn reset()
+}
+
+/// The memory store's empty state, behind the lock every operation uses.
+priv fn memory_store() -> std.sync.Mutex<MemoryStore> {
+    std.sync.Mutex.new<MemoryStore>(MemoryStore.empty())
+}
+
+/// A deterministic in-memory storage backend: the contract's answers, keeping the bytes.
+///
+/// It implements [[StorageSink]] honestly — the contract decides, this layer stores — so the state a
+/// caller reads back is the state [[StorageSession]] produced, and a refused chunk is never kept. It holds
+/// no capability (`caps: []` in the package), so it cannot create, read or write a file, and it never
+/// claims durability: the bytes are in this process, in this scope, and gone when either ends.
+///
+/// Isolation: the store is constructed with the layer, so each `provide { StorageSink.Memory }` scope
+/// starts empty and dies with the block. There is no global mutable state anywhere in this package.
+pub layer StorageSink.Memory(): StorageSink, StorageControl {
+    let store: std.sync.Mutex<MemoryStore> = memory_store()
+
+    // --- StorageSink ---
+
+    fn open(session: StorageSession) -> StorageResult {
+        let checked = StorageSession.open(session)
+        if checked.outcome is .Succeeded {
+            let issue = std.sync.Mutex.with<MemoryStore, Option<nexus.core.EngineError>>(
+                store,
+                |mut st: MemoryStore| -> Option<nexus.core.EngineError> {
+                    st.open_issue(session.target)
+                },
+            )
+            match issue {
+                .None => std.sync.Mutex.with<MemoryStore, ()>(
+                    store,
+                    |mut st: MemoryStore| -> () {
+                        st.open_for(session.target)
+                    },
+                ),
+                .Some(refusal) => {
+                    return StorageResult.refused(session.clone(), .InvalidDestination, refusal)
+                }
+            }
+        }
+        checked
+    }
+
+    fn write(session: StorageSession, chunk: nexus.transport.BodyChunk) -> StorageResult {
+        let checked = StorageSession.write(session, chunk)
+        if checked.outcome is .Succeeded {
+            std.sync.Mutex.with<MemoryStore, ()>(store, |mut st: MemoryStore| -> () {
+                st.hold(chunk)
+            })
+        }
+        checked
+    }
+
+    fn finalize(session: StorageSession) -> StorageResult {
+        let checked = StorageSession.finalize(session)
+        if checked.outcome is .Succeeded {
+            std.sync.Mutex.with<MemoryStore, ()>(store, |mut st: MemoryStore| -> () {
+                st.finish()
+            })
+        }
+        checked
+    }
+
+    fn abort(session: StorageSession) -> StorageResult {
+        let checked = StorageSession.abort(session)
+        if checked.outcome is .Succeeded {
+            std.sync.Mutex.with<MemoryStore, ()>(store, |mut st: MemoryStore| -> () {
+                st.abandon()
+            })
+        }
+        checked
+    }
+
+    // --- StorageControl ---
+
+    fn content() -> Option<std.bytes.Bytes> {
+        std.sync.Mutex.with<MemoryStore, Option<std.bytes.Bytes>>(
+            store,
+            |mut st: MemoryStore| -> Option<std.bytes.Bytes> {
+                match st.state {
+                    .Finalized => {
+                        let copy: std.bytes.Bytes = std.bytes.Bytes.new()
+                        copy.push_bytes(st.data.view_of())
+                        .Some(copy)
+                    }
+                    .NotOpened => .None,
+                    .Opened => .None,
+                    .Writing => .None,
+                    .Aborted => .None,
+                    .Failed => .None,
+                }
+            },
+        )
+    }
+
+    fn received_bytes() -> u64 {
+        std.sync.Mutex.with<MemoryStore, u64>(store, |mut st: MemoryStore| -> u64 {
+            st.data.len()
+        })
+    }
+
+    fn chunk_count() -> u64 {
+        std.sync.Mutex.with<MemoryStore, u64>(store, |mut st: MemoryStore| -> u64 {
+            st.chunks
+        })
+    }
+
+    fn state() -> StorageState {
+        std.sync.Mutex.with<MemoryStore, StorageState>(store, |mut st: MemoryStore| -> StorageState {
+            st.state
+        })
+    }
+
+    fn filename() -> Option<str> {
+        std.sync.Mutex.with<MemoryStore, Option<str>>(
+            store,
+            |mut st: MemoryStore| -> Option<str> {
+                st.filename.clone()
+            },
+        )
+    }
+
+    fn reset() {
+        std.sync.Mutex.with<MemoryStore, ()>(store, |mut st: MemoryStore| -> () {
+            st.forget()
+        })
+    }
+}

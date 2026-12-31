@@ -16,12 +16,18 @@
 ///   exactly when something was refused;
 /// - `StorageSession` — the lifecycle value with its reference transitions: `open`, `write`, `finalize`,
 ///   `abort`, and the `fail` a provider reports through;
-/// - `StorageSink` — the port, with `StorageSink.Absent` as the default layer.
+/// - `StorageSink` — the port, with `StorageSink.Absent` as the default layer;
+/// - `StorageSink.Memory` with `StorageControl` — a deterministic in-memory backend, in
+///   `src/memory.blood` (Phase 2.29): it keeps the bytes the contract accepted, in the order they
+///   arrived, reports them through a sealed control service, and honours the overwrite policy. It holds
+///   no capability, so it cannot create, read or write a file, and it never claims durability.
 ///
 /// What is deliberately **not** here: no file creation, no file writing, no file reading, no directory
 /// creation, no temporary file, no atomic rename, no disk buffer, no filesystem access, no permission
-/// inspection, no free-space inspection, no platform implementation and no external library. The
-/// reference transitions are pure: they decide what the contract allows, and they change nothing else.
+/// inspection, no free-space inspection, no platform implementation, no persistent storage and no
+/// external library. The reference transitions are pure: they decide what the contract allows, and they
+/// change nothing else. The one implementation that stores anything stores it in memory, for the length
+/// of one `provide` scope.
 Package {
     name: "nexus.storage"
     caps: []

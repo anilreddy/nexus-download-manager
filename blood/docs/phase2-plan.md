@@ -190,6 +190,17 @@ cross-platform name rule, and no path is parsed or rewritten. `StorageSink` is t
 Linux, macOS or Windows will provide; today `StorageSink.Absent` refuses every operation that would need a
 file. [`phase2-storage-contract.md`](phase2-storage-contract.md) records the rules and the limits.
 
+**Phase 2.29 has landed:** the first storage implementation, in memory. `StorageSink.Memory` answers with
+the contract's own results — it re-implements no lifecycle rule, so the states, messages and error codes
+are Phase 2.28's — and only adds where the bytes went: accepted chunks are appended to a `std.bytes.Bytes`
+in arrival order, a refused one is never kept, and finalization makes the content readable through
+`StorageControl` while an abort or a failure makes it unreadable without discarding the bytes. It is also
+the first place `OverwritePolicy` does anything: a finalized destination is a `conflict` for a `Refuse`
+target, is replaced on purpose for a `Replace` one, and a second destination in the same scope is refused
+rather than silently discarding the first. Each `provide` scope is its own store, so tests never share
+bytes. [`phase2-memory-storage.md`](phase2-memory-storage.md) records the API, the accounting and the
+limits.
+
 ## 1. Goal and non-goals
 
 **Goal:** a Blood download provider that transfers real HTTP(S) bytes — single-stream and
