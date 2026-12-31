@@ -1,0 +1,172 @@
+/// Holding several downloads at once: one record type, one collection, deterministic answers.
+namespace nexus.http;
+
+/// One download as a collection holds it: what it is, where it is, and how far it has got.
+///
+/// The three parts are the phases that own them — [[DownloadMetadata]] (Phase 2.4),
+/// `nexus.core.DownloadState` (Phase 2.2) and `nexus.core.Progress` (Phase 2.3) — composed rather
+/// than restated. A record is a value: it has no identity of its own beyond its task identifier and no
+/// behaviour, so a collection can copy it, compare it and hand it back without side effects.
+@derive(std.Eq, Show)
+pub struct DownloadRecord {
+    pub metadata: DownloadMetadata,
+    pub state: nexus.core.DownloadState,
+    pub progress: nexus.core.Progress,
+}
+
+/// The record a newly registered download starts as: the state model's initial state, and progress
+/// that knows the expected total the request stated.
+///
+/// Nothing here reads a clock, a queue position or a worker, so two calls with the same metadata
+/// produce equal records.
+pub fn DownloadRecord.initial(move metadata: DownloadMetadata) -> DownloadRecord {
+    let expected: Option<u64> = metadata.request.expected_length
+    let state: nexus.core.DownloadState = nexus.core.DownloadState.initial()
+    DownloadRecord {
+        metadata: metadata,
+        state: state,
+        progress: nexus.core.Progress.initial(expected),
+    }
+}
+
+/// The identifier this record is keyed by.
+pub fn DownloadRecord.id(r: DownloadRecord) -> nexus.core.TaskId {
+    r.metadata.task_id
+}
+
+/// Every reason `r` must not be held, in a stable order.
+///
+/// The record adds no rules of its own: metadata issues come first, in Phase 2.4's documented order,
+/// then progress issues, in Phase 2.3's. The state needs no rule because `DownloadState` is a closed
+/// enum with no invalid value.
+pub fn DownloadRecord.issues(r: DownloadRecord) -> Vec<nexus.core.EngineError> {
+    let issues: Vec<nexus.core.EngineError> = Vec.new()
+    for issue in r.metadata.issues() {
+        issues.push(issue.clone())
+    }
+    for issue in r.progress.issues() {
+        issues.push(issue.clone())
+    }
+    issues
+}
+
+/// Refuses `r` with its first issue.
+pub fn DownloadRecord.validate(r: DownloadRecord) fails { nexus.core.EngineError } {
+    let issues = DownloadRecord.issues(r)
+    if issues.is_empty() {
+        return
+    }
+    let first: nexus.core.EngineError = issues[0u64].clone()
+    fail first
+}
+
+/// Downloads held in memory, keyed by their task identifier, in insertion order.
+///
+/// The collection is a **value, not a store**. `add` and `remove` return a new collection and leave
+/// the one they were given untouched, so a refused mutation cannot leave a half-applied change behind,
+/// no caller can observe another caller's writes, and there is no hidden global state anywhere in the
+/// package. The cost is a copy per mutation, which a model with no scheduling, no workers and no I/O
+/// can afford; a mutable store belongs to the phase that owns those concerns.
+///
+/// Identifiers are unique. `add` refuses a duplicate instead of overwriting, and `find` answers
+/// `Option` rather than failing, because a lookup that finds nothing is an answer, not an error. A
+/// `remove` for an identifier that is not there is a caller mistake and fails `not_found`, mirroring
+/// how the engine contract treats a command that names an unknown task.
+pub struct DownloadCollection {
+    priv records: Vec<DownloadRecord>,
+}
+
+/// A collection with no downloads in it.
+pub fn DownloadCollection.empty() -> DownloadCollection {
+    let records: Vec<DownloadRecord> = Vec.new()
+    DownloadCollection { records: records }
+}
+
+/// How many downloads the collection holds.
+pub fn DownloadCollection.count(c: DownloadCollection) -> u64 {
+    c.records.len()
+}
+
+/// Whether a download with `id` is held.
+pub fn DownloadCollection.contains(c: DownloadCollection, id: nexus.core.TaskId) -> bool {
+    DownloadCollection.index_of(c, id) is .Some(_)
+}
+
+/// The record for `id`, or `None` when no such download is held.
+///
+/// The answer is a copy of the record, so a caller cannot keep the collection open or mutate what it
+/// holds by accident.
+pub fn DownloadCollection.find(
+    c: DownloadCollection,
+    id: nexus.core.TaskId,
+) -> Option<DownloadRecord> {
+    if DownloadCollection.index_of(c, id) is .Some(at) {
+        return .Some(c.records[at].clone())
+    }
+    .None
+}
+
+/// The collection with `record` appended, or a failure explaining why it cannot be held.
+///
+/// The record is validated first with its own rules — Phase 2.4's metadata rules and Phase 2.3's
+/// progress rules — and only then is the identifier checked, so an invalid record is reported as
+/// invalid rather than as a duplicate. A duplicate identifier is `conflict`, never an overwrite.
+pub fn DownloadCollection.add(
+    c: DownloadCollection,
+    move record: DownloadRecord,
+) -> DownloadCollection fails { nexus.core.EngineError } {
+    let id: nexus.core.TaskId = record.id()
+    record.validate()?
+    if c.contains(id) {
+        let duplicate = nexus.core.EngineError.conflict(
+            "a download with this identifier is already in the collection",
+        )
+        fail duplicate
+    }
+    let grown: Vec<DownloadRecord> = Vec.new()
+    for i in 0..c.records.len() {
+        grown.push(c.records[i].clone())
+    }
+    grown.push(record)
+    DownloadCollection { records: grown }
+}
+
+/// The collection without the download named by `id`, or `not_found` when no such download is held.
+///
+/// Removal touches exactly one identifier: every other record is copied into the result in its
+/// original order, so nothing else moves, changes or disappears.
+pub fn DownloadCollection.remove(
+    c: DownloadCollection,
+    id: nexus.core.TaskId,
+) -> DownloadCollection fails { nexus.core.EngineError } {
+    match DownloadCollection.index_of(c, id) {
+        .Some(target) => {
+            let kept: Vec<DownloadRecord> = Vec.new()
+            for i in 0..c.records.len() {
+                if i != target {
+                    kept.push(c.records[i].clone())
+                }
+            }
+            DownloadCollection { records: kept }
+        }
+        .None => {
+            let missing = nexus.core.EngineError.not_found(
+                "no download with this identifier is in the collection",
+            )
+            fail missing
+        }
+    }
+}
+
+/// Where `id` sits in the collection, if it is held at all.
+///
+/// One linear scan, no ordering assumption and no hashing: the answer depends only on the records and
+/// the identifier, which is what makes every operation above deterministic.
+priv fn DownloadCollection.index_of(c: DownloadCollection, id: nexus.core.TaskId) -> Option<u64> {
+    for i in 0..c.records.len() {
+        if c.records[i].metadata.task_id == id {
+            return .Some(i)
+        }
+    }
+    .None
+}
