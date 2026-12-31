@@ -1,0 +1,88 @@
+# NEXUS Blood foundation (migration Phase 1)
+
+This directory is the Blood-native foundation for NEXUS Download Manager. It is a separate
+workspace from the Rust workspace at the repository root: nothing here is compiled into the
+shipping beta, and nothing under `crates/` has been removed, edited for Blood's benefit, or given
+a new dependency.
+
+Phase 1 answers one question honestly: **what can be built, and proven, in Blood today?** It
+builds the parts that a download manager's foundation needs and that a compiler can settle —
+models, identifiers, validation, the engine contract, the event bus, shutdown coordination, the
+log sink, configuration and the application lifecycle — and it deliberately does **not** build the
+parts that need production networking, persistence or a window, because the platform underneath
+them has not been validated for production use yet.
+
+## Packages
+
+| Package | Responsibility | Capabilities | Depends on |
+| --- | --- | --- | --- |
+| `nexus.core` | identifiers, protocol/state enums, structured errors, redaction, the create request and its validation, status/statistics snapshots, capabilities, configuration | none | — |
+| `nexus.engine` | the `DownloadEngine` service contract, command answers, shutdown reports, and two providers: the deterministic `Memory` fixture and the `Absent` default | none | `nexus.core` |
+| `nexus.runtime` | the event vocabulary, the bounded lossy event bus, shutdown coordination, the `std.Log` sink | `.Clock`, `.Stdio` | `nexus.core` |
+| `nexus.session` | the application session, `NEXUS_*` environment configuration, shared exit codes and diagnostics, and the deterministic walkthrough | `.Clock`, `.Env`, `.Stdio` | `nexus.core`, `nexus.engine`, `nexus.runtime` |
+| `nexus.app` | the foundation bootstrap program — a program root | `.Clock`, `.Env`, `.Stdio` | `nexus.core`, `nexus.session`, `nexus.runtime` |
+| `nexus.conformance` | the deterministic end-to-end program over the fixture provider — the second program root | `.Clock`, `.Env`, `.Stdio` | `nexus.core`, `nexus.engine`, `nexus.runtime`, `nexus.session` |
+
+Six packages, not ten, and two of them are program roots: a workspace lets only a member with no
+incoming `deps` edge wire host layers, so the bootstrap and the conformance program are separate
+packages over the shared `nexus.session` library. `blood/docs/phase1-storage-compatibility.md` and
+`blood/docs/phase1-desktop-ui-feasibility.md` explain why `storage`, `platform`, `ui`,
+`integration` and `benchmarks` are not members yet: Phase 1 cannot populate them without dead
+code, and an empty package is a promise the repository cannot keep. Each one lands in the phase
+that gives it a validated host capability.
+
+## Commands
+
+```sh
+blood check          # type-check every member
+blood lint           # lint every member
+blood test           # run every *_tests.blood suite
+blood run nexus.app.main          # foundation bootstrap: config → log sink → start → stop
+blood run nexus.conformance.main  # the same lifecycle over the deterministic fixture
+blood build nexus.app.main        # link the bootstrap program
+```
+
+`nexus.app.main` reports `provider=none`: Phase 1 ships no transfer provider, and saying so is
+part of the deliverable. `nexus.conformance` runs the whole provider path — create,
+start, progress, complete, shutdown — against `DownloadEngine.Memory`, which transfers nothing but
+obeys every contract rule. Neither program touches the network, the filesystem beyond standard
+error, or a database.
+
+## Status
+
+| Question | Answer |
+| --- | --- |
+| Does the code exist and is it complete? | Yes — six members, two program roots, 13 test suites |
+| Was it compiled and tested? | **Yes, on a GitHub-hosted `ubuntu-24.04` runner.** `load`, `check`, `lint`, `test` (101 tests), both programs twice byte-identically, and `build` all pass. The development container itself could not download the toolchain; `blood/docs/phase1-validation.md` records that, the three blocked paths and every step of the recorded run |
+| Was the syntax checked against the real compiler's sources? | Yes — every construct was read from the `v0.0.28` tag, and `blood/docs/phase1-validation.md` lists what is settled by that reading and what still needs a compiler |
+| Does it run in CI? | Yes — `.github/workflows/blood-ci.yml` installs the pinned toolchain, verifies it against the release's `SHA256SUMS.txt`, and runs `load`/`check`/`lint`/`test`/`run`/`build`; it fails loudly when the toolchain is missing instead of skipping, and a failing command annotates the head and tail of its own log |
+| Does it change the product? | No. Rust remains the only provider, the database is untouched, and no Rust dependency was added |
+
+## Documents
+
+- [`phase1-validation.md`](phase1-validation.md) — toolchain, what was verified, what was not, and
+  how to reproduce each check.
+- [`phase1-runtime-assessment.md`](phase1-runtime-assessment.md) — async, structured concurrency,
+  task lifecycle, cancellation, ownership, thread safety, event delivery and shutdown, with the
+  limits Phase 1 actually has.
+- [`phase1-cross-platform.md`](phase1-cross-platform.md) — verified, experimental, unsupported and
+  workaround status per host, with no unvalidated support claim.
+- [`phase1-storage-compatibility.md`](phase1-storage-compatibility.md) — the SQLite schema and the
+  no-destructive-migration rule.
+- [`phase1-desktop-ui-feasibility.md`](phase1-desktop-ui-feasibility.md) — whether a native NEXUS
+  window can be Blood, what blocks it, and why GPUI stays for now.
+- [`rust-migration-register.md`](rust-migration-register.md) — the per-component register:
+  current implementation, intended Blood replacement, required capabilities, dependencies,
+  acceptance criteria, status and retirement conditions.
+- [`phase2-plan.md`](phase2-plan.md) — the production Blood HTTP/HTTPS engine.
+
+## Invariants this phase keeps
+
+1. **No Rust was removed** and no Rust dependency was added.
+2. **No database change.** Phase 1 opens no database and contains no migration.
+3. **Events are advisory.** A snapshot is the only authoritative task state; the bus may coalesce
+   or drop, and it counts what it drops.
+4. **No simulated async.** There is no blocking call dressed up as a task, no fake progress and no
+   fabricated statistics; `nexus.engine.Memory` is labelled a fixture in its own documentation.
+5. **No invented platform support.** A host is listed as experimental until a run on that host is
+   recorded. Today exactly one is verified: `ubuntu-24.04`.

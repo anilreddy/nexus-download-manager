@@ -1,0 +1,17 @@
+/// `nexus.app`: the foundation bootstrap program.
+///
+/// It is a program root: nothing depends on it, which is what lets its `main` wire the environment,
+/// the standard stream and a live clock. Everything it drives — the session, configuration loading,
+/// the exit codes and the diagnostics — lives in `nexus.session`, and the deterministic walkthrough
+/// program is `nexus.conformance`, so this package contains only the bootstrap.
+Package {
+    name: "nexus.app"
+    entry: "nexus.app.main"
+    caps: [.Clock, .Env, .Stdio]
+    test_caps: [.Clock, .Env, .Stdio]
+    deps: [
+        Dep { name: "nexus.core", caps: [] }
+        Dep { name: "nexus.session", caps: [.Clock, .Env, .Stdio] }
+        Dep { name: "nexus.runtime", caps: [.Clock, .Stdio] }
+    ]
+}

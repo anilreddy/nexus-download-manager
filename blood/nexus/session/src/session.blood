@@ -1,0 +1,371 @@
+/// The application session: start-up validation, provider wiring, events and shutdown.
+namespace nexus.session;
+
+/// How many events the session keeps before it starts counting drops.
+pub const EVENT_QUEUE_CAPACITY: u64 = 256u64;
+
+/// How long a provider gets to settle its tasks during a graceful stop.
+pub const SHUTDOWN_DEADLINE_MS: u64 = 5_000u64;
+
+/// Where the session's own lifecycle is.
+@derive(std.Eq, std.Ord, Copy, Show)
+pub enum Phase {
+    /// Configuration is valid and nothing has been published yet.
+    Starting,
+    /// Start-up finished; commands may be issued.
+    Ready,
+    /// A stop was requested and the provider is settling.
+    Stopping,
+    /// Every participant finished and the event bus is closed.
+    Stopped,
+}
+
+/// A start-up failure with the stage it happened in.
+///
+/// A stage is a small, fixed vocabulary so a diagnostic is greppable and never contains a
+/// credential: `configuration`, `provider` or `lifecycle`.
+@derive(std.Eq, Show)
+pub struct StartupError {
+    pub stage: str,
+    pub message: str,
+}
+
+/// One diagnostic line: `stage: message`.
+pub fn StartupError.describe(e: StartupError) -> str {
+    "${e.stage}: ${e.message}"
+}
+
+/// The session that owns configuration, the event bus, the provider identity and shutdown.
+pub struct Session {
+    priv config: nexus.core.Config,
+    priv bus: nexus.runtime.Bus,
+    priv shutdown: nexus.runtime.ShutdownCoordinator,
+    priv ids: nexus.core.IdSource,
+    priv provider: Option<nexus.core.ProviderInfo>,
+    priv phase: Phase,
+    priv at_ms: u64,
+}
+
+/// Starts a session for a configuration that already passed validation, or refuses one that
+/// did not.
+///
+/// The whole configuration is checked before anything is published or initialized, so a bad
+/// setting fails start-up instead of surfacing halfway through a download.
+pub fn Session.begin(config: nexus.core.Config, at_ms: u64) -> Session fails { StartupError } {
+    let issues = nexus.core.Config.issues(config)
+    if !issues.is_empty() {
+        let first = issues[0u64].clone()
+        fail StartupError { stage: "configuration", message: first.describe() }
+    }
+    Session {
+        config: config.clone(),
+        bus: nexus.runtime.Bus.new(EVENT_QUEUE_CAPACITY),
+        shutdown: nexus.runtime.ShutdownCoordinator.new(SHUTDOWN_DEADLINE_MS),
+        ids: nexus.core.IdSource.new(),
+        provider: .None,
+        phase: .Starting,
+        at_ms,
+    }
+}
+
+/// Publishes one event and reports what the bus did with it.
+pub fn Session.publish(mut s: Session, move event: nexus.runtime.Event) -> nexus.runtime.Emit {
+    s.bus.emit(move event)
+}
+
+/// Records that start-up validation passed.
+pub fn Session.ready(mut s: Session) needs { std.Log } {
+    let stamp: u64 = s.at_ms
+    let name: str = s.config.application.name.clone()
+    s.phase = .Ready
+    s.publish(nexus.runtime.Event.new(.ApplicationStarted, stamp))
+    std.Log.info("application started", [.Str("app", name), .Uint("queue", EVENT_QUEUE_CAPACITY)])
+}
+
+/// Initializes the provider and records its identity.
+///
+/// The provider may only be initialized once, before the session is ready: initializing after
+/// work exists would mean a second identity for the same tasks. A provider that fails to
+/// initialize leaves the session in `Starting`, publishes nothing, and returns a `provider`
+/// stage failure so start-up aborts rather than running without an engine.
+pub fn Session.init_engine(
+    mut s: Session,
+) -> nexus.core.ProviderInfo needs { nexus.engine.DownloadEngine, std.Log } fails { StartupError } {
+    if !(s.phase is .Starting) {
+        fail StartupError {
+            stage: "lifecycle",
+            message: "the provider can only be initialized once, before the session is ready",
+        }
+    }
+    let initialized: Option<nexus.core.ProviderInfo> = try {
+        .Some(nexus.engine.DownloadEngine.initialize()?)
+    } catch {
+        e => {
+            std.Log.error("provider initialization failed", [.Str("code", e.code.as_str())])
+            .None
+        }
+    }
+    let .Some(info) = initialized else {
+        fail StartupError { stage: "provider", message: "the provider could not be initialized" }
+    }
+    if !info.is_compatible() {
+        fail StartupError {
+            stage: "provider",
+            message: "the provider contract version is not supported by this build",
+        }
+    }
+    let label: str = info.describe()
+    s.provider = .Some(info.clone())
+    let stamp: u64 = s.at_ms
+    s.publish(nexus.runtime.Event.labelled(.EngineInitialized, stamp, label))
+    std.Log.info("provider initialized", [.Str("provider", label)])
+    info
+}
+
+/// A registration: the identifier the session minted and the provider's answer.
+///
+/// The identifier is returned because a provider answers a create with a result, not with the
+/// task, and the caller needs both to issue the next command.
+@derive(std.Eq, Show)
+pub struct Registration {
+    pub task_id: nexus.core.TaskId,
+    pub answer: nexus.engine.CommandResult,
+}
+
+/// Registers a download without starting it.
+///
+/// An invalid request is answered with a `Rejected` result rather than a failure, so the caller
+/// has one shape to handle for every command.
+pub fn Session.open_download(
+    mut s: Session,
+    protocol: nexus.core.Protocol,
+    uri: str,
+    destination: str,
+    total_bytes: Option<u64>,
+) -> Registration needs { nexus.engine.DownloadEngine } {
+    let stamp: u64 = s.at_ms
+    let task_id = s.ids.next_task(stamp)
+    let request_id = s.ids.next_request(stamp)
+    let request = nexus.core.CreateRequest {
+        task_id,
+        request_id,
+        protocol,
+        source_uri: uri.clone(),
+        destination: destination.clone(),
+        expected_size: total_bytes,
+    }
+    let invalid: Option<nexus.core.EngineError> = try {
+        request.validate()?
+        .None
+    } catch {
+        e => .Some(e),
+    }
+    if invalid is .Some(e) {
+        return Registration {
+            task_id,
+            answer: nexus.engine.CommandResult.rejected(0u64, .Created, e),
+        }
+    }
+    let answer = nexus.engine.DownloadEngine.create_download(request)
+    if answer.is_fresh() {
+        s.publish(nexus.runtime.Event.for_task(.DownloadCreated, stamp, task_id))
+    }
+    Registration { task_id, answer }
+}
+
+/// Starts a dormant download.
+pub fn Session.start_download(
+    mut s: Session,
+    task_id: nexus.core.TaskId,
+) -> nexus.engine.CommandResult needs { nexus.engine.DownloadEngine } {
+    let request_id = s.next_request_id()
+    let answer = nexus.engine.DownloadEngine.start(task_id, request_id)
+    s.note(move answer, .DownloadStarted, task_id)
+}
+
+/// Asks a running download to pause.
+pub fn Session.pause_download(
+    mut s: Session,
+    task_id: nexus.core.TaskId,
+) -> nexus.engine.CommandResult needs { nexus.engine.DownloadEngine } {
+    let request_id = s.next_request_id()
+    let deadline: u64 = s.shutdown.deadline_ms()
+    let answer = nexus.engine.DownloadEngine.pause(task_id, request_id, deadline)
+    s.note(move answer, .DownloadPaused, task_id)
+}
+
+/// Continues a paused download, or retries a retryable failure.
+pub fn Session.resume_download(
+    mut s: Session,
+    task_id: nexus.core.TaskId,
+) -> nexus.engine.CommandResult needs { nexus.engine.DownloadEngine } {
+    let request_id = s.next_request_id()
+    let answer = nexus.engine.DownloadEngine.resume(task_id, request_id)
+    s.note(move answer, .DownloadResumed, task_id)
+}
+
+/// Cancels a download and applies the configured partial-output policy.
+pub fn Session.cancel_download(
+    mut s: Session,
+    task_id: nexus.core.TaskId,
+) -> nexus.engine.CommandResult needs { nexus.engine.DownloadEngine } {
+    let request_id = s.next_request_id()
+    let delete_partial: bool = s.config.downloads.delete_temp_on_cancel
+    let answer = nexus.engine.DownloadEngine.cancel(task_id, request_id, delete_partial)
+    s.note(move answer, .DownloadCancelled, task_id)
+}
+
+/// Reads the authoritative snapshot and publishes a progress hint while the task runs.
+pub fn Session.refresh(
+    mut s: Session,
+    task_id: nexus.core.TaskId,
+) -> nexus.core.TaskSnapshot needs { nexus.engine.DownloadEngine } fails { nexus.core.EngineError } {
+    let snapshot = nexus.engine.DownloadEngine.status(task_id)?
+    if snapshot.state is .Running {
+        let stamp: u64 = s.at_ms
+        let total: u64 = snapshot.total_bytes ?? 0u64
+        s.publish(nexus.runtime.Event.progress(task_id, stamp, snapshot.downloaded_bytes, total))
+    }
+    snapshot
+}
+
+/// Stops a session that never initialized a provider.
+pub fn Session.stop(mut s: Session) needs { std.Log } {
+    let stamp: u64 = s.at_ms
+    let _ = s.shutdown.request(.UserRequest, stamp)
+    let _ = s.shutdown.begin_drain()
+    s.phase = .Stopping
+    s.finish()
+}
+
+/// Stops a session and its provider in the order the contract requires: stop accepting work,
+/// settle every task, publish the shutdown event, then close the bus.
+pub fn Session.stop_with_engine(
+    mut s: Session,
+) -> nexus.engine.ShutdownReport needs { nexus.engine.DownloadEngine, std.Log } {
+    let stamp: u64 = s.at_ms
+    let _ = s.shutdown.request(.UserRequest, stamp)
+    let _ = s.shutdown.begin_drain()
+    s.phase = .Stopping
+    let deadline: u64 = s.shutdown.deadline_ms()
+    let report = nexus.engine.DownloadEngine.shutdown(.Graceful, deadline)
+    log_settlements(report)
+    s.finish()
+    report
+}
+
+/// How many events are waiting to be drained.
+pub fn Session.pending_events(s: Session) -> u64 {
+    s.bus.len()
+}
+
+/// Takes every published event, oldest first.
+pub fn Session.drain_events(mut s: Session) -> Vec<nexus.runtime.Event> {
+    s.bus.drain()
+}
+
+/// The current lifecycle phase.
+pub fn Session.phase(s: Session) -> Phase {
+    s.phase
+}
+
+/// The provider identity, once a provider was initialized.
+pub fn Session.provider(s: Session) -> Option<nexus.core.ProviderInfo> {
+    s.provider.clone()
+}
+
+/// The configuration the session accepted.
+pub fn Session.config(s: Session) -> nexus.core.Config {
+    s.config.clone()
+}
+
+/// How many events the bus discarded because it was full.
+pub fn Session.dropped_events(s: Session) -> u64 {
+    s.bus.dropped()
+}
+
+/// How many events the bus merged.
+pub fn Session.coalesced_events(s: Session) -> u64 {
+    s.bus.coalesced()
+}
+
+/// Whether the event bus is closed.
+pub fn Session.is_bus_closed(s: Session) -> bool {
+    s.bus.is_closed()
+}
+
+/// Publishes the transition the provider's answer names, unless the command was refused.
+priv fn Session.note(
+    mut s: Session,
+    move answer: nexus.engine.CommandResult,
+    running_kind: nexus.runtime.EventKind,
+    task_id: nexus.core.TaskId,
+) -> nexus.engine.CommandResult {
+    if !answer.is_accepted() {
+        return answer
+    }
+    let kind: nexus.runtime.EventKind = if answer.outcome is .AlreadyApplied {
+        running_kind
+    } else {
+        match answer.state {
+            .Completed => .DownloadCompleted,
+            .Failed => .DownloadFailed,
+            .Cancelled => .DownloadCancelled,
+            .Paused => .DownloadPaused,
+            .Running => running_kind,
+            .Created => running_kind,
+            .Queued => running_kind,
+            .Initializing => running_kind,
+            .Pausing => .DownloadPaused,
+            .Cancelling => .DownloadCancelled,
+        }
+    }
+    let stamp: u64 = s.at_ms
+    s.publish(nexus.runtime.Event.for_task(kind, stamp, task_id))
+    answer
+}
+
+/// The next request identifier, stamped with this session's clock reading.
+priv fn Session.next_request_id(mut s: Session) -> nexus.core.RequestId {
+    let stamp: u64 = s.at_ms
+    s.ids.next_request(stamp)
+}
+
+/// Publishes the shutdown event and closes the bus, exactly once.
+priv fn Session.finish(mut s: Session) needs { std.Log } {
+    let _ = s.shutdown.finish()
+    s.phase = .Stopped
+    let reason: str = match s.shutdown.reason() {
+        .Some(r) => r.as_str(),
+        .None => "user_request",
+    }
+    let stamp: u64 = s.at_ms
+    s.publish(nexus.runtime.Event.labelled(.ApplicationShutdown, stamp, reason))
+    s.bus.close()
+    std.Log.info("application stopped", [
+        .Str("reason", reason),
+        .Uint("dropped_events", s.bus.dropped()),
+        .Uint("coalesced_events", s.bus.coalesced()),
+    ])
+}
+
+/// Logs one line per settled task so a shutdown is auditable without a debugger.
+priv fn log_settlements(report: nexus.engine.ShutdownReport) needs { std.Log } {
+    std.Log.info("provider settled", [.Uint("tasks", report.len())])
+    for i in 0..report.len() {
+        match report.at(i) {
+            .Some(entry) => log_settlement(entry),
+            .None => {}
+        }
+    }
+}
+
+/// Logs one settled task.
+///
+/// The identifier and the settlement text are bound first: a log field holds a borrowed view, and
+/// a view of a temporary would outlive the value it points at.
+priv fn log_settlement(entry: nexus.engine.TaskSettlement) needs { std.Log } {
+    let task: str = entry.task_id.text()
+    let settlement: str = entry.settlement.as_str()
+    std.Log.info("task settled", [.Str("task", task), .Str("settlement", settlement)])
+}

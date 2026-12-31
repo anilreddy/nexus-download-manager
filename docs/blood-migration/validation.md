@@ -89,8 +89,8 @@ No Blood result is claimed. No experimental workspace is created because committ
 
 | Target | NEXUS Rust evidence | Blood evidence | Combined readiness |
 |---|---|---|---|
-| Linux x86-64 | Baseline CI passed | Official release/source exists; not executed here | Tooling proof still required |
-| Windows x86-64 | Baseline CI passed | Official release is experimental; not executed here | Experimental only |
+| Linux x86-64 | Baseline CI passed | **Executed in Phase 1**: `blood load`/`check`/`lint`/`test`/`run`/`build` pass on `ubuntu-24.04` (`blood/docs/phase1-validation.md`) | Tooling proof recorded for one host |
+| Windows x86-64 | Baseline CI passed | Official release is experimental; not executed | Experimental only |
 | macOS Intel | Baseline CI passed | Cross-compile target documented; no release host binary/no Blood CI for target | Gap requiring product decision |
 | macOS arm64 | No current NEXUS CI leg | Official release target | Both sides not yet validated together |
 | Linux arm64 | Not a current NEXUS desktop CI leg | Official release and release CI evidence | Out of current NEXUS validated matrix |

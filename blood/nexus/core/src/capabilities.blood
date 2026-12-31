@@ -1,0 +1,79 @@
+/// Provider capabilities and contract versioning.
+namespace nexus.core;
+
+/// Generation of the language-neutral contract this package implements.
+///
+/// A host rejects a provider whose major version differs; a greater minor version is
+/// backward-compatible by definition.
+pub const CONTRACT_MAJOR: u64 = 0;
+pub const CONTRACT_MINOR: u64 = 1;
+
+/// What a provider can actually do.
+///
+/// Every capability defaults to `false` so a provider opts in explicitly and an unimplemented
+/// path can never be advertised by omission. `production_tls` stays `false` until a TLS
+/// implementation is approved for production; Blood's own TLS is unaudited.
+@derive(std.Eq, Show)
+pub struct Capabilities {
+    pub http: bool = true,
+    pub https: bool = false,
+    pub bittorrent: bool = false,
+    pub durable_recovery: bool = false,
+    pub segmented_transfer: bool = false,
+    pub task_rate_limit: bool = false,
+    pub upload_statistics: bool = false,
+    pub integrity_sha256: bool = false,
+    pub production_tls: bool = false,
+    pub max_concurrent_tasks: Option<u64> = .None,
+    pub max_segments: Option<u64> = .None,
+}
+
+/// The default capability set: plain HTTP, nothing else, nothing production-ready.
+pub fn Capabilities.default() -> Capabilities {
+    Capabilities { http: true }
+}
+
+/// A provider that transfers nothing, the state of a build with no engine at all.
+pub fn Capabilities.none() -> Capabilities {
+    Capabilities { http: false }
+}
+
+/// Whether the provider implements `p`.
+pub fn Capabilities.supports(c: Capabilities, p: Protocol) -> bool {
+    match p {
+        .Http => c.http,
+        .Https => c.https,
+        .BitTorrent => c.bittorrent,
+    }
+}
+
+/// Whether this provider may be offered for real user downloads.
+///
+/// Phase 0 prohibits promoting an experimental provider, and Phase 1 adds no provider at all, so
+/// this stays a statement about capabilities rather than about a build.
+pub fn Capabilities.is_production_ready(c: Capabilities) -> bool {
+    if c.http && !c.https {
+        return true
+    }
+    c.https && c.production_tls
+}
+
+/// Identity and capabilities of one provider, reported before any task is created.
+@derive(std.Eq, Show)
+pub struct ProviderInfo {
+    pub provider_id: str,
+    pub provider_version: str,
+    pub contract_major: u64 = CONTRACT_MAJOR,
+    pub contract_minor: u64 = CONTRACT_MINOR,
+    pub capabilities: Capabilities,
+}
+
+/// Whether this build may talk to a provider that reports `p`.
+pub fn ProviderInfo.is_compatible(p: ProviderInfo) -> bool {
+    p.contract_major == CONTRACT_MAJOR
+}
+
+/// A one-line identity for diagnostics: `provider_id/version contract=major.minor`.
+pub fn ProviderInfo.describe(p: ProviderInfo) -> str {
+    "${p.provider_id}/${p.provider_version} contract=${p.contract_major}.${p.contract_minor}"
+}

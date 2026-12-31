@@ -1,0 +1,142 @@
+/// Configuration defaults and validation.
+namespace nexus.core;
+
+/// The default configuration with one section replaced.
+///
+/// Each helper takes a completely built section, so a test states the whole value it means and no
+/// test depends on a field being left over from a partly moved default.
+priv fn with_downloads(downloads: DownloadsConfig) -> Config {
+    let base = Config.default()
+    Config { downloads: downloads.clone(), ..base }
+}
+
+/// See [[with_downloads]].
+priv fn with_application(application: ApplicationConfig) -> Config {
+    let base = Config.default()
+    Config { application: application.clone(), ..base }
+}
+
+/// See [[with_downloads]].
+priv fn with_storage(storage: StorageConfig) -> Config {
+    let base = Config.default()
+    Config { storage: storage.clone(), ..base }
+}
+
+/// See [[with_downloads]].
+priv fn with_features(features: FeatureFlags) -> Config {
+    let base = Config.default()
+    Config { features, ..base }
+}
+
+test "the default configuration is valid" {
+    let config = Config.default()
+    assert Config.issues(config).is_empty()
+    Config.check(config)?
+    assert config.application.name == "NEXUS"
+    assert config.downloads.max_concurrent_downloads == 5u64
+    assert config.logging.min_level is .Info
+    assert !config.features.experimental_engine
+}
+
+test "the application name must not be empty" {
+    let config = with_application(ApplicationConfig {
+        name: "",
+        start_minimized: false,
+        launch_at_login: false,
+    })
+    let issues = Config.issues(config)
+    assert issues.len() == 1u64
+    assert issues[0u64].field == "application.name"
+}
+
+test "the concurrency ceiling is bounded and reported by field" {
+    let zero_defaults = DownloadsConfig.default()
+    let zero = with_downloads(DownloadsConfig { max_concurrent_downloads: 0u64, ..zero_defaults })
+    let issues = Config.issues(zero)
+    assert issues.len() == 1u64
+    assert issues[0u64].field == "downloads.max_concurrent_downloads"
+
+    // A struct update moves every field it does not name, so the second variant builds its own.
+    let huge_defaults = DownloadsConfig.default()
+    let huge = with_downloads(DownloadsConfig { max_concurrent_downloads: 100u64, ..huge_defaults })
+    let huge_issues = Config.issues(huge)
+    assert huge_issues.len() == 1u64
+    assert huge_issues[0u64].field == "downloads.max_concurrent_downloads"
+}
+
+test "the segment ceiling may not exceed the global connection ceiling" {
+    let defaults = DownloadsConfig.default()
+    let config = with_downloads(DownloadsConfig {
+        max_segments_per_download: 16u64,
+        max_global_connections: 8u64,
+        ..defaults
+    })
+    let issues = Config.issues(config)
+    assert issues.len() == 1u64
+    assert issues[0u64].field == "downloads.max_global_connections"
+}
+
+test "timeouts must be positive and ordered" {
+    let connect_defaults = DownloadsConfig.default()
+    let no_connect = with_downloads(DownloadsConfig { connect_timeout_ms: 0u64, ..connect_defaults })
+    let connect_issues = Config.issues(no_connect)
+    assert connect_issues.len() == 1u64
+    assert connect_issues[0u64].field == "downloads.connect_timeout_ms"
+
+    let inverted_defaults = DownloadsConfig.default()
+    let inverted = with_downloads(DownloadsConfig {
+        connect_timeout_ms: 5_000u64,
+        request_timeout_ms: 1_000u64,
+        ..inverted_defaults
+    })
+    let inverted_issues = Config.issues(inverted)
+    assert inverted_issues.len() == 1u64
+    assert inverted_issues[0u64].field == "downloads.request_timeout_ms"
+}
+
+test "the checkpoint interval is bounded" {
+    let too_often = with_storage(StorageConfig {
+        database_path: "",
+        checkpoint_interval_ms: 1u64,
+        verify_on_complete: true,
+    })
+    let interval_issues = Config.issues(too_often)
+    assert interval_issues.len() == 1u64
+    assert interval_issues[0u64].field == "storage.checkpoint_interval_ms"
+}
+
+test "a capability this build does not contain cannot be switched on" {
+    let engine = with_features(FeatureFlags { experimental_engine: true, swarm_engine: false })
+    let issues = Config.issues(engine)
+    assert issues.len() == 1u64
+    assert issues[0u64].field == "features.experimental_engine"
+
+    let swarm = with_features(FeatureFlags { experimental_engine: false, swarm_engine: true })
+    let swarm_issues = Config.issues(swarm)
+    assert swarm_issues.len() == 1u64
+    assert swarm_issues[0u64].field == "features.swarm_engine"
+}
+
+test "check reports the first issue in a stable order" {
+    let defaults = DownloadsConfig.default()
+    let broken = with_downloads(DownloadsConfig {
+        max_concurrent_downloads: 0u64,
+        connect_timeout_ms: 0u64,
+        ..defaults
+    })
+    assert Config.issues(broken).len() == 2u64
+    try {
+        broken.check()?
+        assert false
+    } catch {
+        ConfigError { field, message } => {
+            assert field == "downloads.max_concurrent_downloads"
+            assert message.len() > 0u64
+        }
+    }
+}
+
+test "a configuration issue prints as field then message" {
+    let issue = ConfigError { field: "downloads.max_retries", message: "too many" }
+    assert issue.describe() == "downloads.max_retries: too many"
+}

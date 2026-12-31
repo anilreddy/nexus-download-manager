@@ -1,0 +1,52 @@
+/// Structured failures and secret-safe log fields.
+namespace nexus.core;
+
+test "categories carry stable text" {
+    assert ErrorCode.NotFound.as_str() == "not_found"
+    assert ErrorCode.InvalidState.as_str() == "invalid_state"
+    assert ErrorCode.CheckpointCorrupt.as_str() == "checkpoint_corrupt"
+    assert ErrorCode.ProviderFault.as_str() == "provider_fault"
+}
+
+test "retryability follows the category and can be stated explicitly" {
+    assert ErrorCode.Network.is_retryable()
+    assert ErrorCode.Busy.is_retryable()
+    assert !ErrorCode.InvalidArgument.is_retryable()
+    assert !ErrorCode.SourceChanged.is_retryable()
+    let network = EngineError.new(.Network, "connection reset")
+    assert network.retryable
+    let pinned = EngineError { code: .Network, message: "peer closed", retryable: false }
+    assert !pinned.is_retryable()
+}
+
+test "constructors name the category" {
+    assert EngineError.not_found("missing").code is .NotFound
+    assert EngineError.invalid_argument("bad").code is .InvalidArgument
+    assert EngineError.provider_unavailable("absent").code is .ProviderUnavailable
+    assert EngineError.shutdown("stopping").code is .Shutdown
+    assert EngineError.internal("unexpected").code is .Internal
+}
+
+test "a described failure names its category then its message" {
+    let error = EngineError.invalid_state("task is completed")
+    assert error.describe() == "invalid_state: task is completed"
+}
+
+test "credential-bearing log keys are recognised regardless of case and shape" {
+    assert sensitive_key("authorization")
+    assert sensitive_key("Authorization")
+    assert sensitive_key("set-cookie")
+    assert sensitive_key("api_key")
+    assert sensitive_key("download.session_token")
+    assert sensitive_key("PASSWORD")
+    assert !sensitive_key("task_id")
+    assert !sensitive_key("bytes")
+    assert !sensitive_key("")
+}
+
+test "case-insensitive search does not match unrelated text" {
+    assert contains_ci("Content-Length", "content")
+    assert !contains_ci("Content-Length", "content-type")
+    assert !contains_ci("abc", "abcd")
+    assert contains_ci("abc", "")
+}

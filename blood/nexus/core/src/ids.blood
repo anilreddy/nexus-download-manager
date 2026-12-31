@@ -1,0 +1,133 @@
+/// Identifier newtypes shared by every NEXUS Blood package.
+namespace nexus.core;
+
+/// Stable identifier of one download task.
+///
+/// The canonical 8-4-4-4-12 lowercase text is the only form that crosses a boundary, so a stored
+/// or bridged identifier parses back into an equal [[TaskId]]. `std.Uuid` supplies the ordering,
+/// the canonical formatting and the strict parser; this type keeps a request identifier from
+/// being passed where a task identifier belongs.
+@derive(std.Eq, std.Ord, Copy)
+pub struct TaskId {
+    priv raw: std.Uuid,
+}
+
+/// Wraps an existing UUID as a task identifier.
+@inline
+pub fn TaskId.from_uuid(raw: std.Uuid) -> TaskId {
+    TaskId { raw }
+}
+
+/// The underlying UUID.
+@inline
+pub fn TaskId.as_uuid(id: TaskId) -> std.Uuid {
+    id.raw
+}
+
+/// Whether `id` is the all-zero UUID, which no task may use.
+@inline
+pub fn TaskId.is_nil(id: TaskId) -> bool {
+    id.raw == std.Uuid.nil()
+}
+
+/// The canonical lowercase text, e.g. `017f22e2-79b0-7cc3-98c4-dc0c0c07398f`.
+pub fn TaskId.text(id: TaskId) -> str {
+    id.raw.text()
+}
+
+/// Reads canonical text, rejecting anything else at the first byte that is wrong.
+pub fn TaskId.parse(text: str) -> TaskId fails { std.Malformed } {
+    TaskId { raw: std.Uuid.parse(text)? }
+}
+
+/// Canonical text is the identifier's `show` form, so a log line names the task exactly as a
+/// stored row does.
+impl std.Show for TaskId {
+    fn show(x: Self, mut s: str) {
+        x.raw.push_text(mut s)
+    }
+}
+
+/// Idempotency key for one engine command.
+///
+/// Replaying a command with the same `RequestId` reports `already_applied` instead of running the
+/// command twice, which is what keeps `start` from creating a second worker.
+@derive(std.Eq, std.Ord, Copy)
+pub struct RequestId {
+    priv raw: std.Uuid,
+}
+
+/// Wraps an existing UUID as a request identifier.
+@inline
+pub fn RequestId.from_uuid(raw: std.Uuid) -> RequestId {
+    RequestId { raw }
+}
+
+/// The underlying UUID.
+@inline
+pub fn RequestId.as_uuid(id: RequestId) -> std.Uuid {
+    id.raw
+}
+
+/// The canonical lowercase text.
+pub fn RequestId.text(id: RequestId) -> str {
+    id.raw.text()
+}
+
+/// Reads canonical text, rejecting anything else at the first byte that is wrong.
+pub fn RequestId.parse(text: str) -> RequestId fails { std.Malformed } {
+    RequestId { raw: std.Uuid.parse(text)? }
+}
+
+/// See [[TaskId]]: canonical text, not the derived struct form.
+impl std.Show for RequestId {
+    fn show(x: Self, mut s: str) {
+        x.raw.push_text(mut s)
+    }
+}
+
+/// Process-local source of fresh v7-shaped identifiers.
+///
+/// The caller supplies the wall-clock millisecond it read, so the source itself needs no clock
+/// and a test is deterministic. The remaining 74 random bits come from a counter, which keeps
+/// identifiers unique within one process without reading `std.sys.Random`. Cluster-unique or
+/// restart-stable identifiers belong to the storage layer, which does not exist yet: see
+/// `blood/docs/phase1-storage-compatibility.md`.
+pub struct IdSource {
+    priv counter: u64 = 0,
+}
+
+/// A source whose first minted identifier uses counter value `1`.
+pub fn IdSource.new() -> IdSource {
+    IdSource { counter: 0 }
+}
+
+/// How many identifiers this source has minted.
+pub fn IdSource.len(src: IdSource) -> u64 {
+    src.counter
+}
+
+/// The next identifier as a task identifier: `ms` is truncated to the RFC 9562 48-bit
+/// millisecond field, which is exactly the range `std.Uuid.v7_from` requires.
+pub fn IdSource.next_task(mut src: IdSource, ms: u64) -> TaskId {
+    TaskId { raw: IdSource.next_raw(mut src, ms) }
+}
+
+/// The next identifier as a request identifier.
+pub fn IdSource.next_request(mut src: IdSource, ms: u64) -> RequestId {
+    RequestId { raw: IdSource.next_raw(mut src, ms) }
+}
+
+/// Wrapping is unreachable in practice (it needs 2^64 minted identifiers); it is declared so a
+/// long-lived process traps on nothing and so no checked increment sits in the hot path.
+@overflow(wrap)
+priv fn IdSource.next_raw(mut src: IdSource, ms: u64) -> std.Uuid {
+    src.counter = src.counter + 1u64
+    let n: u64 = src.counter
+    // `rand_a` is 12 bits and `rand_b` is 62 bits, both taken from the counter so that no two
+    // identifiers from one source can collide.
+    let rand_a: u64 = n & 0xfffu64
+    let rand_b: u64 = (n >> 12u64) & std.uuid.LOW_BITS
+    let ms48: u64 = ms % 281474976710656u64
+    std.Uuid.v7_from(ms48, rand_a, rand_b)
+}

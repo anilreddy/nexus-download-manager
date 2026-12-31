@@ -1,0 +1,243 @@
+/// Application configuration: defaults, and validation of a loaded tree.
+namespace nexus.core;
+
+/// Desktop application settings.
+@derive(std.Eq, Show)
+pub struct ApplicationConfig {
+    pub name: str = "NEXUS",
+    pub start_minimized: bool = false,
+    pub launch_at_login: bool = false,
+}
+
+/// Defaults every new download inherits, mirroring the current Rust configuration so a migrated
+/// download behaves the same as it does today.
+@derive(std.Eq, Show)
+pub struct DownloadsConfig {
+    /// Empty means "use the platform-provided default directory".
+    pub default_directory: str = "",
+    pub max_concurrent_downloads: u64 = 5,
+    pub max_segments_per_download: u64 = 4,
+    pub max_global_connections: u64 = 64,
+    pub min_segment_size_bytes: u64 = 1_048_576,
+    /// Global speed cap in bytes per second; `0` is unlimited.
+    pub global_speed_limit_bps: u64 = 0,
+    /// Per-download speed cap in bytes per second; `0` is unlimited.
+    pub per_download_speed_limit_bps: u64 = 0,
+    pub connect_timeout_ms: u64 = 10_000,
+    pub request_timeout_ms: u64 = 300_000,
+    pub max_redirects: u64 = 5,
+    pub max_retries: u64 = 3,
+    pub retry_base_delay_ms: u64 = 500,
+    pub delete_temp_on_cancel: bool = true,
+    /// Interrupted downloads are restored paused at startup.
+    pub resume_on_startup: bool = true,
+}
+
+/// Where durable state will live once the storage layer is migrated.
+///
+/// Phase 1 does not open a database: these values are validated and reported, and
+/// `blood/docs/phase1-storage-compatibility.md` records the compatibility plan.
+@derive(std.Eq, Show)
+pub struct StorageConfig {
+    /// Empty means "use the platform-provided application data directory".
+    pub database_path: str = "",
+    pub checkpoint_interval_ms: u64 = 2_000,
+    pub verify_on_complete: bool = true,
+}
+
+/// Logging behaviour read by the runtime's log layer.
+///
+/// Phase 1 emits one structured `key=value` record per line on standard error. A JSONL sink is
+/// deliberately not written here: `pkg/log` already implements RFC 8259 escaping, rotation and a
+/// queue, so duplicating it would put two encoders in the product. Phase 2 adopts that package.
+@derive(std.Eq, Copy, Show)
+pub struct LoggingConfig {
+    pub min_level: std.log.Level = .Info,
+}
+
+/// Experimental switches.
+///
+/// Both switches name a capability the current build does not contain, and validation refuses to
+/// start with either enabled instead of silently ignoring it. Phase 2 relaxes
+/// `experimental_engine` when the HTTP provider is accepted; `swarm_engine` stays refused until a
+/// BitTorrent provider exists.
+@derive(std.Eq, Copy, Show)
+pub struct FeatureFlags {
+    pub experimental_engine: bool = false,
+    pub swarm_engine: bool = false,
+}
+
+/// The whole configuration tree.
+@derive(std.Eq, Show)
+pub struct Config {
+    pub application: ApplicationConfig,
+    pub downloads: DownloadsConfig,
+    pub storage: StorageConfig,
+    pub logging: LoggingConfig,
+    pub features: FeatureFlags,
+}
+
+/// One rejected configuration value, named by its dotted field path.
+@derive(std.Eq, Show)
+pub struct ConfigError {
+    pub field: str,
+    pub message: str,
+}
+
+/// Defaults for every section.
+pub fn ApplicationConfig.default() -> ApplicationConfig {
+    ApplicationConfig {
+        name: "NEXUS",
+        start_minimized: false,
+        launch_at_login: false,
+    }
+}
+
+/// Defaults for every download setting.
+pub fn DownloadsConfig.default() -> DownloadsConfig {
+    DownloadsConfig {
+        default_directory: "",
+        max_concurrent_downloads: 5,
+        max_segments_per_download: 4,
+        max_global_connections: 64,
+        min_segment_size_bytes: 1_048_576,
+        global_speed_limit_bps: 0,
+        per_download_speed_limit_bps: 0,
+        connect_timeout_ms: 10_000,
+        request_timeout_ms: 300_000,
+        max_redirects: 5,
+        max_retries: 3,
+        retry_base_delay_ms: 500,
+        delete_temp_on_cancel: true,
+        resume_on_startup: true,
+    }
+}
+
+/// Defaults for storage.
+pub fn StorageConfig.default() -> StorageConfig {
+    StorageConfig { database_path: "", checkpoint_interval_ms: 2_000, verify_on_complete: true }
+}
+
+/// Defaults for logging: `info` and above.
+pub fn LoggingConfig.default() -> LoggingConfig {
+    LoggingConfig { min_level: .Info }
+}
+
+/// No experimental capability enabled.
+pub fn FeatureFlags.default() -> FeatureFlags {
+    FeatureFlags { experimental_engine: false, swarm_engine: false }
+}
+
+/// The default configuration: every section at its documented default.
+pub fn Config.default() -> Config {
+    Config {
+        application: ApplicationConfig.default(),
+        downloads: DownloadsConfig.default(),
+        storage: StorageConfig.default(),
+        logging: LoggingConfig.default(),
+        features: FeatureFlags.default(),
+    }
+}
+
+/// Every rejected value, in a deterministic order, so a startup report names all of them at once
+/// instead of one per attempt.
+pub fn Config.issues(cfg: Config) -> Vec<ConfigError> {
+    let issues: Vec<ConfigError> = Vec.new()
+    if cfg.application.name.len() == 0u64 {
+        issues.push(ConfigError {
+            field: "application.name",
+            message: "application name must not be empty",
+        })
+    }
+    if cfg.downloads.max_concurrent_downloads == 0u64 || cfg.downloads.max_concurrent_downloads > 64u64 {
+        issues.push(ConfigError {
+            field: "downloads.max_concurrent_downloads",
+            message: "concurrent downloads must be between 1 and 64",
+        })
+    }
+    if cfg.downloads.max_segments_per_download == 0u64
+        || cfg.downloads.max_segments_per_download > MAX_CONNECTIONS
+    {
+        issues.push(ConfigError {
+            field: "downloads.max_segments_per_download",
+            message: "segments per download must be between 1 and $MAX_CONNECTIONS",
+        })
+    }
+    if cfg.downloads.max_global_connections < cfg.downloads.max_segments_per_download {
+        issues.push(ConfigError {
+            field: "downloads.max_global_connections",
+            message: "global connection ceiling must be at least the per-download segment ceiling",
+        })
+    }
+    if cfg.downloads.max_global_connections > 1024u64 {
+        issues.push(ConfigError {
+            field: "downloads.max_global_connections",
+            message: "global connection ceiling must not exceed 1024",
+        })
+    }
+    if cfg.downloads.min_segment_size_bytes == 0u64 {
+        issues.push(ConfigError {
+            field: "downloads.min_segment_size_bytes",
+            message: "minimum segment size must be greater than zero",
+        })
+    }
+    if cfg.downloads.connect_timeout_ms == 0u64 {
+        issues.push(ConfigError {
+            field: "downloads.connect_timeout_ms",
+            message: "connect timeout must be greater than zero",
+        })
+    }
+    if cfg.downloads.request_timeout_ms < cfg.downloads.connect_timeout_ms {
+        issues.push(ConfigError {
+            field: "downloads.request_timeout_ms",
+            message: "request timeout must be at least the connect timeout",
+        })
+    }
+    if cfg.downloads.max_redirects > 20u64 {
+        issues.push(ConfigError {
+            field: "downloads.max_redirects",
+            message: "redirect limit must not exceed 20",
+        })
+    }
+    if cfg.downloads.retry_base_delay_ms == 0u64 {
+        issues.push(ConfigError {
+            field: "downloads.retry_base_delay_ms",
+            message: "retry base delay must be greater than zero",
+        })
+    }
+    if cfg.storage.checkpoint_interval_ms < 250u64 || cfg.storage.checkpoint_interval_ms > 60_000u64 {
+        issues.push(ConfigError {
+            field: "storage.checkpoint_interval_ms",
+            message: "checkpoint interval must be between 250 and 60000 milliseconds",
+        })
+    }
+    if cfg.features.experimental_engine {
+        issues.push(ConfigError {
+            field: "features.experimental_engine",
+            message: "no experimental download engine is available in this build",
+        })
+    }
+    if cfg.features.swarm_engine {
+        issues.push(ConfigError {
+            field: "features.swarm_engine",
+            message: "no BitTorrent engine is available in this build",
+        })
+    }
+    issues
+}
+
+/// Fails with the first rejected value, for callers that only need to know whether the
+/// configuration is usable. [[Config.issues]] is the reporting path.
+pub fn Config.check(cfg: Config) fails { ConfigError } {
+    let issues = Config.issues(cfg)
+    if issues.is_empty() {
+        return
+    }
+    let first = issues[0u64].clone()
+    fail first
+}
+
+/// One diagnostic line: `field: message`.
+pub fn ConfigError.describe(e: ConfigError) -> str {
+    "${e.field}: ${e.message}"
+}

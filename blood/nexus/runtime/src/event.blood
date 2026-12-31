@@ -1,0 +1,125 @@
+/// The application event vocabulary.
+namespace nexus.runtime;
+
+/// One event the application or a provider publishes.
+///
+/// Events are advisory: the contract in `docs/blood-migration/engine-contract.md` says they may be
+/// coalesced or dropped, and that a snapshot is the only authoritative state. Every kind here has
+/// a matching snapshot rule, so losing one changes what the UI redraws, never what is true.
+@derive(std.Eq, std.Ord, Copy, Show)
+pub enum EventKind {
+    /// The application finished start-up validation.
+    ApplicationStarted,
+    /// A provider answered `initialize` and was accepted.
+    EngineInitialized,
+    /// A task was registered without transferring anything.
+    DownloadCreated,
+    /// A transfer was accepted.
+    DownloadStarted,
+    /// A progress hint; the newest one supersedes an older one for the same task.
+    DownloadProgress,
+    /// A pause reached a checkpoint.
+    DownloadPaused,
+    /// A transfer continued from validated bytes.
+    DownloadResumed,
+    /// A task finished successfully.
+    DownloadCompleted,
+    /// A task stopped with a failure.
+    DownloadFailed,
+    /// A task was cancelled.
+    DownloadCancelled,
+    /// The application finished its graceful shutdown.
+    ApplicationShutdown,
+}
+
+/// Stable snake_case text for diagnostics.
+pub fn EventKind.as_str(kind: EventKind) -> str {
+    match kind {
+        .ApplicationStarted => "application_started",
+        .EngineInitialized => "engine_initialized",
+        .DownloadCreated => "download_created",
+        .DownloadStarted => "download_started",
+        .DownloadProgress => "download_progress",
+        .DownloadPaused => "download_paused",
+        .DownloadResumed => "download_resumed",
+        .DownloadCompleted => "download_completed",
+        .DownloadFailed => "download_failed",
+        .DownloadCancelled => "download_cancelled",
+        .ApplicationShutdown => "application_shutdown",
+    }
+}
+
+/// Whether the event concerns one task rather than the whole application.
+pub fn EventKind.is_task_event(kind: EventKind) -> bool {
+    !(kind is .ApplicationStarted || kind is .EngineInitialized || kind is .ApplicationShutdown)
+}
+
+/// Whether the event announces a settled transition rather than a progress hint.
+///
+/// A consumer may coalesce or drop a hint; a transition is still only a prompt to read `status`.
+pub fn EventKind.is_transition(kind: EventKind) -> bool {
+    !(kind is .DownloadProgress)
+}
+
+/// One event record.
+///
+/// `label` carries the provider identity on `EngineInitialized` and a short reason on
+/// `ApplicationShutdown`. It never carries a credential: the runtime's log sink screens sensitive
+/// keys and the application passes only identifiers and categories.
+@derive(std.Eq, Show)
+pub struct Event {
+    pub kind: EventKind,
+    pub at_ms: u64,
+    pub task_id: Option<nexus.core.TaskId> = .None,
+    pub downloaded_bytes: u64 = 0,
+    pub total_bytes: u64 = 0,
+    pub label: str = "",
+}
+
+/// An application-level event.
+pub fn Event.new(kind: EventKind, at_ms: u64) -> Event {
+    Event { kind, at_ms }
+}
+
+/// An application-level event that names why it happened.
+pub fn Event.labelled(kind: EventKind, at_ms: u64, label: str) -> Event {
+    Event { kind, at_ms, label: label.clone() }
+}
+
+/// An event about one task.
+pub fn Event.for_task(kind: EventKind, at_ms: u64, task_id: nexus.core.TaskId) -> Event {
+    Event { kind, at_ms, task_id: .Some(task_id) }
+}
+
+/// A progress hint for one task.
+pub fn Event.progress(
+    task_id: nexus.core.TaskId,
+    at_ms: u64,
+    downloaded_bytes: u64,
+    total_bytes: u64,
+) -> Event {
+    Event {
+        kind: .DownloadProgress,
+        at_ms,
+        task_id: .Some(task_id),
+        downloaded_bytes,
+        total_bytes,
+    }
+}
+
+/// Whether the event concerns one task.
+pub fn Event.is_task_event(e: Event) -> bool {
+    e.kind.is_task_event()
+}
+
+/// One diagnostic line: `kind at=<ms> task=<id>` or `kind at=<ms> <label>`.
+pub fn Event.describe(e: Event) -> str {
+    let head: str = "${e.kind.as_str()} at=${e.at_ms}"
+    if e.task_id is .Some(id) {
+        return "$head task=$id"
+    }
+    if e.label.len() > 0u64 {
+        return "$head ${e.label}"
+    }
+    head
+}

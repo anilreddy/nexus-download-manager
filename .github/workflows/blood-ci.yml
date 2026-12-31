@@ -1,0 +1,204 @@
+name: Blood foundation
+
+# Blood-only checks for the migration workspace in `blood/`.
+#
+# This workflow is deliberately separate from `ci.yml`, which owns every Rust check for the
+# shipping product: no step is shared, no job is duplicated, and nothing here can turn a Rust
+# failure into a pass. It runs only for migration branches (`blood` and the `arena/*` working
+# branches), never for `main`, so a merge of the experimental tree cannot ship on a green Blood run.
+#
+# The toolchain is pinned to the exact release the workspace declares in `blood/workspace.blood`
+# and is verified against the release's own `SHA256SUMS` before use. A missing or unverifiable
+# toolchain fails the job with an annotation: this workflow never skips its checks silently.
+#
+# It has not been executed yet: no runner has run it, and the container this tree was written in
+# could not reach the release CDN (see `blood/docs/phase1-validation.md`).
+
+on:
+  push:
+    branches:
+      - blood
+      - "arena/**"
+    paths:
+      - "blood/**"
+      - ".github/workflows/blood-ci.yml"
+  pull_request:
+    paths:
+      - "blood/**"
+      - ".github/workflows/blood-ci.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: blood-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  BLOOD_VERSION: "0.0.28"
+  BLOOD_ASSET: "blood-0.0.28-linux-x86_64.tar.gz"
+  WORKSPACE_DIR: blood
+
+jobs:
+  foundation:
+    name: "Blood ${{ github.workflow }} · ubuntu-24.04"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Install the pinned Blood toolchain
+        # Fails loudly: no `continue-on-error`, no `|| true`, no fallback to an unverified binary.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          release="https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}"
+          tools="$RUNNER_TEMP/blood-toolchain"
+          mkdir -p "$tools"
+          if ! curl -fsSL --retry 3 --retry-delay 5 -o "$tools/$BLOOD_ASSET" "$release/$BLOOD_ASSET"; then
+            echo "::error title=Blood toolchain unavailable::Could not download $BLOOD_ASSET from $release."
+            echo "::error::Reproduce locally with: curl -fsSL $release/$BLOOD_ASSET | tar -xz -C ~/.local/bin"
+            exit 1
+          fi
+          if ! curl -fsSL --retry 3 --retry-delay 5 -o "$tools/SHA256SUMS.txt" "$release/SHA256SUMS.txt"; then
+            echo "::error title=Blood checksum unavailable::Could not download SHA256SUMS from $release; refusing to use an unverified compiler."
+            exit 1
+          fi
+          # Verify against the release's own manifest; `--ignore-missing` skips the platform
+          # assets this job did not download, and any checksum mismatch fails the step.
+          ( cd "$tools" && sha256sum -c --ignore-missing SHA256SUMS.txt )
+          mkdir -p "$tools/unpacked"
+          tar -xzf "$tools/$BLOOD_ASSET" -C "$tools/unpacked"
+          binary="$(find "$tools/unpacked" -maxdepth 3 -type f -name blood -perm -u+x | head -n 1)"
+          if [ -z "$binary" ]; then
+            echo "::error title=Blood binary missing::The release archive extracted, but no executable named 'blood' was found inside it."
+            find "$tools/unpacked" -maxdepth 3 -type f | head -n 20
+            exit 1
+          fi
+          mkdir -p "$HOME/.local/bin"
+          install -m 0755 "$binary" "$HOME/.local/bin/blood"
+          std_store="$(find "$tools/unpacked" -maxdepth 4 -type d -name std-store | head -n 1)"
+          if [ -z "$std_store" ]; then
+            echo "::error title=Blood standard library missing::The pinned release archive does not contain the std-store required by this compiler."
+            find "$tools/unpacked" -maxdepth 3 -type d | head -n 40
+            exit 1
+          fi
+          echo "BLOOD_STD_STORE=$std_store" >> "$GITHUB_ENV"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Confirm the toolchain before any check
+        run: |
+          set -euo pipefail
+          if ! command -v blood >/dev/null 2>&1; then
+            echo "::error title=Blood missing::The compiler is not on PATH; every Blood check below would be a false pass, so the job stops here."
+            exit 1
+          fi
+          blood --version
+
+      - name: Run the Blood checks
+        working-directory: ${{ env.WORKSPACE_DIR }}
+        # One step, one helper: every Blood command keeps its own captured log, and a failure
+        # becomes an annotation carrying the head and tail of that log. Annotations are readable
+        # from the API, so a red job explains itself even when the raw job log cannot be fetched.
+        # The first failure also attaches the CLI's own help output, so a wrong subcommand or a
+        # missing standard library is diagnosed from the run instead of guessed at.
+        run: |
+          # GitHub runs `bash -e`, which would abort on the first failing Blood command before its
+          # output could be captured. Failures are handled explicitly below instead.
+          set +e
+          set -uo pipefail
+          failures=0
+          diagnosed=0
+
+          annotate() {
+            local title="$1"
+            local body="$2"
+            local escaped
+            escaped="$(printf '%s' "$body" | sed -e 's/%/%25/g' | awk 'BEGIN { ORS = "%0A" } { print }')"
+            printf '::error title=%s::%s\n' "$title" "$escaped"
+          }
+
+          # Runs one Blood command, mirrors its output to the job log, and annotates a failure.
+          blood_step() {
+            local name="$1"
+            shift
+            printf '\n== blood %s\n' "$*"
+            : > "$name.log"
+            blood "$@" >> "$name.log" 2>&1
+            local rc=$?
+            cat "$name.log"
+            if [ "$rc" -ne 0 ]; then
+              printf '   FAILED (exit %s): %s\n' "$rc" "$name"
+              # Compiler diagnostics and test verdicts, without the surrounding source excerpts.
+              annotate "blood $*: diagnostics" "$(grep -aE '^\[(check|lint)\]|^error|^ *--> |fail cases=|assert failed|^blood ' "$name.log" | head -c 24000)"
+              annotate "blood $*: tail" "$(tail -c 3000 "$name.log")"
+              failures=$((failures + 1))
+              if [ "$diagnosed" -eq 0 ]; then
+                diagnosed=1
+                annotate "blood --help" "$(blood --help 2>&1 | head -c 6000)"
+                annotate "blood load --help" "$(blood load --help 2>&1 | head -c 6000)"
+                annotate "checks environment" "pwd=$(pwd) BLOOD_STD_STORE=${BLOOD_STD_STORE:-<unset>} entries=$(ls -A | tr '\n' ' ')"
+              fi
+            else
+              printf '   ok: %s\n' "$name"
+            fi
+            return 0
+          }
+
+          # Load the pinned workspace and the release's precompiled standard library store, then
+          # run every check the phase documents.
+          blood_step load load .
+          blood_step check check
+          blood_step lint lint
+          blood_step test test
+          blood_step bootstrap run nexus.app.main
+
+          # Phase 1 ships no transfer provider, so `main` must say so and exit 0.
+          if ! grep -q "provider=none" bootstrap.log; then
+            annotate "bootstrap did not report provider=none" "$(head -c 6000 bootstrap.log)"
+            failures=$((failures + 1))
+          fi
+          if ! grep -q "nexus: stopped" bootstrap.log; then
+            annotate "bootstrap did not finish its shutdown" "$(head -c 6000 bootstrap.log)"
+            failures=$((failures + 1))
+          fi
+
+          # The clock is fixed, ids come from a counter and the provider is in memory, so the same
+          # command must print the same bytes twice. A difference means non-determinism crept in.
+          blood_step conformance_1 run nexus.conformance.main
+          blood_step conformance_2 run nexus.conformance.main
+          if ! diff -u conformance_1.log conformance_2.log > conformance.diff; then
+            annotate "conformance output is not deterministic" "$(head -c 6000 conformance.diff)"
+            failures=$((failures + 1))
+          fi
+          if ! grep -q "events=6 dropped=0 coalesced=0" conformance_1.log; then
+            annotate "conformance event counters" "$(head -c 6000 conformance_1.log)"
+            failures=$((failures + 1))
+          fi
+          if ! grep -q "step=complete applied state=completed" conformance_1.log; then
+            annotate "conformance did not complete its fixture download" "$(head -c 6000 conformance_1.log)"
+            failures=$((failures + 1))
+          fi
+
+          blood_step build build nexus.app.main
+
+          if [ "$failures" -ne 0 ]; then
+            printf '::error title=Blood foundation::%s Blood check(s) failed. This job is red on purpose: passing checks are not claimed to cover the failing ones.\n' "$failures"
+            exit 1
+          fi
+          printf '::notice::Blood: load, check, lint, test, bootstrap, deterministic conformance and build all passed on ubuntu-24.04.\n'
+
+      - name: Report the outcome
+        if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          if [ "$JOB_STATUS" = "success" ]; then
+            echo "::notice::Blood: toolchain verification, check, lint, test, bootstrap, conformance and build all passed on ubuntu-24.04."
+          else
+            echo "::error::Blood foundation job did not complete successfully; inspect the failed step above. No claim is made that later checks ran."
+          fi
+          echo "Rust checks live in ci.yml and were not modified by this workflow."
