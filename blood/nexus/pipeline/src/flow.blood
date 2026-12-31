@@ -375,7 +375,7 @@ priv struct PipelineRun {
 
 /// A run that has just opened its destination and received nothing.
 priv fn PipelineRun.begin(
-    open: nexus.storage.StorageResult,
+    move open: nexus.storage.StorageResult,
     expected: Option<u64>,
 ) -> PipelineRun {
     let stream = nexus.transport.BodyStream.initial(expected)
@@ -663,7 +663,7 @@ fn response_carried(
 ///
 /// The defensive value is `invalid_state` and not retryable: a component that reports a stop without an
 /// error has broken a contract, and repeating the run cannot mend it.
-fn carried_failure(carried: Option<nexus.core.EngineError>) -> nexus.core.EngineError {
+fn carried_failure(move carried: Option<nexus.core.EngineError>) -> nexus.core.EngineError {
     match carried {
         .Some(failure) => failure,
         .None => nexus.core.EngineError.invalid_state(
