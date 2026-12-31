@@ -1,0 +1,101 @@
+# Phase 2.1 — the HTTP engine foundation
+
+Phase 2.1 is the smallest honest increment towards a production HTTP/HTTPS engine: the request
+contract, its deterministic validation, and the provider's capability declaration. **It transports
+nothing.** No socket is opened, no TLS is negotiated, no file is created, no byte is requested, and
+no worker is started. Everything below is a statement about shape and policy, testable off-line.
+
+The phase plan it belongs to is [`phase2-plan.md`](phase2-plan.md); this document is the record of
+what Phase 2.1 actually shipped.
+
+## 1. What exists
+
+| Concern | Where | Notes |
+| --- | --- | --- |
+| Request model | `nexus.http.HttpRequest` | protocol, source URI, destination, optional expected length. Immutable: no command mutates a request, a command carries it |
+| Destination | `nexus.http.Destination` | a directory and an optional file name; a stated name is checked with Phase 1's `nexus.core.is_safe_filename` |
+| Validation | `HttpRequest.issues`, `HttpRequest.validate` | pure, total and ordered; `issues` reports everything, `validate` fails with the first |
+| Provider declaration | `nexus.http.HttpCapabilities` | identity, per-protocol support, resume, range requests, concurrent ceiling |
+| Honesty rule | `nexus.http.CapabilityLevel` | `Unsupported` / `Declared` / `Verified`; only `Verified` becomes a claim |
+| Reused Phase 1 types | `nexus.core.Protocol`, `nexus.core.EngineError`, `nexus.core.ErrorCode`, `nexus.core.Capabilities`, `nexus.core.ProviderInfo`, `nexus.core.is_safe_filename` | no second error model, no second protocol enum, no second capability struct |
+
+The package declares **no capability** and depends only on `nexus.core`, so the HTTP contract cannot
+reach a host service by accident, and the application lifecycle cannot leak into it.
+
+## 2. Validation rules, in the order `issues` reports them
+
+| # | Rule | Code | Message |
+| --- | --- | --- | --- |
+| 1 | the source URI is empty | `invalid_argument` | `source URI must not be empty` |
+| 2 | the selected protocol is not HTTP(S) — e.g. BitTorrent | `unsupported_protocol` | `this engine accepts only http and https requests` |
+| 3 | the URI does not start with `http://` or `https://` | `unsupported_protocol` | `source URI must start with http:// or https://` |
+| 4 | the URI scheme disagrees with the selected protocol | `invalid_argument` | `protocol does not match the source URI scheme` |
+| 5 | the URI has nothing after its scheme | `invalid_argument` | `source URI must name a host` |
+| 6 | the destination directory is empty | `invalid_argument` | `destination directory must not be empty` |
+| 7 | a stated file name is not a plain file name | `invalid_argument` | `requested file name is not a plain file name` |
+| 8 | a stated expected length is zero | `invalid_argument` | `expected content length must be greater than zero when stated` |
+
+Rules 3–5 only speak about a URI that has content, so an empty URI is reported once rather than
+once as empty and again as scheme-less.
+
+None of these codes is retryable (`nexus.core.ErrorCode.is_retryable`), which is the point: a
+malformed request never becomes a retry loop. An omitted expected length is valid — most servers
+answer with a length, and a caller that does not know it must not be forced to guess.
+
+HTTPS is *well-formed* here and **not** supported: rule 3 accepts the scheme, and the capability
+declaration keeps `https` at `declared`, because Blood's TLS is unaudited and Phase 0 forbids it
+carrying production traffic.
+
+## 3. The capability declaration
+
+`HttpCapabilities.declared()` is the Phase 2.1 statement: provider `nexus.http`, version
+`phase-2.1`, and `http`, `https`, `resume`, `range_requests` all at `declared` — designed and named,
+not implemented. `HttpCapabilities.describe()` prints it as one line:
+
+```
+nexus.http/phase-2.1 http=declared https=declared resume=declared range=declared max_concurrent=5
+```
+
+`provider_info()` maps a level to the engine contract's `nexus.core.ProviderInfo` and turns only
+`verified` into a claimed capability. In Phase 2.1 nothing is verified, so the resulting provider
+information claims no transport at all — the session would see a provider that admits it cannot
+transfer, instead of one that promises and fails.
+
+Two consistency rules are enforced on the declaration itself:
+
+- `https = verified` is refused with `tls` — no approved TLS implementation exists.
+- `resume` may not be declared while `range_requests` is `unsupported`: resuming an interrupted
+  HTTP transfer *is* a range request.
+
+And the ceiling is bounded to 1…`MAX_CONCURRENT_DOWNLOADS` (5), the same number the application
+configuration starts at, so a provider cannot declare more than the configuration ships with.
+
+## 4. Tests
+
+`nexus/http/src/request_tests.blood` (12 cases) and `nexus/http/src/capabilities_tests.blood` (10
+cases) — twenty-two focused cases in the Phase 1 style (`test "…" { … }`, sibling file, no host
+services). The workspace now runs 123:
+
+- a complete HTTP request validates, and a complete HTTPS request validates;
+- an empty source URI, a non-HTTP scheme, a BitTorrent request (protocol rule *and* scheme rule), a
+  protocol/scheme disagreement and a hostless URI are each rejected with their named error;
+- an empty destination and an unsafe file name are rejected, a plain name and an omitted name are
+  accepted;
+- an omitted expected length is accepted, a zero length is rejected;
+- a request with five separate faults reports all five, in the documented order, twice in a row
+  identically;
+- `validate` fails with the first issue the report would print, non-retryable;
+- the declaration claims nothing, is per-protocol (`BitTorrent` is `unsupported`), describes itself,
+  passes its own validation, refuses verified HTTPS, refuses resume-without-range, bounds the
+  ceiling and refuses an empty identity;
+- a fully verified declaration does become a claimed capability.
+
+## 5. What this phase deliberately does not do
+
+No TCP, no TLS, no HTTP client or server, no request execution, no file or partial-file writes, no
+range execution, no workers or concurrency, no retries, no redirects, no cookies or authentication,
+no database, no UI, no torrent code, no platform integration, no fetched package and no Rust change.
+
+The next increment (2.2) is the transport assessment and a request executor behind the Phase 1
+`DownloadEngine` contract; nothing in `nexus.http` needs to be redesigned for it, which is the only
+claim this phase makes about the future.

@@ -1,0 +1,134 @@
+/// The HTTP download request and its deterministic validation.
+namespace nexus.http;
+
+/// Where a finished file goes: a directory, and optionally the name to write inside it.
+///
+/// The name is optional because the provider derives it from the response (or the request URI)
+/// once it is allowed to speak HTTP. A name that *is* stated is checked here, so no provider can
+/// be handed a path that becomes something else on another platform.
+@derive(std.Eq, Show)
+pub struct Destination {
+    pub directory: str,
+    pub filename: Option<str> = .None,
+}
+
+/// One HTTP(S) download request.
+///
+/// Deliberately small and immutable: the source, where the bytes belong, what the caller expects
+/// to receive, and which protocol it means to speak. Queue position, retry policy, scheduling and
+/// everything else the application decides stay out of the request, so a provider never has to
+/// re-interpret product policy.
+@derive(std.Eq, Show)
+pub struct HttpRequest {
+    pub protocol: nexus.core.Protocol,
+    pub source_uri: str,
+    pub destination: Destination,
+    pub expected_length: Option<u64> = .None,
+}
+
+/// Every reason `r` must not be accepted, in a stable order, and nothing else.
+///
+/// Validation is pure and total: no network, no file, no clock, no configuration. The same request
+/// therefore always produces the same verdict, which is what lets the UI, the provider and the
+/// recovery path agree without coordinating.
+///
+/// Order: source URI empty; protocol not HTTP(S); source URI scheme; scheme/protocol disagreement;
+/// missing host; empty destination; unsafe file name; non-positive expected length. The scheme
+/// rules only speak about a URI that has content, so an empty URI is reported once rather than
+/// once as empty and again as scheme-less.
+pub fn HttpRequest.issues(r: HttpRequest) -> Vec<nexus.core.EngineError> {
+    let issues: Vec<nexus.core.EngineError> = Vec.new()
+    if r.source_uri.len() == 0u64 {
+        issues.push(nexus.core.EngineError.invalid_argument("source URI must not be empty"))
+    }
+    if !is_http_protocol(r.protocol) {
+        issues.push(nexus.core.EngineError.unsupported_protocol(
+            "this engine accepts only http and https requests",
+        ))
+    }
+    if r.source_uri.len() > 0u64 && !has_http_scheme(r.source_uri) {
+        issues.push(nexus.core.EngineError.unsupported_protocol(
+            "source URI must start with http:// or https://",
+        ))
+    } else if r.source_uri.len() > 0u64 {
+        let found: nexus.core.Protocol = uri_scheme(r.source_uri)
+        if found != r.protocol {
+            issues.push(nexus.core.EngineError.invalid_argument(
+                "protocol does not match the source URI scheme",
+            ))
+        }
+        if authority_len(r.source_uri, found) == 0u64 {
+            issues.push(nexus.core.EngineError.invalid_argument("source URI must name a host"))
+        }
+    }
+    if r.destination.directory.len() == 0u64 {
+        issues.push(nexus.core.EngineError.invalid_argument(
+            "destination directory must not be empty",
+        ))
+    }
+    if r.destination.filename is .Some(name) {
+        if !nexus.core.is_safe_filename(name) {
+            issues.push(nexus.core.EngineError.invalid_argument(
+                "requested file name is not a plain file name",
+            ))
+        }
+    }
+    if r.expected_length is .Some(size) {
+        if size == 0u64 {
+            issues.push(nexus.core.EngineError.invalid_argument(
+                "expected content length must be greater than zero when stated",
+            ))
+        }
+    }
+    issues
+}
+
+/// Refuses `r` with its first issue.
+///
+/// The single-verdict form of [[HttpRequest.issues]], for callers that only need to know whether
+/// they may proceed. It fails with the same value the report would print first.
+pub fn HttpRequest.validate(r: HttpRequest) fails { nexus.core.EngineError } {
+    let issues = HttpRequest.issues(r)
+    if issues.is_empty() {
+        return
+    }
+    let first: nexus.core.EngineError = issues[0u64].clone()
+    fail first
+}
+
+/// Whether this request is an HTTP(S) transfer.
+pub fn HttpRequest.is_http(r: HttpRequest) -> bool {
+    is_http_protocol(r.protocol)
+}
+
+/// Whether `p` is one of the two protocols this package models.
+fn is_http_protocol(p: nexus.core.Protocol) -> bool {
+    p is .Http || p is .Https
+}
+
+/// Whether `uri` starts with one of the two schemes this package models.
+fn has_http_scheme(uri: str) -> bool {
+    uri.starts_with("http://") || uri.starts_with("https://")
+}
+
+/// The protocol `uri`'s scheme names. Only called once [[has_http_scheme]] accepted the URI.
+fn uri_scheme(uri: str) -> nexus.core.Protocol {
+    if uri.starts_with("https://") {
+        .Https
+    } else {
+        .Http
+    }
+}
+
+/// How many bytes `uri` has after its scheme, which is its authority and path.
+fn authority_len(uri: str, p: nexus.core.Protocol) -> u64 {
+    let prefix: u64 = match p {
+        .Http => 7u64,
+        .Https => 8u64,
+        .BitTorrent => 8u64,
+    }
+    if uri.len() <= prefix {
+        return 0u64
+    }
+    uri.len() - prefix
+}

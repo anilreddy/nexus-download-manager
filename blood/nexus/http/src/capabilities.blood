@@ -1,0 +1,141 @@
+/// What an HTTP provider declares about itself, before it has transported anything.
+namespace nexus.http;
+
+/// How far a claimed capability has actually been taken.
+///
+/// Three states, not a boolean, because Phase 2.1 must be able to say "this is the plan" without
+/// saying "this works". A caller may only act on [[is_claimable]].
+@derive(std.Eq, std.Ord, Copy, Show)
+pub enum CapabilityLevel {
+    /// Not offered at all.
+    Unsupported,
+    /// Designed and named for the phase that follows; not implemented, and never to be reported
+    /// as supported to a caller.
+    Declared,
+    /// Implemented and covered by a test that exercises it.
+    Verified,
+}
+
+/// Stable snake_case text used in diagnostics.
+pub fn CapabilityLevel.as_str(level: CapabilityLevel) -> str {
+    match level {
+        .Unsupported => "unsupported",
+        .Declared => "declared",
+        .Verified => "verified",
+    }
+}
+
+/// Whether a caller may rely on the capability. Only `verified` counts.
+pub fn CapabilityLevel.is_claimable(level: CapabilityLevel) -> bool {
+    level is .Verified
+}
+
+/// The concurrent-download ceiling an HTTP provider admits to.
+///
+/// It matches the application's default `downloads.max_concurrent_downloads`, so a provider can
+/// never declare a ceiling the configuration does not also start at.
+pub const MAX_CONCURRENT_DOWNLOADS: u64 = 5;
+
+/// The HTTP provider's identity and capability declaration.
+///
+/// Every level defaults to `Declared`, which is exactly the Phase 2.1 state: the contract exists
+/// and nothing has been transported. [[HttpCapabilities.provider_info]] refuses to turn a
+/// declaration into a claimed capability, so an unimplemented path cannot be advertised by
+/// accident.
+@derive(std.Eq, Show)
+pub struct HttpCapabilities {
+    pub provider_id: str,
+    pub provider_version: str,
+    pub http: CapabilityLevel = .Declared,
+    pub https: CapabilityLevel = .Declared,
+    pub resume: CapabilityLevel = .Declared,
+    pub range_requests: CapabilityLevel = .Declared,
+    pub max_concurrent_downloads: u64 = MAX_CONCURRENT_DOWNLOADS,
+}
+
+/// The Phase 2.1 declaration: the identity, and nothing claimed as working.
+pub fn HttpCapabilities.declared() -> HttpCapabilities {
+    HttpCapabilities { provider_id: "nexus.http", provider_version: "phase-2.1" }
+}
+
+/// The level declared for `p`.
+///
+/// BitTorrent is not this provider's business and is always `Unsupported`, so selecting an engine
+/// by protocol stays a decision about declarations rather than about provider names.
+pub fn HttpCapabilities.supports_protocol(
+    c: HttpCapabilities,
+    p: nexus.core.Protocol,
+) -> CapabilityLevel {
+    match p {
+        .Http => c.http,
+        .Https => c.https,
+        .BitTorrent => .Unsupported,
+    }
+}
+
+/// One diagnostic line: `provider/version http=… https=… resume=… range=… max_concurrent=…`.
+pub fn HttpCapabilities.describe(c: HttpCapabilities) -> str {
+    "${c.provider_id}/${c.provider_version} http=${c.http.as_str()} https=${c.https.as_str()} resume=${c.resume.as_str()} range=${c.range_requests.as_str()} max_concurrent=${c.max_concurrent_downloads}"
+}
+
+/// Every reason `c` is not a declaration this build may report, in a stable order.
+///
+/// Order: empty identity; empty version; concurrent ceiling out of range; verified HTTPS without an
+/// approved TLS implementation; resume declared without range requests.
+pub fn HttpCapabilities.issues(c: HttpCapabilities) -> Vec<nexus.core.EngineError> {
+    let issues: Vec<nexus.core.EngineError> = Vec.new()
+    if c.provider_id.len() == 0u64 {
+        issues.push(nexus.core.EngineError.invalid_argument("provider identity must not be empty"))
+    }
+    if c.provider_version.len() == 0u64 {
+        issues.push(nexus.core.EngineError.invalid_argument("provider version must not be empty"))
+    }
+    if c.max_concurrent_downloads == 0u64 || c.max_concurrent_downloads > MAX_CONCURRENT_DOWNLOADS {
+        issues.push(nexus.core.EngineError.invalid_argument(
+            "concurrent download ceiling must be between 1 and $MAX_CONCURRENT_DOWNLOADS",
+        ))
+    }
+    if c.https is .Verified {
+        issues.push(nexus.core.EngineError.new(
+            .Tls,
+            "https cannot be declared verified without an approved TLS implementation",
+        ))
+    }
+    if !(c.resume is .Unsupported) && c.range_requests is .Unsupported {
+        issues.push(nexus.core.EngineError.invalid_argument(
+            "resume requires the range-request capability",
+        ))
+    }
+    issues
+}
+
+/// Refuses `c` with its first issue.
+pub fn HttpCapabilities.validate(c: HttpCapabilities) fails { nexus.core.EngineError } {
+    let issues = HttpCapabilities.issues(c)
+    if issues.is_empty() {
+        return
+    }
+    let first: nexus.core.EngineError = issues[0u64].clone()
+    fail first
+}
+
+/// This declaration as the engine contract's [[nexus.core.ProviderInfo]].
+///
+/// Only a `verified` level becomes a claimed capability. In Phase 2.1 nothing is verified, so the
+/// resulting provider information claims no transport at all — which is what the session sees if it
+/// ever asks this provider who it is.
+pub fn HttpCapabilities.provider_info(c: HttpCapabilities) -> nexus.core.ProviderInfo {
+    let http: bool = c.http.is_claimable()
+    let https: bool = c.https.is_claimable()
+    nexus.core.ProviderInfo {
+        provider_id: c.provider_id.clone(),
+        provider_version: c.provider_version.clone(),
+        capabilities: nexus.core.Capabilities {
+            http,
+            https,
+            durable_recovery: c.resume.is_claimable(),
+            segmented_transfer: c.range_requests.is_claimable(),
+            max_concurrent_tasks: .Some(c.max_concurrent_downloads),
+        },
+    }
+}
