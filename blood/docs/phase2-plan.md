@@ -42,6 +42,12 @@ leaves to a future priority-ordering phase.
 were. Still no scheduler: the view is a question, not a policy. [`phase2-priority-ordering.md`]
 (phase2-priority-ordering.md) records the guarantees.
 
+**Phase 2.9 has landed:** `cancel` — a domain-level state transition to `Cancelled`, decided by Phase
+2.2's own transition table, preserving metadata, priority, progress and queue position, and refusing
+terminal states with `invalid_state`. No socket, worker, thread or file is touched.
+[`phase2-cancellation-model.md`](phase2-cancellation-model.md) records the rules and the
+already-cancelled answer.
+
 ## 1. Goal and non-goals
 
 **Goal:** a Blood download provider that transfers real HTTP(S) bytes — single-stream and

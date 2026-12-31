@@ -1,0 +1,201 @@
+/// Cancellation: which states may move to `Cancelled`, what a refusal looks like, and what an
+/// accepted cancellation must leave alone.
+namespace nexus.http;
+
+/// `queue` with one more record of `ordinal` in `state` and at the given priority.
+priv fn in_state(
+    queue: DownloadCollection,
+    ordinal: u64,
+    state: nexus.core.DownloadState,
+    priority: Priority,
+) -> DownloadCollection {
+    let base = record_of(ordinal, "record")
+    let record = DownloadRecord { state: state, priority: priority, ..base }
+    try {
+        queue.add(record)?
+    } catch {
+        nexus.core.EngineError { .. } => queue,
+    }
+}
+
+/// `queue` with one more record of `ordinal`, downloading at `received` of `expected` bytes.
+priv fn downloading_at(
+    queue: DownloadCollection,
+    ordinal: u64,
+    received: u64,
+    expected: u64,
+) -> DownloadCollection {
+    let base = record_of(ordinal, "record")
+    let record = DownloadRecord {
+        state: .Downloading,
+        progress: nexus.core.Progress { received: received, expected: .Some(expected) },
+        ..base
+    }
+    try {
+        queue.add(record)?
+    } catch {
+        nexus.core.EngineError { .. } => queue,
+    }
+}
+
+/// The collection `c` with `id` cancelled, or `None` when the cancellation was refused.
+priv fn cancelled(c: DownloadCollection, id: nexus.core.TaskId) -> Option<DownloadCollection> {
+    try {
+        .Some(c.cancel(id)?)
+    } catch {
+        nexus.core.EngineError { .. } => .None,
+    }
+}
+
+/// The failure `cancel` produced, or `None` when it accepted the cancellation.
+priv fn cancel_refusal(c: DownloadCollection, id: nexus.core.TaskId) -> Option<nexus.core.EngineError> {
+    try {
+        let _ = c.cancel(id)?
+        .None
+    } catch {
+        e => .Some(e),
+    }
+}
+
+/// Whether `id` is held and sits in `state`.
+priv fn holds_state(
+    c: DownloadCollection,
+    id: nexus.core.TaskId,
+    state: nexus.core.DownloadState,
+) -> bool {
+    match c.find(id) {
+        .Some(record) => record.state == state,
+        .None => false,
+    }
+}
+
+test "a queued record can be cancelled" {
+    let .Some(queue) = added(DownloadCollection.empty(), record_of(1u64, "queued")) else { assert false }
+    assert holds_state(queue, task_id_of(1u64), .Queued)
+    let .Some(after) = cancelled(queue, task_id_of(1u64)) else { assert false }
+    assert holds_state(after, task_id_of(1u64), .Cancelled)
+    assert after.count() == 1u64
+}
+
+test "a preparing record can be cancelled" {
+    let start = DownloadCollection.empty()
+    let queue = in_state(start, 1u64, .Preparing, .Normal)
+    let .Some(after) = cancelled(queue, task_id_of(1u64)) else { assert false }
+    assert holds_state(after, task_id_of(1u64), .Cancelled)
+}
+
+test "a downloading record can be cancelled" {
+    let start = DownloadCollection.empty()
+    let queue = downloading_at(start, 1u64, 400u64, 1_000u64)
+    let .Some(after) = cancelled(queue, task_id_of(1u64)) else { assert false }
+    assert holds_state(after, task_id_of(1u64), .Cancelled)
+}
+
+test "a paused record can be cancelled" {
+    let start = DownloadCollection.empty()
+    let queue = in_state(start, 1u64, .Paused, .Normal)
+    let .Some(after) = cancelled(queue, task_id_of(1u64)) else { assert false }
+    assert holds_state(after, task_id_of(1u64), .Cancelled)
+}
+
+test "a completed record cannot be cancelled" {
+    let start = DownloadCollection.empty()
+    let queue = in_state(start, 1u64, .Completed, .Normal)
+    let .Some(e) = cancel_refusal(queue, task_id_of(1u64)) else { assert false }
+    assert e.code is .InvalidState
+    assert !e.retryable
+    assert e.message == "completed is terminal and cannot become cancelled"
+    assert e.describe() == "invalid_state: completed is terminal and cannot become cancelled"
+    assert holds_state(queue, task_id_of(1u64), .Completed)
+}
+
+test "a failed record cannot be cancelled" {
+    let start = DownloadCollection.empty()
+    let queue = in_state(start, 1u64, .Failed, .Normal)
+    let .Some(e) = cancel_refusal(queue, task_id_of(1u64)) else { assert false }
+    assert e.code is .InvalidState
+    assert e.message == "failed is terminal and cannot become cancelled"
+    assert holds_state(queue, task_id_of(1u64), .Failed)
+}
+
+test "cancelling twice is refused the second time" {
+    let .Some(queue) = added(DownloadCollection.empty(), record_of(1u64, "queued")) else { assert false }
+    let .Some(once) = cancelled(queue, task_id_of(1u64)) else { assert false }
+    assert holds_state(once, task_id_of(1u64), .Cancelled)
+    let .Some(e) = cancel_refusal(once, task_id_of(1u64)) else { assert false }
+    assert e.code is .InvalidState
+    assert !e.retryable
+    assert e.message == "cancelled is terminal and cannot become cancelled"
+    assert once.count() == 1u64
+}
+
+test "cancelling a missing record fails not_found" {
+    let queue = queue_of_three()
+    let .Some(e) = cancel_refusal(queue, task_id_of(9u64)) else { assert false }
+    assert e.code is .NotFound
+    assert !e.retryable
+    assert e.message == "no download with this identifier is in the collection"
+    assert e.describe() == "not_found: no download with this identifier is in the collection"
+    assert queue.count() == 3u64
+}
+
+test "cancelling one record leaves the others untouched" {
+    let start = queue_of_three()
+    let .Some(queue) = priority_set(start, task_id_of(3u64), .High) else { assert false }
+    let .Some(after) = cancelled(queue, task_id_of(2u64)) else { assert false }
+    assert holds_state(after, task_id_of(2u64), .Cancelled)
+    assert holds_state(after, task_id_of(1u64), .Queued)
+    assert holds_state(after, task_id_of(3u64), .Queued)
+    let .Some(third) = after.find(task_id_of(3u64)) else { assert false }
+    assert third.priority is .High
+    assert after.count() == 3u64
+}
+
+test "cancellation keeps metadata priority and progress" {
+    let base = record_of(1u64, "big")
+    let record = DownloadRecord {
+        state: .Downloading,
+        priority: .High,
+        progress: nexus.core.Progress { received: 400u64, expected: .Some(1_000u64) },
+        ..base
+    }
+    let .Some(queue) = added(DownloadCollection.empty(), record) else { assert false }
+    let .Some(after) = cancelled(queue, task_id_of(1u64)) else { assert false }
+    let .Some(held) = after.find(task_id_of(1u64)) else { assert false }
+    assert held.state is .Cancelled
+    assert held.priority is .High
+    assert held.id() == task_id_of(1u64)
+    assert held.metadata.task_id == task_id_of(1u64)
+    assert held.metadata.display_name == "big"
+    assert held.metadata.request.source_uri == "http://example.invalid/file.bin"
+    assert held.progress.received == 400u64
+    assert held.progress.permille() is .Some(400u64)
+}
+
+test "cancellation keeps the queue order and every position" {
+    let queue = queue_of_three()
+    let before = order_of(queue)
+    let .Some(after) = cancelled(queue, task_id_of(1u64)) else { assert false }
+    let order = order_of(after)
+    assert order[0u64] == before[0u64]
+    assert order[1u64] == before[1u64]
+    assert order[2u64] == before[2u64]
+    assert after.position_of(task_id_of(1u64)) is .Some(0u64)
+    assert after.position_of(task_id_of(2u64)) is .Some(1u64)
+    assert after.position_of(task_id_of(3u64)) is .Some(2u64)
+}
+
+test "repeated cancellation results are deterministic" {
+    let queue = queue_of_three()
+    let .Some(first) = cancelled(queue, task_id_of(1u64)) else { assert false }
+    let .Some(second) = cancelled(queue, task_id_of(1u64)) else { assert false }
+    assert holds_state(first, task_id_of(1u64), .Cancelled)
+    assert holds_state(second, task_id_of(1u64), .Cancelled)
+    let .Some(once) = cancel_refusal(first, task_id_of(1u64)) else { assert false }
+    let .Some(twice) = cancel_refusal(second, task_id_of(1u64)) else { assert false }
+    assert once.message == twice.message
+    assert once.code.as_str() == twice.code.as_str()
+    let .Some(held) = first.find(task_id_of(1u64)) else { assert false }
+    let .Some(again) = second.find(task_id_of(1u64)) else { assert false }
+    assert held == again
+}
