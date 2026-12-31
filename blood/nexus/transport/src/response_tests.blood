@@ -1,0 +1,159 @@
+/// The transport response: status codes, the optional length, the optional media type, and headers.
+namespace nexus.transport;
+
+/// A response with no headers and the optional values a test states.
+priv fn response_of(
+    code: u64,
+    move length: Option<u64>,
+    move media: Option<str>,
+) -> TransportResponse {
+    TransportResponse {
+        status: StatusCode.of(code),
+        headers: Headers.empty(),
+        content_length: length,
+        content_type: media,
+    }
+}
+
+/// A `200 OK` with no headers, no length and no media type.
+priv fn plain_ok() -> TransportResponse {
+    response_of(200u64, .None, .None)
+}
+
+test "a valid 200 response with a length and a media type has no issues" {
+    let response = response_of(200u64, .Some(4_096u64), .Some("application/octet-stream"))
+    assert TransportResponse.issues(response).is_empty()
+    assert TransportResponse.is_ok(response)
+    assert response.status.code == 200u64
+    assert response.status.class_str() == "success"
+    assert response.status.is_success()
+    assert response.status.allows_body()
+    assert response.content_length is .Some(4_096u64)
+    assert response.content_type is .Some("application/octet-stream")
+    assert response.headers.len() == 0u64
+}
+
+test "a response may omit its content length and its content type" {
+    let response = plain_ok()
+    assert TransportResponse.issues(response).is_empty()
+    assert TransportResponse.is_ok(response)
+    assert response.content_length is .None
+    assert response.content_type is .None
+    assert response.status.allows_body()
+}
+
+test "an impossible status code is refused" {
+    let zero = response_of(0u64, .None, .None)
+    let .Some(ground) = first_of(TransportResponse.issues(zero)) else { assert false }
+    assert ground.code is .InvalidArgument
+    assert ground.message == "the HTTP status code 0 is not a status code: it must be 100..=599"
+    assert zero.status.class_str() == "unknown"
+
+    let low = response_of(99u64, .None, .None)
+    let .Some(under) = first_of(TransportResponse.issues(low)) else { assert false }
+    assert under.message == "the HTTP status code 99 is not a status code: it must be 100..=599"
+
+    let high = response_of(600u64, .None, .None)
+    let .Some(over) = first_of(TransportResponse.issues(high)) else { assert false }
+    assert over.message == "the HTTP status code 600 is not a status code: it must be 100..=599"
+
+    let valid = response_of(599u64, .None, .None)
+    assert TransportResponse.issues(valid).is_empty()
+    let lowest = response_of(100u64, .None, .None)
+    assert TransportResponse.issues(lowest).is_empty()
+}
+
+test "status classes, success and body rules are read off the code" {
+    assert StatusCode.of(100u64).is_informational()
+    assert StatusCode.of(204u64).is_success()
+    assert StatusCode.of(301u64).class_str() == "redirect"
+    assert StatusCode.of(404u64).class_str() == "client_error"
+    assert StatusCode.of(418u64).class_str() == "client_error"
+    assert StatusCode.of(503u64).class_str() == "server_error"
+    assert !StatusCode.of(304u64).is_success()
+    assert StatusCode.ok().code == 200u64
+    assert !StatusCode.of(100u64).allows_body()
+    assert !StatusCode.of(204u64).allows_body()
+    assert !StatusCode.of(304u64).allows_body()
+    assert StatusCode.of(200u64).allows_body()
+    assert StatusCode.of(404u64).allows_body()
+    assert StatusCode.of(503u64).allows_body()
+}
+
+test "a status that forbids a body cannot state a content length" {
+    let forbidden = response_of(204u64, .Some(1_024u64), .None)
+    let .Some(length) = first_of(TransportResponse.issues(forbidden)) else { assert false }
+    assert length.code is .InvalidArgument
+    assert length.message == "a 204 response must not state a content length"
+
+    let not_modified = response_of(304u64, .Some(10u64), .None)
+    let .Some(shorter) = first_of(TransportResponse.issues(not_modified)) else { assert false }
+    assert shorter.message == "a 304 response must not state a content length"
+
+    let empty_none = response_of(204u64, .Some(0u64), .None)
+    assert TransportResponse.issues(empty_none).is_empty()
+    let zero_length = response_of(200u64, .Some(0u64), .None)
+    assert TransportResponse.issues(zero_length).is_empty()
+    let stated = response_of(200u64, .Some(2_048u64), .None)
+    assert TransportResponse.issues(stated).is_empty()
+    let unstated = response_of(204u64, .None, .None)
+    assert TransportResponse.issues(unstated).is_empty()
+}
+
+test "a content type must be a media type" {
+    assert is_media_type("text/plain")
+    assert is_media_type("application/json")
+    assert is_media_type("text/plain; charset=utf-8")
+    assert !is_media_type("plain")
+    assert !is_media_type("/plain")
+    assert !is_media_type("text/")
+    assert !is_media_type("")
+    assert !is_media_type("text/plain text")
+    assert !is_media_type("text /plain")
+
+    let typed = response_of(200u64, .None, .Some("text/plain; charset=utf-8"))
+    assert TransportResponse.issues(typed).is_empty()
+
+    let bare = response_of(200u64, .None, .Some("plain"))
+    let .Some(media) = first_of(TransportResponse.issues(bare)) else { assert false }
+    assert media.code is .InvalidArgument
+    assert media.message == "a content type must be a media type: type/subtype"
+
+    let nothing = response_of(200u64, .None, .Some(""))
+    let .Some(blank) = first_of(TransportResponse.issues(nothing)) else { assert false }
+    assert blank.message == "a content type must be a media type: type/subtype"
+}
+
+test "response headers obey the same rules as request headers" {
+    let list = Headers.empty()
+    Headers.push(mut list, header_of("Content-Type", "text/plain"))
+    Headers.push(mut list, header_of("bad name", "text/plain"))
+    let response = TransportResponse {
+        status: StatusCode.ok(),
+        headers: list,
+        content_length: .Some(12u64),
+        content_type: .Some("text/plain"),
+    }
+    let issues = TransportResponse.issues(response)
+    assert issues.len() == 1u64
+    let first: nexus.core.EngineError = issues[0u64].clone()
+    assert first.message == "a header name must be a token: letters, digits and !#$%&'*+-.^_`|~ only"
+    assert !TransportResponse.is_ok(response)
+    assert response.headers.len() == 2u64
+    assert response.headers.find("content-type") is .Some("text/plain")
+}
+
+test "a response that is not a success is still a coherent answer" {
+    let missing = response_of(404u64, .Some(0u64), .Some("text/html; charset=utf-8"))
+    assert TransportResponse.issues(missing).is_empty()
+    assert !TransportResponse.is_ok(missing)
+    assert missing.status.class_str() == "client_error"
+
+    let broken = response_of(700u64, .None, .None)
+    try {
+        TransportResponse.validate(broken)?
+        assert false
+    } catch {
+        e => assert e.message == "the HTTP status code 700 is not a status code: it must be 100..=599"
+    }
+}

@@ -20,14 +20,15 @@ them has not been validated for production use yet.
 | `nexus.engine` | the `DownloadEngine` service contract, command answers, shutdown reports, and two providers: the deterministic `Memory` fixture and the `Absent` default | none | `nexus.core` |
 | `nexus.runtime` | the event vocabulary, the bounded lossy event bus, shutdown coordination, the `std.Log` sink | `.Clock`, `.Stdio` | `nexus.core` |
 | `nexus.http` | the HTTP(S) request contract, the download metadata model, the in-memory download collection, its deterministic queue ordering, its priority levels, its priority-ordered view, its cancellation transition, its failure context, its retry policy, its integrity metadata, its read-only snapshots, its domain events, its typed commands, their result contract and in-memory handlers for six of them, its central domain invariant check, their validation and the provider capability declaration (Phases 2.1 and 2.4–2.19: no transport) | none | `nexus.core` |
+| `nexus.transport` | the HTTP transport contract: methods, headers, status codes, the request and response types, the transport answer and the `HttpTransport` service with its `Absent` default (Phase 2.23: contract only, no socket, no TLS, no client) | none | `nexus.core`, `nexus.http` |
 | `nexus.session` | the application session, `NEXUS_*` environment configuration, shared exit codes and diagnostics, and the deterministic walkthrough | `.Clock`, `.Env`, `.Stdio` | `nexus.core`, `nexus.engine`, `nexus.runtime` |
 | `nexus.app` | the foundation bootstrap program — a program root | `.Clock`, `.Env`, `.Stdio` | `nexus.core`, `nexus.session`, `nexus.runtime` |
 | `nexus.conformance` | the deterministic end-to-end program over the fixture provider — the second program root | `.Clock`, `.Env`, `.Stdio` | `nexus.core`, `nexus.engine`, `nexus.runtime`, `nexus.session` |
 
-Seven packages, not ten, and two of them are program roots: a workspace lets only a member with no
+Eight packages, not ten, and two of them are program roots: a workspace lets only a member with no
 incoming `deps` edge wire host layers, so the bootstrap and the conformance program are separate
-packages over the shared `nexus.session` library. `nexus.http` has no incoming edge either, but it
-declares no capability and no `entry`: it is the Phase 2.1 contract, not a program. `blood/docs/phase1-storage-compatibility.md` and
+packages over the shared `nexus.session` library. `nexus.http` and `nexus.transport` have no incoming
+edge either, but neither declares a capability or an `entry`: they are contracts, not programs. `blood/docs/phase1-storage-compatibility.md` and
 `blood/docs/phase1-desktop-ui-feasibility.md` explain why `storage`, `platform`, `ui`,
 `integration` and `benchmarks` are not members yet: Phase 1 cannot populate them without dead
 code, and an empty package is a promise the repository cannot keep. Each one lands in the phase
@@ -54,8 +55,8 @@ error, or a database.
 
 | Question | Answer |
 | --- | --- |
-| Does the code exist and is it complete? | Yes — six members, two program roots, 32 test suites (one per file that declares tests) |
-| Was it compiled and tested? | **Yes, on GitHub-hosted `ubuntu-latest`, `windows-latest` and `macos-latest` runners.** `load`, `check`, `lint`, `test` (422 tests; 14 of them end-to-end integration scenarios from Phase 2.22, 31 from Phase 2.21, 23 from Phase 2.19, 16 from Phase 2.18, 23 from Phase 2.17, 11 from Phase 2.16, 15 from Phase 2.15, 12 from Phase 2.14, 12 from Phase 2.13, 14 from Phase 2.12, 15 from Phase 2.11, 14 from Phase 2.10, 12 from Phase 2.9, 11 from Phase 2.8, 11 from Phase 2.7, 13 from Phase 2.6, 12 from Phase 2.5, 13 from Phase 2.4, 11 from Phase 2.3, 13 from Phase 2.2 and 25 from Phase 2.1), both programs twice byte-identically, and `build` all pass. The development container itself could not download the toolchain; `blood/docs/phase1-validation.md` records that, the three blocked paths and every step of the recorded run |
+| Does the code exist and is it complete? | Yes — eight members, two program roots, 37 test suites (one per file that declares tests) |
+| Was it compiled and tested? | **Yes, on GitHub-hosted `ubuntu-latest`, `windows-latest` and `macos-latest` runners.** `load`, `check`, `lint`, `test` (450 tests; 28 of them the transport contract from Phase 2.23, 14 end-to-end integration scenarios from Phase 2.22, 31 from Phase 2.21, 23 from Phase 2.19, 16 from Phase 2.18, 23 from Phase 2.17, 11 from Phase 2.16, 15 from Phase 2.15, 12 from Phase 2.14, 12 from Phase 2.13, 14 from Phase 2.12, 15 from Phase 2.11, 14 from Phase 2.10, 12 from Phase 2.9, 11 from Phase 2.8, 11 from Phase 2.7, 13 from Phase 2.6, 12 from Phase 2.5, 13 from Phase 2.4, 11 from Phase 2.3, 13 from Phase 2.2 and 25 from Phase 2.1), both programs twice byte-identically, and `build` all pass. The development container itself could not download the toolchain; `blood/docs/phase1-validation.md` records that, the three blocked paths and every step of the recorded run |
 | Was the syntax checked against the real compiler's sources? | Yes — every construct was read from the `v0.0.28` tag, and `blood/docs/phase1-validation.md` lists what is settled by that reading and what still needs a compiler |
 | Does it run in CI? | Yes — on **Linux, Windows and macOS**. `.github/workflows/blood-ci.yml` is one matrix workflow: each runner installs the pinned toolchain, verifies it against the release's `SHA256SUMS.txt`, and runs `load`/`check`/`lint`/`test`/`run`/`build`; it fails loudly when the toolchain is missing instead of skipping, and a failing command annotates the head and tail of its own log |
 | Does it change the product? | No. Rust remains the only provider, the database is untouched, and no Rust dependency was added |
@@ -121,6 +122,8 @@ error, or a database.
   retry requests as counted acknowledgements that change no state, because `failed` is terminal.
 - [`phase2-integration.md`](phase2-integration.md) — Phase 2.22: fourteen end-to-end domain scenarios,
   the groups they are organised into, and the scenarios the domain cannot support yet.
+- [`phase2-transport.md`](phase2-transport.md) — Phase 2.23: the transport contract — its types, the
+  one operation, the borrowed URI rule, the validation table, and the capabilities no build has.
 
 ## Invariants this phase keeps
 
