@@ -72,8 +72,9 @@ configuration starts at, so a provider cannot declare more than the configuratio
 
 ## 4. Tests
 
-`nexus/http/src/request_tests.blood` and `nexus/http/src/capabilities_tests.blood`, twenty focused
-cases in the Phase 1 style (`test "…" { … }`, sibling file, no host services):
+`nexus/http/src/request_tests.blood` (12 cases) and `nexus/http/src/capabilities_tests.blood` (10
+cases) — twenty-two focused cases in the Phase 1 style (`test "…" { … }`, sibling file, no host
+services). The workspace now runs 123:
 
 - a complete HTTP request validates, and a complete HTTPS request validates;
 - an empty source URI, a non-HTTP scheme, a BitTorrent request (protocol rule *and* scheme rule), a
