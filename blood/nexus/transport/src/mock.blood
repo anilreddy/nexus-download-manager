@@ -137,7 +137,7 @@ priv fn MockAnswer.result(move a: MockAnswer) -> Option<TransportResult> {
 
 /// Records a registered answer. Nothing is rewritten: a later answer for the same key simply wins,
 /// because [[MockState.index_of]] scans from the end.
-priv fn MockState.remember(mut st: MockState, answer: MockAnswer) {
+priv fn MockState.remember(mut st: MockState, move answer: MockAnswer) {
     st.answers.push(answer)
 }
 
