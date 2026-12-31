@@ -37,6 +37,11 @@ without touching the queue, the state, the progress or the metadata. No sorting,
 preemption. [`phase2-priority-model.md`](phase2-priority-model.md) records the rules and the seam it
 leaves to a future priority-ordering phase.
 
+**Phase 2.8 has landed:** `priority_ordered` — an explicit read that answers the queue in `High`,
+`Normal`, `Low` order, stable inside each level, leaving the queue and its positions exactly as they
+were. Still no scheduler: the view is a question, not a policy. [`phase2-priority-ordering.md`]
+(phase2-priority-ordering.md) records the guarantees.
+
 ## 1. Goal and non-goals
 
 **Goal:** a Blood download provider that transfers real HTTP(S) bytes — single-stream and
