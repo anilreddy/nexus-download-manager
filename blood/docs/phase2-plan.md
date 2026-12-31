@@ -201,6 +201,21 @@ rather than silently discarding the first. Each `provide` scope is its own store
 bytes. [`phase2-memory-storage.md`](phase2-memory-storage.md) records the API, the accounting and the
 limits.
 
+**Phase 2.30 has landed:** the first phase in which a byte moves — a byte of a simulated transfer. The new
+`nexus.pipeline` member joins the components the earlier phases built and adds no rule of its own: a record
+is validated by `nexus.http.DownloadMetadata.issues`, the destination is described by Phase 2.28's
+`StorageTarget` and opened through `StorageSink`, the exchange is Phase 2.26's single `HttpFetch.run` — so
+the request rules, the response rules and the status classification stay where they already live — the body
+is Phase 2.27's `BodyStream`, which orders the chunks, counts the bytes and refuses an overshoot, and the
+bytes go to Phase 2.29's `StorageSink.Memory`. What the phase owns is the order and the typed answer:
+`PipelineResult` carries the category, the final `Progress`, the accepted chunk count, the response check
+and the last storage answer, and a failure is data rather than a thrown value. Storage is finalized only
+after the body model accepted the body as complete, and every stop after the destination was opened
+abandons it first, so a failed run can never be finalized later and partial bytes are never exposed as
+content. `Completed`, `EmptyBody` (a zero-byte body the contract cannot finalize) and nine failure
+categories are told apart. The transport is the mock and the storage is memory: no socket, no TLS, no DNS,
+no file. [`phase2-pipeline.md`](phase2-pipeline.md) records the flow, the failure table and the limits.
+
 ## 1. Goal and non-goals
 
 **Goal:** a Blood download provider that transfers real HTTP(S) bytes — single-stream and
