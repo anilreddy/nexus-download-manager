@@ -71,6 +71,12 @@ taken through `DownloadCollection.snapshot` or `DownloadRecord.snapshot`. No mut
 an invalid record produces no snapshot, and no clock is read.
 [`phase2-snapshot.md`](phase2-snapshot.md) records the guarantees and their limits.
 
+**Phase 2.14 has landed:** `DownloadEvent` — seven typed variants (created, state changed, progress
+changed, priority changed, cancelled, failed, completed) carrying only the change, validated by
+borrowing the lifecycle table, the progress rules and the failure rules. No bus, no subscriber, no
+queue, no history, no timestamp and no sequence number.
+[`phase2-event-model.md`](phase2-event-model.md) records the variants and the borrowed rules.
+
 ## 1. Goal and non-goals
 
 **Goal:** a Blood download provider that transfers real HTTP(S) bytes — single-stream and
