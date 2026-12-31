@@ -12,6 +12,30 @@ pub struct Destination {
     pub filename: Option<str> = .None,
 }
 
+/// Every reason `d` cannot be the place a download is stored, in a stable order.
+///
+/// Extracted in Phase 2.28 so the storage contract asks the request contract's own destination rule
+/// instead of restating it: a directory that is empty, then a stated file name that is not a plain file
+/// name (the rule is `nexus.core.is_safe_filename`, the one cross-platform name rule the workspace has).
+/// Nothing about a path is parsed, split, joined or normalised here — a destination is text the caller
+/// wrote, and validation only refuses it.
+pub fn Destination.issues(d: Destination) -> Vec<nexus.core.EngineError> {
+    let issues: Vec<nexus.core.EngineError> = Vec.new()
+    if d.directory.len() == 0u64 {
+        issues.push(nexus.core.EngineError.invalid_argument(
+            "destination directory must not be empty",
+        ))
+    }
+    if d.filename is .Some(name) {
+        if !nexus.core.is_safe_filename(name) {
+            issues.push(nexus.core.EngineError.invalid_argument(
+                "requested file name is not a plain file name",
+            ))
+        }
+    }
+    issues
+}
+
 /// One HTTP(S) download request.
 ///
 /// Deliberately small and immutable: the source, where the bytes belong, what the caller expects
@@ -90,17 +114,8 @@ pub fn HttpRequest.uri_issues(
 /// non-empty host below are this contract's rules, not the parser's.
 pub fn HttpRequest.issues(r: HttpRequest) -> Vec<nexus.core.EngineError> {
     let issues = HttpRequest.uri_issues(r.protocol, r.source_uri)
-    if r.destination.directory.len() == 0u64 {
-        issues.push(nexus.core.EngineError.invalid_argument(
-            "destination directory must not be empty",
-        ))
-    }
-    if r.destination.filename is .Some(name) {
-        if !nexus.core.is_safe_filename(name) {
-            issues.push(nexus.core.EngineError.invalid_argument(
-                "requested file name is not a plain file name",
-            ))
-        }
+    for issue in Destination.issues(r.destination) {
+        issues.push(issue.clone())
     }
     if r.expected_length is .Some(size) {
         if size == 0u64 {
