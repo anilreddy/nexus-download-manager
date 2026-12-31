@@ -160,7 +160,7 @@ pub service StorageControl {
     /// The copy belongs to the caller, so a test can keep it after the scope ends. `None` is the answer
     /// for a destination that is open, still being written, aborted or failed: only a finished download
     /// is content.
-    fn content() -> Option<std::bytes.Bytes>
+    fn content() -> Option<std.bytes.Bytes>
 
     /// How many bytes this store holds now — the buffer's own length, never a second counter.
     fn received_bytes() -> u64
@@ -253,10 +253,10 @@ pub layer StorageSink.Memory(): StorageSink, StorageControl {
 
     // --- StorageControl ---
 
-    fn content() -> Option<std::bytes.Bytes> {
-        std.sync.Mutex.with<MemoryStore, Option<std::bytes.Bytes>>(
+    fn content() -> Option<std.bytes.Bytes> {
+        std.sync.Mutex.with<MemoryStore, Option<std.bytes.Bytes>>(
             store,
-            |mut st: MemoryStore| -> Option<std::bytes.Bytes> {
+            |mut st: MemoryStore| -> Option<std.bytes.Bytes> {
                 match st.state {
                     .Finalized => {
                         let copy: std.bytes.Bytes = std.bytes.Bytes.new()

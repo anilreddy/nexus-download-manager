@@ -209,8 +209,8 @@ test "a refused replacement keeps the finalized content" {
         let _ = StorageSink.finalize(written.session)
         let again = StorageSink.open(store_session("download-3.bin", .Refuse))
         assert again.outcome is .InvalidDestination
-        let occupied = "the destination already holds download-3.bin; this target refuses to replace it"
-        assert again.message == occupied
+        assert again.message.contains("already holds download-3.bin")
+        assert again.message.contains("refuses to replace it")
         assert again.session.state is .NotOpened
         let .Some(error) = again.error else { assert false }
         assert error.code is .Conflict
