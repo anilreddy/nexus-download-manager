@@ -19,7 +19,7 @@ them has not been validated for production use yet.
 | `nexus.core` | identifiers, protocol/state enums, the download state model and progress measurement, structured errors, redaction, the create request and its validation, status/statistics snapshots, capabilities, configuration | none | — |
 | `nexus.engine` | the `DownloadEngine` service contract, command answers, shutdown reports, and two providers: the deterministic `Memory` fixture and the `Absent` default | none | `nexus.core` |
 | `nexus.runtime` | the event vocabulary, the bounded lossy event bus, shutdown coordination, the `std.Log` sink | `.Clock`, `.Stdio` | `nexus.core` |
-| `nexus.http` | the HTTP(S) request contract, the download metadata model, the in-memory download collection, its deterministic queue ordering, its priority levels, its priority-ordered view, its cancellation transition, its failure context and its retry policy, their validation and the provider capability declaration (Phases 2.1 and 2.4–2.11: no transport) | none | `nexus.core` |
+| `nexus.http` | the HTTP(S) request contract, the download metadata model, the in-memory download collection, its deterministic queue ordering, its priority levels, its priority-ordered view, its cancellation transition, its failure context, its retry policy and its integrity metadata, their validation and the provider capability declaration (Phases 2.1 and 2.4–2.12: no transport) | none | `nexus.core` |
 | `nexus.session` | the application session, `NEXUS_*` environment configuration, shared exit codes and diagnostics, and the deterministic walkthrough | `.Clock`, `.Env`, `.Stdio` | `nexus.core`, `nexus.engine`, `nexus.runtime` |
 | `nexus.app` | the foundation bootstrap program — a program root | `.Clock`, `.Env`, `.Stdio` | `nexus.core`, `nexus.session`, `nexus.runtime` |
 | `nexus.conformance` | the deterministic end-to-end program over the fixture provider — the second program root | `.Clock`, `.Env`, `.Stdio` | `nexus.core`, `nexus.engine`, `nexus.runtime`, `nexus.session` |
@@ -54,8 +54,8 @@ error, or a database.
 
 | Question | Answer |
 | --- | --- |
-| Does the code exist and is it complete? | Yes — six members, two program roots, 24 test suites (one per file that declares tests) |
-| Was it compiled and tested? | **Yes, on a GitHub-hosted `ubuntu-24.04` runner.** `load`, `check`, `lint`, `test` (251 tests; 15 of them from Phase 2.11, 14 from Phase 2.10, 12 from Phase 2.9, 11 from Phase 2.8, 11 from Phase 2.7, 13 from Phase 2.6, 12 from Phase 2.5, 13 from Phase 2.4, 11 from Phase 2.3, 13 from Phase 2.2 and 25 from Phase 2.1), both programs twice byte-identically, and `build` all pass. The development container itself could not download the toolchain; `blood/docs/phase1-validation.md` records that, the three blocked paths and every step of the recorded run |
+| Does the code exist and is it complete? | Yes — six members, two program roots, 25 test suites (one per file that declares tests) |
+| Was it compiled and tested? | **Yes, on a GitHub-hosted `ubuntu-24.04` runner.** `load`, `check`, `lint`, `test` (265 tests; 14 of them from Phase 2.12, 15 from Phase 2.11, 14 from Phase 2.10, 12 from Phase 2.9, 11 from Phase 2.8, 11 from Phase 2.7, 13 from Phase 2.6, 12 from Phase 2.5, 13 from Phase 2.4, 11 from Phase 2.3, 13 from Phase 2.2 and 25 from Phase 2.1), both programs twice byte-identically, and `build` all pass. The development container itself could not download the toolchain; `blood/docs/phase1-validation.md` records that, the three blocked paths and every step of the recorded run |
 | Was the syntax checked against the real compiler's sources? | Yes — every construct was read from the `v0.0.28` tag, and `blood/docs/phase1-validation.md` lists what is settled by that reading and what still needs a compiler |
 | Does it run in CI? | Yes — `.github/workflows/blood-ci.yml` installs the pinned toolchain, verifies it against the release's `SHA256SUMS.txt`, and runs `load`/`check`/`lint`/`test`/`run`/`build`; it fails loudly when the toolchain is missing instead of skipping, and a failing command annotates the head and tail of its own log |
 | Does it change the product? | No. Rust remains the only provider, the database is untouched, and no Rust dependency was added |
@@ -99,6 +99,8 @@ error, or a database.
   their stable codes, and the rule that a failed record is the only record with a reason.
 - [`phase2-retry-policy.md`](phase2-retry-policy.md) — Phase 2.11: the attempt budget, the nine
   decision reason codes, and the fact that a decision executes nothing.
+- [`phase2-integrity-model.md`](phase2-integrity-model.md) — Phase 2.12: expected and calculated
+  checksums as opaque text, the statuses they imply, and the rule that a status may not be claimed.
 
 ## Invariants this phase keeps
 

@@ -1,0 +1,221 @@
+/// Integrity metadata: what a checksum may contain, what a pair of checksums implies, and the one rule
+/// that keeps a declared status honest.
+namespace nexus.http;
+
+/// The checksum `algorithm` : `value`, as a caller would state it.
+priv fn sum(move algorithm: str, move value: str) -> Checksum {
+    Checksum { algorithm: algorithm, value: value }
+}
+
+/// Integrity metadata that expects `expected` and has measured `calculated`.
+priv fn measured(
+    move expected: Checksum,
+    move calculated: Checksum,
+    status: IntegrityStatus,
+) -> IntegrityMetadata {
+    IntegrityMetadata { expected: .Some(expected), calculated: .Some(calculated), status: status }
+}
+
+/// The first issue `m` reports, or `None` when it reports none.
+priv fn first_integrity_issue(m: IntegrityMetadata) -> Option<nexus.core.EngineError> {
+    let issues = m.issues()
+    if issues.is_empty() {
+        return .None
+    }
+    .Some(issues[0u64].clone())
+}
+
+test "a download with no checksum has nothing to verify" {
+    let none = IntegrityMetadata.none()
+    assert none.expected is .None
+    assert none.calculated is .None
+    assert none.status is .NotAvailable
+    assert none.status.as_str() == "not_available"
+    assert none.issues().is_empty()
+    assert IntegrityMetadata.decided_status(none) is .NotAvailable
+}
+
+test "an expected checksum alone is pending" {
+    let waiting = IntegrityMetadata.expecting(sum("sha256", "9f86d081"))
+    assert waiting.expected is .Some(_)
+    assert waiting.calculated is .None
+    assert waiting.status is .Pending
+    assert waiting.status.as_str() == "pending"
+    assert waiting.issues().is_empty()
+    assert IntegrityMetadata.decided_status(waiting) is .Pending
+    let spelled = IntegrityMetadata {
+        expected: .Some(sum("blake3", "abc")),
+        calculated: .None,
+        status: .Pending,
+    }
+    assert spelled.issues().is_empty()
+}
+
+test "a calculated checksum that matches its expectation is verified" {
+    let good = measured(sum("sha256", "9f86d081"), sum("sha256", "9f86d081"), .Verified)
+    assert good.status is .Verified
+    assert good.status.as_str() == "verified"
+    assert good.issues().is_empty()
+    assert IntegrityMetadata.decided_status(good) is .Verified
+}
+
+test "a calculated checksum that differs is a mismatch" {
+    let bad = measured(sum("sha256", "9f86d081"), sum("sha256", "00000000"), .Mismatch)
+    assert bad.status is .Mismatch
+    assert bad.status.as_str() == "mismatch"
+    assert bad.issues().is_empty()
+    assert IntegrityMetadata.decided_status(bad) is .Mismatch
+}
+
+test "an empty algorithm is rejected" {
+    let anonymous = Checksum { algorithm: "", value: "9f86d081" }
+    let issues = anonymous.issues()
+    assert issues.len() == 1u64
+    assert issues[0u64].code is .InvalidArgument
+    assert !issues[0u64].retryable
+    assert issues[0u64].message == "the checksum algorithm is empty"
+    let waiting = IntegrityMetadata { expected: .Some(anonymous), calculated: .None, status: .Pending }
+    let reported = first_integrity_issue(waiting)
+    let .Some(first) = reported else { assert false }
+    assert first.message == "the checksum algorithm is empty"
+}
+
+test "an empty checksum value is rejected" {
+    let hollow = Checksum { algorithm: "sha256", value: "" }
+    let issues = hollow.issues()
+    assert issues.len() == 1u64
+    assert issues[0u64].message == "the checksum value is empty"
+    let both = Checksum { algorithm: "", value: "" }
+    assert both.issues().len() == 2u64
+    let waiting = IntegrityMetadata { expected: .Some(hollow), calculated: .None, status: .Pending }
+    let reported = first_integrity_issue(waiting)
+    let .Some(first) = reported else { assert false }
+    assert first.message == "the checksum value is empty"
+}
+
+test "checksums under different algorithms are not comparable" {
+    let mixed = measured(sum("sha256", "9f86d081"), sum("blake3", "9f86d081"), .Verified)
+    assert IntegrityMetadata.decided_status(mixed) is .Failed
+    let reported = first_integrity_issue(mixed)
+    let .Some(first) = reported else { assert false }
+    assert first.code is .InvalidArgument
+    assert first.message == "the integrity status verified does not match the checksums, which imply failed"
+    let honest = IntegrityMetadata {
+        expected: .Some(sum("sha256", "9f86d081")),
+        calculated: .Some(sum("blake3", "9f86d081")),
+        status: .Failed,
+    }
+    assert honest.issues().is_empty()
+    assert IntegrityMetadata.decided_status(honest) is .Failed
+}
+
+test "verified cannot be claimed without a measurement" {
+    let hoped = IntegrityMetadata {
+        expected: .Some(sum("sha256", "9f86d081")),
+        calculated: .None,
+        status: .Verified,
+    }
+    let reported = first_integrity_issue(hoped)
+    let .Some(first) = reported else { assert false }
+    assert first.code is .InvalidArgument
+    assert first.message == "the integrity status verified does not match the checksums, which imply pending"
+    let hollow = IntegrityMetadata.none()
+    let unearned = IntegrityMetadata { status: .Verified, ..hollow }
+    let wrong = first_integrity_issue(unearned)
+    let .Some(second) = wrong else { assert false }
+    assert second.message == "the integrity status verified does not match the checksums, which imply not_available"
+}
+
+test "mismatch cannot be claimed over equal checksums" {
+    let agreed = measured(sum("sha256", "9f86d081"), sum("sha256", "9f86d081"), .Mismatch)
+    let reported = first_integrity_issue(agreed)
+    let .Some(first) = reported else { assert false }
+    assert first.code is .InvalidArgument
+    assert first.message == "the integrity status mismatch does not match the checksums, which imply verified"
+    let half = IntegrityMetadata {
+        expected: .Some(sum("sha256", "9f86d081")),
+        calculated: .None,
+        status: .Mismatch,
+    }
+    let unproven = first_integrity_issue(half)
+    let .Some(second) = unproven else { assert false }
+    assert second.message == "the integrity status mismatch does not match the checksums, which imply pending"
+}
+
+test "a measurement with no expectation cannot be verified or mismatched" {
+    let orphan = IntegrityMetadata {
+        expected: .None,
+        calculated: .Some(sum("sha256", "9f86d081")),
+        status: .Failed,
+    }
+    assert IntegrityMetadata.decided_status(orphan) is .Failed
+    assert orphan.issues().is_empty()
+    let optimistic = IntegrityMetadata { status: .Verified, ..orphan }
+    let reported = first_integrity_issue(optimistic)
+    let .Some(first) = reported else { assert false }
+    assert first.message == "the integrity status verified does not match the checksums, which imply failed"
+}
+
+test "an absent expectation stays distinct from an empty one" {
+    let absent = IntegrityMetadata.none()
+    assert absent.expected is .None
+    let empty = IntegrityMetadata { expected: .Some(sum("sha256", "")), ..IntegrityMetadata.none() }
+    assert empty.expected is .Some(_)
+    let reported = first_integrity_issue(empty)
+    let .Some(first) = reported else { assert false }
+    assert first.message == "the checksum value is empty"
+    assert IntegrityMetadata.decided_status(absent) is .NotAvailable
+    assert IntegrityMetadata.decided_status(empty) is .Pending
+}
+
+test "the integrity refusals are stable structured errors" {
+    let broken = IntegrityMetadata {
+        expected: .Some(Checksum { algorithm: "", value: "" }),
+        calculated: .None,
+        status: .Pending,
+    }
+    let issues = broken.issues()
+    assert issues.len() == 2u64
+    assert issues[0u64].message == "the checksum algorithm is empty"
+    assert issues[1u64].message == "the checksum value is empty"
+    assert issues[0u64].describe() == "invalid_argument: the checksum algorithm is empty"
+    assert issues[1u64].code is .InvalidArgument
+    assert !issues[1u64].retryable
+}
+
+test "repeated validation is deterministic" {
+    let broken = measured(sum("sha256", "9f86d081"), sum("sha256", "00000000"), .Verified)
+    let first = broken.issues()
+    let second = broken.issues()
+    assert first.len() == 1u64
+    assert first.len() == second.len()
+    assert first[0u64].message == second[0u64].message
+    assert first[0u64].code.as_str() == second[0u64].code.as_str()
+    let implied = IntegrityMetadata.decided_status(broken)
+    assert implied is .Mismatch
+    let implied_again = IntegrityMetadata.decided_status(broken)
+    assert implied == implied_again
+    let other = measured(sum("sha256", "9f86d081"), sum("sha256", "00000000"), .Verified)
+    let third = other.issues()
+    assert third[0u64].message == first[0u64].message
+}
+
+test "a record can carry integrity metadata and keeps it" {
+    let good = measured(sum("sha256", "9f86d081"), sum("sha256", "9f86d081"), .Verified)
+    let base = record_of(1u64, "record")
+    let record = DownloadRecord { integrity: good, ..base }
+    assert record.issues().is_empty()
+    let .Some(queue) = added(DownloadCollection.empty(), record) else { assert false }
+    let .Some(raised) = priority_set(queue, task_id_of(1u64), .High) else { assert false }
+    let .Some(held) = raised.find(task_id_of(1u64)) else { assert false }
+    assert held.priority is .High
+    assert held.integrity.status is .Verified
+    let .Some(expected) = held.integrity.expected else { assert false }
+    assert expected.algorithm == "sha256"
+    assert expected.value == "9f86d081"
+    let .Some(calculated) = held.integrity.calculated else { assert false }
+    assert calculated == expected
+    let plain = record_of(2u64, "record")
+    assert plain.integrity.status is .NotAvailable
+    assert plain.integrity.issues().is_empty()
+}
