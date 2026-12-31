@@ -16,7 +16,7 @@ them has not been validated for production use yet.
 
 | Package | Responsibility | Capabilities | Depends on |
 | --- | --- | --- | --- |
-| `nexus.core` | identifiers, protocol/state enums, structured errors, redaction, the create request and its validation, status/statistics snapshots, capabilities, configuration | none | — |
+| `nexus.core` | identifiers, protocol/state enums, the download state model, structured errors, redaction, the create request and its validation, status/statistics snapshots, capabilities, configuration | none | — |
 | `nexus.engine` | the `DownloadEngine` service contract, command answers, shutdown reports, and two providers: the deterministic `Memory` fixture and the `Absent` default | none | `nexus.core` |
 | `nexus.runtime` | the event vocabulary, the bounded lossy event bus, shutdown coordination, the `std.Log` sink | `.Clock`, `.Stdio` | `nexus.core` |
 | `nexus.http` | the HTTP(S) request contract, its deterministic validation and the provider capability declaration (Phase 2.1: no transport) | none | `nexus.core` |
@@ -54,8 +54,8 @@ error, or a database.
 
 | Question | Answer |
 | --- | --- |
-| Does the code exist and is it complete? | Yes — six members, two program roots, 13 test suites |
-| Was it compiled and tested? | **Yes, on a GitHub-hosted `ubuntu-24.04` runner.** `load`, `check`, `lint`, `test` (126 tests; 25 of them from Phase 2.1), both programs twice byte-identically, and `build` all pass. The development container itself could not download the toolchain; `blood/docs/phase1-validation.md` records that, the three blocked paths and every step of the recorded run |
+| Does the code exist and is it complete? | Yes — six members, two program roots, 14 test suites |
+| Was it compiled and tested? | **Yes, on a GitHub-hosted `ubuntu-24.04` runner.** `load`, `check`, `lint`, `test` (139 tests; 13 of them from Phase 2.2 and 25 from Phase 2.1), both programs twice byte-identically, and `build` all pass. The development container itself could not download the toolchain; `blood/docs/phase1-validation.md` records that, the three blocked paths and every step of the recorded run |
 | Was the syntax checked against the real compiler's sources? | Yes — every construct was read from the `v0.0.28` tag, and `blood/docs/phase1-validation.md` lists what is settled by that reading and what still needs a compiler |
 | Does it run in CI? | Yes — `.github/workflows/blood-ci.yml` installs the pinned toolchain, verifies it against the release's `SHA256SUMS.txt`, and runs `load`/`check`/`lint`/`test`/`run`/`build`; it fails loudly when the toolchain is missing instead of skipping, and a failing command annotates the head and tail of its own log |
 | Does it change the product? | No. Rust remains the only provider, the database is untouched, and no Rust dependency was added |
@@ -77,6 +77,10 @@ error, or a database.
   current implementation, intended Blood replacement, required capabilities, dependencies,
   acceptance criteria, status and retirement conditions.
 - [`phase2-plan.md`](phase2-plan.md) — the production Blood HTTP/HTTPS engine.
+- [`phase2-http-foundation.md`](phase2-http-foundation.md) — Phase 2.1: the request contract and
+  the provider declaration, with no transport.
+- [`phase2-download-state.md`](phase2-download-state.md) — Phase 2.2: the download lifecycle, its
+  eleven transitions and the refusals, with no execution.
 
 ## Invariants this phase keeps
 

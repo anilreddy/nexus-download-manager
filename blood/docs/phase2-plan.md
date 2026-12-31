@@ -8,6 +8,10 @@ today.
 capability declaration, with no transport at all. [`phase2-http-foundation.md`](phase2-http-foundation.md)
 records exactly what it shipped and what it deliberately left out.
 
+**Phase 2.2 has landed:** the download's own lifecycle — seven states, eleven declared transitions
+and one deterministic validator, with no execution at all. [`phase2-download-state.md`](phase2-download-state.md)
+records the table, the refusals and the seam it leaves to the phase that runs transfers.
+
 ## 1. Goal and non-goals
 
 **Goal:** a Blood download provider that transfers real HTTP(S) bytes — single-stream and
