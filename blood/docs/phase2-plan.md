@@ -137,6 +137,16 @@ redirect, no cookie, no proxy, no pool, no stream, no retry and no worker; the m
 capability at all. [`phase2-transport.md`](phase2-transport.md) records the types, the validation table
 and the capabilities 0.0.28 does not offer.
 
+**Phase 2.24 has landed:** a deterministic in-memory transport that satisfies that contract.
+`HttpTransport.Mock` answers only from registered responses and failures, refuses an unusable request
+before it looks for an answer, reports an unregistered request as `invalid_state` rather than inventing
+a response, records every submission, resets on demand, and keeps its state inside one
+`provide { HttpTransport.Mock }` scope so tests cannot leak configuration into each other.
+`MockControl` is its sealed test-only surface. No production type changed, no socket, file, clock or
+capability is involved, and 14 new tests cover matching, preservation, failure simulation, determinism,
+reset and isolation. [`phase2-mock-transport.md`](phase2-mock-transport.md) records the API, the match
+key and the limits.
+
 ## 1. Goal and non-goals
 
 **Goal:** a Blood download provider that transfers real HTTP(S) bytes — single-stream and
