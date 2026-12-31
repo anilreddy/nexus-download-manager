@@ -22,6 +22,11 @@ request carried whole, an optional content type and an optional suggested file n
 request's own rules borrowed rather than restated. [`phase2-metadata-model.md`](phase2-metadata-model.md)
 records the fields, the rule order and why there is no timestamp.
 
+**Phase 2.5 has landed:** the in-memory collection of download records — add, find, remove, contains
+and count, with duplicates refused and lookups answering instead of failing. It is a value: every
+mutation returns a new collection. [`phase2-collection-model.md`](phase2-collection-model.md) records
+the API, the refusal messages and why nothing is scheduled, executed or persisted.
+
 ## 1. Goal and non-goals
 
 **Goal:** a Blood download provider that transfers real HTTP(S) bytes — single-stream and

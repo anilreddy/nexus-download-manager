@@ -1,0 +1,212 @@
+/// The in-memory collection: adding, looking up, removing, counting, and every refusal.
+namespace nexus.http;
+
+/// A distinct task identifier for `ordinal`, built from fixed bits so every run is identical.
+priv fn task_id_of(ordinal: u64) -> nexus.core.TaskId {
+    nexus.core.TaskId.from_uuid(std.Uuid.v7_from(1u64, 0u64, ordinal))
+}
+
+/// A valid record for `ordinal`, named `name`, expecting an even thousand bytes.
+priv fn record_of(ordinal: u64, name: str) -> DownloadRecord {
+    DownloadRecord.initial(DownloadMetadata {
+        task_id: task_id_of(ordinal),
+        display_name: name.clone(),
+        request: HttpRequest {
+            protocol: nexus.core.Protocol.Http,
+            source_uri: "http://example.invalid/file.bin",
+            destination: Destination { directory: "/tmp/nexus", filename: .None },
+            expected_length: .Some(1_000u64),
+        },
+    })
+}
+
+/// The collection `c` with `r` added, or `None` when the add was refused. This helper exists for the
+/// accepting path; every refusing path is asserted through [[add_refusal]], which keeps the failure.
+priv fn added(c: DownloadCollection, move r: DownloadRecord) -> Option<DownloadCollection> {
+    try {
+        .Some(c.add(r)?)
+    } catch {
+        nexus.core.EngineError { .. } => .None,
+    }
+}
+
+/// The collection `c` without `id`, or `None` when the removal was refused.
+priv fn removed(c: DownloadCollection, id: nexus.core.TaskId) -> Option<DownloadCollection> {
+    try {
+        .Some(c.remove(id)?)
+    } catch {
+        nexus.core.EngineError { .. } => .None,
+    }
+}
+
+/// The failure `add` produced, or `None` when it accepted the record.
+priv fn add_refusal(c: DownloadCollection, move r: DownloadRecord) -> Option<nexus.core.EngineError> {
+    try {
+        let _ = c.add(r)?
+        .None
+    } catch {
+        e => .Some(e),
+    }
+}
+
+/// The failure `remove` produced, or `None` when it accepted the identifier.
+priv fn remove_refusal(c: DownloadCollection, id: nexus.core.TaskId) -> Option<nexus.core.EngineError> {
+    try {
+        let _ = c.remove(id)?
+        .None
+    } catch {
+        e => .Some(e),
+    }
+}
+
+test "an empty collection holds nothing" {
+    let empty = DownloadCollection.empty()
+    assert empty.count() == 0u64
+    assert !empty.contains(task_id_of(1u64))
+    assert empty.find(task_id_of(1u64)) is .None
+    assert DownloadCollection.empty().count() == 0u64
+}
+
+test "a valid record is added and counted" {
+    let empty = DownloadCollection.empty()
+    let .Some(one) = added(empty, record_of(1u64, "first")) else { assert false }
+    assert one.count() == 1u64
+    assert one.contains(task_id_of(1u64))
+    let .Some(found) = one.find(task_id_of(1u64)) else { assert false }
+    assert found == record_of(1u64, "first")
+}
+
+test "several records are added and counted" {
+    let .Some(one) = added(DownloadCollection.empty(), record_of(1u64, "first")) else { assert false }
+    let .Some(two) = added(one, record_of(2u64, "second")) else { assert false }
+    let .Some(three) = added(two, record_of(3u64, "third")) else { assert false }
+    assert three.count() == 3u64
+    assert three.contains(task_id_of(1u64))
+    assert three.contains(task_id_of(2u64))
+    assert three.contains(task_id_of(3u64))
+    let .Some(second) = three.find(task_id_of(2u64)) else { assert false }
+    assert second == record_of(2u64, "second")
+}
+
+test "a duplicate identifier is refused instead of overwriting" {
+    let .Some(one) = added(DownloadCollection.empty(), record_of(1u64, "first")) else { assert false }
+    let .Some(e) = add_refusal(one, record_of(1u64, "second")) else { assert false }
+    assert e.code is .Conflict
+    assert !e.retryable
+    assert e.message == "a download with this identifier is already in the collection"
+    assert e.describe()
+        == "conflict: a download with this identifier is already in the collection"
+    assert one.count() == 1u64
+    let .Some(kept) = one.find(task_id_of(1u64)) else { assert false }
+    assert kept == record_of(1u64, "first")
+    assert add_refusal(one, record_of(1u64, "third")) is .Some(_)
+}
+
+test "an invalid record is refused by its own rules" {
+    let empty = DownloadCollection.empty()
+    let anonymous = DownloadRecord.initial(DownloadMetadata {
+        task_id: nexus.core.TaskId.from_uuid(std.Uuid.nil()),
+        display_name: "anonymous",
+        request: HttpRequest {
+            protocol: nexus.core.Protocol.Http,
+            source_uri: "http://example.invalid/file.bin",
+            destination: Destination { directory: "/tmp/nexus", filename: .None },
+        },
+    })
+    let .Some(nameless) = add_refusal(empty, anonymous) else { assert false }
+    assert nameless.code is .InvalidArgument
+    assert nameless.message == "download identifier must not be nil"
+
+    let base = record_of(2u64, "overshot")
+    let overshot = DownloadRecord {
+        progress: nexus.core.Progress { received: 10u64, expected: .Some(4u64) },
+        ..base
+    }
+    let .Some(impossible) = add_refusal(empty, overshot) else { assert false }
+    assert impossible.code is .InvalidArgument
+    assert impossible.message == "received bytes must not exceed the expected total"
+    assert empty.count() == 0u64
+}
+
+test "lookup of a missing identifier is empty, not an error" {
+    let .Some(one) = added(DownloadCollection.empty(), record_of(1u64, "first")) else { assert false }
+    assert one.find(task_id_of(9u64)) is .None
+    assert !one.contains(task_id_of(9u64))
+    assert one.count() == 1u64
+}
+
+test "removal removes exactly one record" {
+    let .Some(one) = added(DownloadCollection.empty(), record_of(1u64, "first")) else { assert false }
+    let .Some(two) = added(one, record_of(2u64, "second")) else { assert false }
+    let .Some(three) = added(two, record_of(3u64, "third")) else { assert false }
+    let .Some(fewer) = removed(three, task_id_of(2u64)) else { assert false }
+    assert fewer.count() == 2u64
+    assert !fewer.contains(task_id_of(2u64))
+    assert fewer.find(task_id_of(2u64)) is .None
+    assert fewer.contains(task_id_of(1u64))
+    assert fewer.contains(task_id_of(3u64))
+    assert three.count() == 3u64
+}
+
+test "removing a missing identifier fails not_found" {
+    let empty = DownloadCollection.empty()
+    let .Some(e) = remove_refusal(empty, task_id_of(7u64)) else { assert false }
+    assert e.code is .NotFound
+    assert !e.retryable
+    assert e.message == "no download with this identifier is in the collection"
+    assert e.describe() == "not_found: no download with this identifier is in the collection"
+    assert empty.count() == 0u64
+}
+
+test "the count follows every mutation" {
+    let c0 = DownloadCollection.empty()
+    assert c0.count() == 0u64
+    let .Some(c1) = added(c0, record_of(1u64, "first")) else { assert false }
+    assert c1.count() == 1u64
+    let .Some(c2) = added(c1, record_of(2u64, "second")) else { assert false }
+    assert c2.count() == 2u64
+    let .Some(c3) = removed(c2, task_id_of(1u64)) else { assert false }
+    assert c3.count() == 1u64
+    let .Some(c4) = removed(c3, task_id_of(2u64)) else { assert false }
+    assert c4.count() == 0u64
+}
+
+test "removal preserves unrelated records" {
+    let .Some(one) = added(DownloadCollection.empty(), record_of(1u64, "first")) else { assert false }
+    let .Some(two) = added(one, record_of(2u64, "second")) else { assert false }
+    let .Some(three) = added(two, record_of(3u64, "third")) else { assert false }
+    let .Some(fewer) = removed(three, task_id_of(3u64)) else { assert false }
+    let .Some(first) = fewer.find(task_id_of(1u64)) else { assert false }
+    let .Some(second) = fewer.find(task_id_of(2u64)) else { assert false }
+    assert first == record_of(1u64, "first")
+    assert second == record_of(2u64, "second")
+    assert first.state is .Queued
+    assert DownloadRecord.issues(first).is_empty()
+}
+
+test "a removed identifier can be added again" {
+    let .Some(one) = added(DownloadCollection.empty(), record_of(1u64, "first")) else { assert false }
+    let .Some(empty_again) = removed(one, task_id_of(1u64)) else { assert false }
+    assert empty_again.count() == 0u64
+    let .Some(again) = added(empty_again, record_of(1u64, "replacement")) else { assert false }
+    assert again.count() == 1u64
+    let .Some(found) = again.find(task_id_of(1u64)) else { assert false }
+    assert found == record_of(1u64, "replacement")
+}
+
+test "operations answer the same way every time" {
+    let .Some(one) = added(DownloadCollection.empty(), record_of(1u64, "first")) else { assert false }
+    let .Some(again) = added(DownloadCollection.empty(), record_of(1u64, "first")) else { assert false }
+    assert one.count() == again.count()
+    assert one.find(task_id_of(1u64)) == again.find(task_id_of(1u64))
+    assert one.find(task_id_of(9u64)) is .None
+    assert one.find(task_id_of(9u64)) is .None
+    let .Some(shorter) = removed(one, task_id_of(1u64)) else { assert false }
+    let .Some(shorter_again) = removed(again, task_id_of(1u64)) else { assert false }
+    assert shorter.count() == shorter_again.count()
+    let .Some(first) = add_refusal(one, record_of(1u64, "second")) else { assert false }
+    let .Some(second) = add_refusal(again, record_of(1u64, "second")) else { assert false }
+    assert first.code.as_str() == second.code.as_str()
+    assert first.message == second.message
+    assert first.retryable == second.retryable
+}
