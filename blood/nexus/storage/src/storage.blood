@@ -271,7 +271,7 @@ pub fn StorageResult.succeeded(
     StorageResult {
         outcome: .Succeeded,
         code: StorageOutcome.as_str(.Succeeded),
-        message: message,
+        message: message.clone(),
         session: session,
         error: .None,
     }
