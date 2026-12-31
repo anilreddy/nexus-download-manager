@@ -250,22 +250,15 @@ priv fn append_length_issues(
     request: nexus.http.HttpRequest,
     response: TransportResponse,
 ) {
-    match response.content_length {
-        .None => (),
-        .Some(actual) => {
-            match request.expected_length {
-                .None => (),
-                .Some(expected) => {
-                    if expected != actual {
-                        issues.push(nexus.core.EngineError.new(
-                            .SourceChanged,
-                            "the response states ${actual} bytes but the request expected ${expected} bytes",
-                        ))
-                    }
-                }
-            }
-        }
+    let .Some(stated) = response.content_length else { return }
+    let .Some(wanted) = request.expected_length else { return }
+    if wanted == stated {
+        return
     }
+    issues.push(nexus.core.EngineError.new(
+        .SourceChanged,
+        "the response states ${stated} bytes but the request expected ${wanted} bytes",
+    ))
 }
 
 /// What a `Content-Disposition` header said about a file name.

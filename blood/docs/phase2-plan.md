@@ -147,6 +147,17 @@ capability is involved, and 14 new tests cover matching, preservation, failure s
 reset and isolation. [`phase2-mock-transport.md`](phase2-mock-transport.md) records the API, the match
 key and the limits.
 
+**Phase 2.25 has landed:** the rules that decide whether a response is usable for a download.
+`ResponseCheck` reads one `TransportResponse` against one `nexus.http.HttpRequest` and the method used,
+and answers with a category (`downloadable`, `client_error`, `server_error`, `unexpected`), the metadata
+the response contributed, and the first reason it may not be used. The status policy is a stated table —
+`200` and `206` only — and it reuses Phase 2.23's response rules rather than restating them; the
+content-length comparison is `.source_changed` and never invents a total; a `Content-Disposition` file
+name is a suggestion that must pass `nexus.core.is_safe_filename` and can never become a path. The
+bridge to Phase 2.3 progress and Phase 2.4 metadata is two small functions, and neither model gained a
+second rule. No body is read, no request is made and no file is touched.
+[`phase2-response-validation.md`](phase2-response-validation.md) records the policy and the limits.
+
 ## 1. Goal and non-goals
 
 **Goal:** a Blood download provider that transfers real HTTP(S) bytes — single-stream and
