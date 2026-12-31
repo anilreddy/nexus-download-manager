@@ -1,0 +1,610 @@
+/// Sequential response-body chunks, held in memory only: no socket, no file, no worker, no clock.
+///
+/// A response body arrives as a sequence, not as one value. This module models exactly that much and
+/// no more: one chunk carries bytes and its position, one stream counts what has arrived and whether
+/// the body is finished, and one service describes where accepted bytes go. Nothing here reads a
+/// socket, opens a file, allocates a disk buffer or waits for anything, so a caller that transfers
+/// nothing can still drive a body start to finish and get the same answers twice.
+///
+/// The parts are the phases that already own them: byte accounting is Phase 2.3's
+/// `nexus.core.Progress` (a chunk never keeps a second counter), a chunk's own validity is decided
+/// here, and the expected total comes from the same request Phase 2.25 validated against.
+namespace nexus.transport;
+
+/// The largest single chunk this model accepts, in bytes.
+///
+/// A chunk is a slice of a body that has already arrived, so this bound is policy, not a platform
+/// limit: one megabyte keeps a single chunk from standing in for a whole buffered body while staying
+/// far above any read buffer a transport would hand over. It is a constant rather than a guess made
+/// per call, so two chunks of the same size are judged the same way.
+pub const MAX_CHUNK_BYTES: u64 = 1_048_576;
+
+/// One sequential piece of a response body: where it sits in the body, and the bytes it carries.
+///
+/// The bytes are `std.bytes.Bytes`, the standard library's owned, growable byte buffer — the one byte
+/// representation this workspace can build without a capability, and the one a caller can hand on
+/// without a copy (`Bytes.into_vec`, `Bytes.view_of`, `Bytes.push_bytes`). No `str` stands in for
+/// bytes and no byte count is stored beside the data: [[BodyChunk.length]] reads the buffer, so a
+/// chunk whose length disagrees with its data cannot be represented.
+pub struct BodyChunk {
+    /// This chunk's position in the body, counted from zero.
+    pub sequence: u64,
+    /// The bytes it carries.
+    pub data: std.bytes.Bytes,
+}
+
+/// A chunk at `sequence` carrying `data`.
+pub fn BodyChunk.of(sequence: u64, move data: std.bytes.Bytes) -> BodyChunk {
+    BodyChunk { sequence: sequence, data: data }
+}
+
+/// How many bytes this chunk carries — the length of the data it holds, never a separate figure.
+pub fn BodyChunk.length(c: BodyChunk) -> u64 {
+    c.data.len()
+}
+
+/// The bytes this chunk carries, as a read-only view that cannot outlive the chunk.
+pub fn BodyChunk.view(c: BodyChunk) -> [u8] {
+    std.bytes.Bytes.view_of(c.data)
+}
+
+/// Everything wrong with this chunk, in a stable order.
+///
+/// Two rules, both about the chunk alone and neither about the stream that will receive it: a chunk
+/// must carry at least one byte (an empty chunk is how a caller silently loses a read, and it moves
+/// no byte count, so accepting it would only hide the defect) and it must not exceed
+/// [[MAX_CHUNK_BYTES]]. The sequence number needs no rule: it is a `u64`, and a negative position is
+/// unrepresentable.
+pub fn BodyChunk.issues(c: BodyChunk) -> Vec<nexus.core.EngineError> {
+    let issues: Vec<nexus.core.EngineError> = Vec.new()
+    let length = BodyChunk.length(c)
+    if length == 0u64 {
+        issues.push(nexus.core.EngineError.invalid_argument(
+            "a body chunk must carry at least one byte",
+        ))
+    }
+    if length > MAX_CHUNK_BYTES {
+        issues.push(nexus.core.EngineError.invalid_argument(
+            "a body chunk must not exceed 1048576 bytes",
+        ))
+    }
+    issues
+}
+
+/// Refuses `c` with its first issue.
+pub fn BodyChunk.validate(c: BodyChunk) fails { nexus.core.EngineError } {
+    let issues = BodyChunk.issues(c)
+    if issues.is_empty() {
+        return
+    }
+    let first: nexus.core.EngineError = issues[0u64].clone()
+    fail first
+}
+
+/// Where one body has got to: how many bytes arrived, how many were expected, and whether the body
+/// was declared finished.
+///
+/// This is the whole of the accounting. `progress` is Phase 2.3's model — the same `received` and
+/// `expected` pair a `DownloadRecord` carries — so a body's byte count and a download's byte count are
+/// the same number in the same shape, not two counters that could disagree. Nothing here is derived
+/// twice: [[BodyStream.received]] reads `progress.received`, `permille` is Phase 2.3's arithmetic, and
+/// the stream adds only the two facts progress cannot state — which chunk comes next, and whether the
+/// caller declared the body finished.
+///
+/// `completed` is set by [[BodyStream.complete]] and by nothing else. A body whose expected length has
+/// been reached is not complete until that call is made: completion is an explicit decision, so
+/// "every byte arrived" and "the transfer is finished" stay distinguishable.
+@derive(std.Eq, std.Ord, Copy, Show)
+pub struct BodyStream {
+    /// The sequence number the next accepted chunk must carry.
+    pub next_sequence: u64,
+    /// Bytes received, and the total the caller knows.
+    pub progress: nexus.core.Progress,
+    /// Whether the body has been declared finished.
+    pub completed: bool,
+}
+
+/// A stream that has received nothing, expecting `expected` bytes when the caller knows them.
+pub fn BodyStream.initial(expected: Option<u64>) -> BodyStream {
+    BodyStream {
+        next_sequence: 0u64,
+        progress: nexus.core.Progress.initial(expected),
+        completed: false,
+    }
+}
+
+/// How many bytes this body has received.
+pub fn BodyStream.received(s: BodyStream) -> u64 {
+    s.progress.received
+}
+
+/// The total this body's caller stated, when it stated one.
+pub fn BodyStream.expected(s: BodyStream) -> Option<u64> {
+    s.progress.expected
+}
+
+/// Whether this body has been declared finished. Reaching the expected length is not completion.
+pub fn BodyStream.is_complete(s: BodyStream) -> bool {
+    s.completed
+}
+
+/// What one attempt at the body did.
+@derive(std.Eq, std.Ord, Copy, Show)
+pub enum ChunkOutcome {
+    /// The chunk was accepted and the body continues.
+    Accepted,
+    /// The body was declared finished, and now is.
+    Completed,
+    /// Nothing moved: the chunk, the declaration or the stream was refused.
+    Rejected,
+}
+
+/// Stable snake_case text used in diagnostics and in the result's own code field.
+pub fn ChunkOutcome.as_str(o: ChunkOutcome) -> str {
+    match o {
+        .Accepted => "accepted",
+        .Completed => "completed",
+        .Rejected => "rejected",
+    }
+}
+
+/// Whether this outcome moved the body forward.
+pub fn ChunkOutcome.is_accepted(o: ChunkOutcome) -> bool {
+    match o {
+        .Accepted => true,
+        .Completed => true,
+        .Rejected => false,
+    }
+}
+
+/// The answer to one chunk or one completion declaration.
+///
+/// The shape is Phase 2.16's `CommandResult` and Phase 2.26's `FetchResult`: a category beside the
+/// code it reports, a message that cannot disagree with the error it carries, and the state the
+/// attempt produced. `stream` is the body **after** the attempt — identical to the body that was
+/// offered whenever the attempt was refused — so a rejected chunk cannot leave a caller half-advanced
+/// and a test can assert the refusal without a second call.
+@derive(std.Eq, Show)
+pub struct ChunkResult {
+    /// What happened.
+    pub outcome: ChunkOutcome,
+    /// `ChunkOutcome.as_str()` of [[ChunkResult.outcome]].
+    pub code: str,
+    /// One line a caller may log; the error's own message when there is one.
+    pub message: str,
+    /// The chunk this answer is about, or the next sequence a completion was declared at.
+    pub sequence: u64,
+    /// The body after the attempt.
+    pub stream: BodyStream,
+    /// The failure that refused the attempt, exactly when it was refused.
+    pub error: Option<nexus.core.EngineError> = .None,
+}
+
+/// A chunk that was accepted: `stream` moved forward by one chunk, and the body is not yet complete.
+pub fn ChunkResult.accepted(stream: BodyStream, sequence: u64, message: str) -> ChunkResult {
+    ChunkResult {
+        outcome: .Accepted,
+        code: ChunkOutcome.as_str(.Accepted),
+        message: message.clone(),
+        sequence: sequence,
+        stream: stream,
+        error: .None,
+    }
+}
+
+/// A body that was declared finished: `stream` is the same accounting, marked complete.
+pub fn ChunkResult.completed(stream: BodyStream, sequence: u64, message: str) -> ChunkResult {
+    ChunkResult {
+        outcome: .Completed,
+        code: ChunkOutcome.as_str(.Completed),
+        message: message.clone(),
+        sequence: sequence,
+        stream: stream,
+        error: .None,
+    }
+}
+
+/// A refused attempt: `stream` is unchanged, and `error` is the value that refused it.
+pub fn ChunkResult.rejected(
+    stream: BodyStream,
+    sequence: u64,
+    error: nexus.core.EngineError,
+) -> ChunkResult {
+    ChunkResult {
+        outcome: .Rejected,
+        code: ChunkOutcome.as_str(.Rejected),
+        message: error.message.clone(),
+        sequence: sequence,
+        stream: stream,
+        error: .Some(error.clone()),
+    }
+}
+
+/// Everything wrong with this answer, in a stable order.
+///
+/// The rules are the pairing, not the data: the code must name the outcome, the message must be
+/// present, a rejected answer must carry the error whose message it reports (and no other), an
+/// accepted or completed answer must carry no error at all, a completed answer must carry a completed
+/// stream, and an accepted chunk must not claim the body is finished. A result that passes these
+/// cannot tell a caller two different things about the same attempt.
+pub fn ChunkResult.issues(r: ChunkResult) -> Vec<nexus.core.EngineError> {
+    let issues: Vec<nexus.core.EngineError> = Vec.new()
+    if r.code != ChunkOutcome.as_str(r.outcome) {
+        issues.push(nexus.core.EngineError.invalid_state(
+            "a chunk result must report the code of its outcome",
+        ))
+    }
+    if r.message.len() == 0u64 {
+        issues.push(nexus.core.EngineError.invalid_argument(
+            "a chunk result must carry a message",
+        ))
+    }
+    match r.outcome {
+        .Rejected => {
+            match r.error {
+                .None => issues.push(nexus.core.EngineError.invalid_state(
+                    "a rejected chunk must carry the error that refused it",
+                )),
+                .Some(held) => {
+                    if r.message != held.message {
+                        issues.push(nexus.core.EngineError.invalid_state(
+                            "a rejected chunk must report the message of its refusal",
+                        ))
+                    }
+                }
+            }
+        }
+        .Accepted => {
+            match r.error {
+                .Some(_) => issues.push(nexus.core.EngineError.invalid_state(
+                    "an accepted chunk must not carry an error",
+                )),
+                .None => (),
+            }
+            if r.stream.completed {
+                issues.push(nexus.core.EngineError.invalid_state(
+                    "an accepted chunk must not report a completed body",
+                ))
+            }
+        }
+        .Completed => {
+            match r.error {
+                .Some(_) => issues.push(nexus.core.EngineError.invalid_state(
+                    "a completed body must not carry an error",
+                )),
+                .None => (),
+            }
+            if !r.stream.completed {
+                issues.push(nexus.core.EngineError.invalid_state(
+                    "a completed body must report a completed stream",
+                ))
+            }
+        }
+    }
+    issues
+}
+
+/// Whether this answer satisfies [[ChunkResult.issues]].
+pub fn ChunkResult.is_coherent(r: ChunkResult) -> bool {
+    ChunkResult.issues(r).is_empty()
+}
+
+/// Refuses `r` with its first issue.
+pub fn ChunkResult.validate(r: ChunkResult) fails { nexus.core.EngineError } {
+    let issues = ChunkResult.issues(r)
+    if issues.is_empty() {
+        return
+    }
+    let first: nexus.core.EngineError = issues[0u64].clone()
+    fail first
+}
+
+/// Offers `chunk` to `s`, and answers with what the body holds afterwards.
+///
+/// The checks run in a fixed order, and the first one that fails refuses the chunk with `s` returned
+/// untouched — no sequence number, byte count or completion flag moves on a refusal:
+///
+/// 1. **the chunk itself** — [[BodyChunk.issues]]; a defect of the chunk is decided before the state
+///    of the body, because it is true whatever the body holds;
+/// 2. **the body is finished** — a chunk after [[BodyStream.complete]] is `invalid_state`, never
+///    silently dropped and never silently accepted;
+/// 3. **order** — the chunk's sequence must be exactly `next_sequence`: a lower number is a duplicate
+///    and a higher one leaves a gap. Both are `invalid_argument`, because the caller supplied them,
+///    and the message names what was expected;
+/// 4. **length** — when the caller stated a total, the bytes this chunk carries may not take
+///    `received` past it. The count can only grow by an accepted chunk, so a body can never exceed its
+///    stated length, and a zero-length body can never receive a chunk at all.
+///
+/// An accepted chunk adds its length to `received` exactly once and advances `next_sequence` by one.
+/// No byte is stored here: the stream is accounting, and where the bytes go is [[BodySink]]'s answer.
+pub fn BodyStream.accept(s: BodyStream, chunk: BodyChunk) -> ChunkResult {
+    let chunk_issues = BodyChunk.issues(chunk)
+    if !chunk_issues.is_empty() {
+        let first: nexus.core.EngineError = chunk_issues[0u64].clone()
+        return ChunkResult.rejected(s, chunk.sequence, first)
+    }
+    if s.completed {
+        return ChunkResult.rejected(s, chunk.sequence, body_complete_refusal())
+    }
+    if chunk.sequence < s.next_sequence {
+        let refusal = duplicate_chunk_refusal(chunk.sequence, s.next_sequence)
+        return ChunkResult.rejected(s, chunk.sequence, refusal)
+    }
+    if chunk.sequence > s.next_sequence {
+        let refusal = out_of_order_refusal(chunk.sequence, s.next_sequence)
+        return ChunkResult.rejected(s, chunk.sequence, refusal)
+    }
+    let length = BodyChunk.length(chunk)
+    let arrives = s.progress.received + length
+    if s.progress.expected is .Some(total) {
+        if arrives > total {
+            let refusal = over_length_refusal(length, s.progress.received, total)
+            return ChunkResult.rejected(s, chunk.sequence, refusal)
+        }
+    }
+    let grown = nexus.core.Progress { received: arrives, expected: s.progress.expected }
+    let next = BodyStream {
+        next_sequence: s.next_sequence + 1u64,
+        progress: grown,
+        completed: false,
+    }
+    let message = accepted_message(next, length)
+    ChunkResult.accepted(next, chunk.sequence, message)
+}
+
+/// Declares `s` finished, and answers with what the body holds afterwards.
+///
+/// Completion is explicit and idempotent:
+///
+/// - a body whose stated total has not been reached is `invalid_state` — "the body is incomplete" —
+///   and stays unfinished, so a short transfer is reported rather than rounded up;
+/// - a body with no stated total completes here: nobody measured the size, so nothing can contradict
+///   the declaration and no percentage is invented either way;
+/// - declaring a finished body finished again returns the same answer, because the answer is a fact
+///   about the bytes: the same `code`, the same message and the same accounting as the first call.
+///
+/// The sequence number carried by the answer is `next_sequence` — the position a chunk would have had.
+pub fn BodyStream.complete(s: BodyStream) -> ChunkResult {
+    if s.completed {
+        let message = complete_message(s)
+        return ChunkResult.completed(s, s.next_sequence, message)
+    }
+    if s.progress.expected is .Some(total) {
+        if s.progress.received < total {
+            let refusal = incomplete_refusal(s.progress.received, total)
+            return ChunkResult.rejected(s, s.next_sequence, refusal)
+        }
+    }
+    let done = BodyStream {
+        next_sequence: s.next_sequence,
+        progress: s.progress,
+        completed: true,
+    }
+    let message = complete_message(done)
+    ChunkResult.completed(done, done.next_sequence, message)
+}
+
+/// The refusal a chunk earns after the body was declared finished.
+pub fn body_complete_refusal() -> nexus.core.EngineError {
+    nexus.core.EngineError.invalid_state(
+        "the body is already complete; no further chunk is accepted",
+    )
+}
+
+/// The refusal a chunk earns when its position was already received.
+priv fn duplicate_chunk_refusal(sequence: u64, next: u64) -> nexus.core.EngineError {
+    nexus.core.EngineError.invalid_argument(
+        "the body chunk ${sequence} was already received; the next chunk is ${next}",
+    )
+}
+
+/// The refusal a chunk earns when it skips past the next position.
+priv fn out_of_order_refusal(sequence: u64, next: u64) -> nexus.core.EngineError {
+    nexus.core.EngineError.invalid_argument(
+        "the body chunk ${sequence} arrived out of order; the next chunk is ${next}",
+    )
+}
+
+/// The refusal a chunk earns when it would push the received total past the stated one.
+priv fn over_length_refusal(
+    length: u64,
+    received: u64,
+    total: u64,
+) -> nexus.core.EngineError {
+    let arrives = received + length
+    nexus.core.EngineError.invalid_argument(
+        "the chunk of ${length} bytes would reach ${arrives} of ${total} bytes",
+    )
+}
+
+/// The refusal a completion declaration earns when bytes are still missing.
+priv fn incomplete_refusal(received: u64, total: u64) -> nexus.core.EngineError {
+    nexus.core.EngineError.invalid_state(
+        "the body is incomplete; ${received} of ${total} bytes received",
+    )
+}
+
+/// The line an accepted chunk reports.
+priv fn accepted_message(s: BodyStream, length: u64) -> str {
+    let received = s.progress.received
+    if s.progress.expected is .Some(total) {
+        return "the chunk of ${length} bytes was accepted; ${received} of ${total} bytes received"
+    }
+    "the chunk of ${length} bytes was accepted; ${received} bytes received, total unknown"
+}
+
+/// The line a completion reports.
+priv fn complete_message(s: BodyStream) -> str {
+    let received = s.progress.received
+    if s.progress.expected is .Some(total) {
+        return "the body is complete; ${received} of ${total} bytes received"
+    }
+    "the body is complete; ${received} bytes received, total unknown"
+}
+
+/// The consumer contract: what a caller does with the chunks of a body.
+///
+/// Blood 0.0.28 has no trait objects and no stream type in its standard library — a `service` is the
+/// language's polymorphism, and it is the same shape `nexus.engine.DownloadEngine` and
+/// `HttpTransport` already use: a definition declares `needs { BodySink }`, a program root supplies
+/// one `layer`, and the implementation is chosen at compile time.
+///
+/// The contract is deliberately storage-neutral: it names no path, no file, no socket and no buffer,
+/// so a sink may count, checksum, drop or hold bytes, and this module neither knows nor asks which.
+/// Every implementation receives the accounting model itself, so a sink cannot invent a second byte
+/// count: it answers with the [[ChunkResult]] the model produced, and the only thing it may add is
+/// where the bytes went.
+pub service BodySink default BodySink.Absent {
+    /// Offers `chunk` in body order and answers with what the body holds afterwards.
+    ///
+    /// A sink must not move a byte that the model refused, and must record one that it accepted: the
+    /// two answers are `ChunkResult.outcome`'s to state, not the sink's to reinterpret.
+    fn accept(stream: BodyStream, chunk: BodyChunk) -> ChunkResult
+
+    /// Declares the body finished, and answers with what the body holds afterwards.
+    fn finish(stream: BodyStream) -> ChunkResult
+}
+
+/// The sink of a build that contains none.
+///
+/// It is the service default, so a program that provides no sink still compiles and every chunk is
+/// refused with `provider_unavailable` instead of being silently dropped. It keeps the contract's
+/// ordering: a defective chunk or an unfinished body is reported as such *before* the absent sink is
+/// mentioned, because a caller holding a broken body should fix that first. The rules are the model's
+/// own — this layer decides nothing and restates nothing — and it holds no state, so two offers of the
+/// same chunk answer the same way.
+pub layer BodySink.Absent: BodySink {
+    fn accept(stream: BodyStream, chunk: BodyChunk) -> ChunkResult {
+        let checked = BodyStream.accept(stream, chunk)
+        if checked.outcome is .Rejected {
+            return checked
+        }
+        ChunkResult.rejected(stream, chunk.sequence, absent_sink_error())
+    }
+
+    fn finish(stream: BodyStream) -> ChunkResult {
+        let checked = BodyStream.complete(stream)
+        if checked.outcome is .Rejected {
+            return checked
+        }
+        ChunkResult.rejected(stream, stream.next_sequence, absent_sink_error())
+    }
+}
+
+/// The failure [[BodySink.Absent]] reports for a chunk it could have taken: nothing to take it.
+///
+/// `provider_unavailable` is the category the engine and transport contracts already use for "no
+/// provider is compiled into this build", so a caller needs no new rule to recognise it. It is not a
+/// retry candidate in the sense that matters here: no amount of feeding compiles a sink in.
+pub fn absent_sink_error() -> nexus.core.EngineError {
+    nexus.core.EngineError.provider_unavailable(
+        "no response body sink is compiled into this build; this phase defines the contract only",
+    )
+}
+
+/// What one memory sink has accepted: the bytes themselves, and how many chunks carried them.
+///
+/// The bytes are held as `std.bytes.Bytes` — the same representation a chunk carries — so a test can
+/// prove that an accepted chunk's content survives byte for byte and that a refused one left no
+/// trace. Nothing is written anywhere: this state lives inside one `provide` scope and dies with it.
+priv struct BodyStore {
+    priv data: std.bytes.Bytes,
+    priv chunks: u64,
+}
+
+/// Reading back what a [[BodySink.Memory]] scope holds, so a test can inspect the sink itself.
+///
+/// The shape is `MockControl`'s beside `HttpTransport.Mock`: the service under test answers like a
+/// sink, and a separate sealed service reports what it holds. Every operation is a read of in-memory
+/// state; none of them opens a file, reads a clock or runs anything in the background.
+pub service BodyControl {
+    /// How many bytes this sink has accepted.
+    fn received_bytes() -> u64
+    /// How many chunks this sink has accepted.
+    fn chunk_count() -> u64
+    /// The accepted byte at `index`, or `None` past the end — so a test can compare contents exactly.
+    fn byte_at(index: u64) -> Option<u8>
+    /// Forgets every accepted chunk. The scope stays usable.
+    fn reset()
+}
+
+/// The memory sink's empty state, behind the lock every operation uses.
+priv fn body_store() -> std.sync.Mutex<BodyStore> {
+    std.sync.Mutex.new<BodyStore>(BodyStore.empty())
+}
+
+/// A store that has accepted nothing.
+priv fn BodyStore.empty() -> BodyStore {
+    BodyStore { data: std.bytes.Bytes.new(), chunks: 0u64 }
+}
+
+/// Keeps the bytes of an accepted chunk, and counts it.
+priv fn BodyStore.hold(mut st: BodyStore, chunk: BodyChunk) {
+    st.data.push_bytes(std.bytes.Bytes.view_of(chunk.data))
+    st.chunks = st.chunks + 1u64
+}
+
+/// Forgets every byte and every chunk.
+priv fn BodyStore.forget(mut st: BodyStore) {
+    st.data.clear()
+    st.chunks = 0u64
+}
+
+/// A deterministic in-memory sink: it holds the bytes it accepted and nothing else.
+///
+/// It implements [[BodySink]] honestly — the model decides, this layer only stores — so the accounting
+/// a caller reads back is the accounting [[BodyStream]] produced. A refused chunk is never stored,
+/// which is what makes "no content is silently discarded" checkable: the store grows by exactly the
+/// bytes of the chunks that were accepted, and by nothing else. It holds no capability (`caps: []` in
+/// the package), so it cannot write a file, open a socket or read a clock.
+///
+/// Isolation: the store is constructed with the layer, so each `provide { BodySink.Memory }` scope
+/// starts empty and dies with the block. There is no global mutable state anywhere in this package.
+pub layer BodySink.Memory(): BodySink, BodyControl {
+    let store: std.sync.Mutex<BodyStore> = body_store()
+
+    // --- BodySink ---
+
+    fn accept(stream: BodyStream, chunk: BodyChunk) -> ChunkResult {
+        let result = BodyStream.accept(stream, chunk)
+        if ChunkOutcome.is_accepted(result.outcome) {
+            std.sync.Mutex.with<BodyStore, ()>(store, |mut st: BodyStore| -> () {
+                st.hold(chunk)
+            })
+        }
+        result
+    }
+
+    fn finish(stream: BodyStream) -> ChunkResult {
+        BodyStream.complete(stream)
+    }
+
+    // --- BodyControl ---
+
+    fn received_bytes() -> u64 {
+        std.sync.Mutex.with<BodyStore, u64>(store, |mut st: BodyStore| -> u64 {
+            st.data.len()
+        })
+    }
+
+    fn chunk_count() -> u64 {
+        std.sync.Mutex.with<BodyStore, u64>(store, |mut st: BodyStore| -> u64 {
+            st.chunks
+        })
+    }
+
+    fn byte_at(index: u64) -> Option<u8> {
+        std.sync.Mutex.with<BodyStore, Option<u8>>(store, |mut st: BodyStore| -> Option<u8> {
+            if index >= st.data.len() {
+                return .None
+            }
+            .Some(st.data.byte(index))
+        })
+    }
+
+    fn reset() {
+        std.sync.Mutex.with<BodyStore, ()>(store, |mut st: BodyStore| -> () {
+            st.forget()
+        })
+    }
+}
