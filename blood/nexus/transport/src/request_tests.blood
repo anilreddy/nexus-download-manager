@@ -116,7 +116,7 @@ test "a malformed source URI is refused by the request contract's own rule" {
     assert word.code is .InvalidArgument
     assert word.message == "source URI must be a valid URL"
 
-    let other_scheme = request_of(.Http, .Http, "ftp://mirror.example.org/file.bin")
+    let other_scheme = request_of(.Get, .Http, "ftp://mirror.example.org/file.bin")
     let .Some(scheme) = first_of(TransportRequest.issues(other_scheme)) else { assert false }
     assert scheme.code is .UnsupportedProtocol
     assert scheme.message == "source URI must start with http:// or https://"
