@@ -6,12 +6,13 @@
 /// (`DownloadMetadata`), how several downloads are held, found, ordered, prioritised,
 /// priority-ordered, cancellable, explicable when it fails, eligible or not for a retry it never
 /// performs, able to say what its bytes should have been, able to show a frozen view of itself, and
-/// able to describe the changes it went through as data nobody publishes, and able to state what a
-/// caller asks of it without doing it (`DownloadCollection`, `Priority`, `DownloadFailure`,
-/// `RetryPolicy`, `IntegrityMetadata`, `DownloadSnapshot`, `DownloadEvent`, `DownloadCommand`), decides — purely and deterministically — whether either is well-formed, and
-/// states what the engine declares about itself. It opens no socket, starts no task, touches no
-/// file and reads no clock, so it holds no capability at all and every rule it states is testable
-/// off-line.
+/// able to describe the changes it went through as data nobody publishes, able to state what a
+/// caller asks of it without doing it, and able to say what came of asking (`DownloadCollection`,
+/// `Priority`, `DownloadFailure`, `RetryPolicy`, `IntegrityMetadata`, `DownloadSnapshot`,
+/// `DownloadEvent`, `DownloadCommand`, `CommandResult`), decides — purely and deterministically —
+/// whether either is well-formed, and states what the engine declares about itself. It opens no
+/// socket, starts no task, touches no file and reads no clock, so it holds no capability at all and
+/// every rule it states is testable off-line.
 ///
 /// The application lifecycle stays in `nexus.session`; nothing here knows what a session is.
 Package {

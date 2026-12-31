@@ -83,6 +83,12 @@ Eligibility is borrowed from the lifecycle table, the queue-position rule from t
 permission from Phase 2.11's decision. No handler, no executor, no dispatcher, no side effect.
 [`phase2-command-model.md`](phase2-command-model.md) records the rules.
 
+**Phase 2.16 has landed:** `CommandResult` — seven outcome categories, a stable code each, a message,
+the affected identifier, an optional snapshot and the structured error it reuses. One success agreement
+and one snapshot identity rule are the whole validation. Nothing executes a command; the contract exists
+for the executor a later phase will write.
+[`phase2-command-result.md`](phase2-command-result.md) records the rules.
+
 ## 1. Goal and non-goals
 
 **Goal:** a Blood download provider that transfers real HTTP(S) bytes — single-stream and
