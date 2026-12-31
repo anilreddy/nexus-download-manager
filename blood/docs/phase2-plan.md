@@ -89,6 +89,12 @@ and one snapshot identity rule are the whole validation. Nothing executes a comm
 for the executor a later phase will write.
 [`phase2-command-result.md`](phase2-command-result.md) records the rules.
 
+**Phase 2.17 has landed:** the central domain invariant check — `DownloadRecord.invariant_issues`,
+`DownloadCollection.invariant_issues` and `DownloadSnapshot.queue_invariant_issues`. It borrows every
+rule a field type already owns and adds exactly one of its own: a completed download must have received
+every expected byte. Everything the model cannot yet state is written down rather than guessed.
+[`phase2-invariants.md`](phase2-invariants.md) records the rules and the gaps.
+
 ## 1. Goal and non-goals
 
 **Goal:** a Blood download provider that transfers real HTTP(S) bytes — single-stream and
