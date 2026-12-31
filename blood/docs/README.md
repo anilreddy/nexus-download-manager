@@ -55,7 +55,7 @@ error, or a database.
 | Question | Answer |
 | --- | --- |
 | Does the code exist and is it complete? | Yes — six members, two program roots, 32 test suites (one per file that declares tests) |
-| Was it compiled and tested? | **Yes, on GitHub-hosted `ubuntu-latest`, `windows-latest` and `macos-latest` runners.** `load`, `check`, `lint`, `test` (408 tests; 31 of them from Phase 2.21, 23 from Phase 2.19, 16 from Phase 2.18, 23 from Phase 2.17, 11 from Phase 2.16, 15 from Phase 2.15, 12 from Phase 2.14, 12 from Phase 2.13, 14 from Phase 2.12, 15 from Phase 2.11, 14 from Phase 2.10, 12 from Phase 2.9, 11 from Phase 2.8, 11 from Phase 2.7, 13 from Phase 2.6, 12 from Phase 2.5, 13 from Phase 2.4, 11 from Phase 2.3, 13 from Phase 2.2 and 25 from Phase 2.1), both programs twice byte-identically, and `build` all pass. The development container itself could not download the toolchain; `blood/docs/phase1-validation.md` records that, the three blocked paths and every step of the recorded run |
+| Was it compiled and tested? | **Yes, on GitHub-hosted `ubuntu-latest`, `windows-latest` and `macos-latest` runners.** `load`, `check`, `lint`, `test` (422 tests; 14 of them end-to-end integration scenarios from Phase 2.22, 31 from Phase 2.21, 23 from Phase 2.19, 16 from Phase 2.18, 23 from Phase 2.17, 11 from Phase 2.16, 15 from Phase 2.15, 12 from Phase 2.14, 12 from Phase 2.13, 14 from Phase 2.12, 15 from Phase 2.11, 14 from Phase 2.10, 12 from Phase 2.9, 11 from Phase 2.8, 11 from Phase 2.7, 13 from Phase 2.6, 12 from Phase 2.5, 13 from Phase 2.4, 11 from Phase 2.3, 13 from Phase 2.2 and 25 from Phase 2.1), both programs twice byte-identically, and `build` all pass. The development container itself could not download the toolchain; `blood/docs/phase1-validation.md` records that, the three blocked paths and every step of the recorded run |
 | Was the syntax checked against the real compiler's sources? | Yes — every construct was read from the `v0.0.28` tag, and `blood/docs/phase1-validation.md` lists what is settled by that reading and what still needs a compiler |
 | Does it run in CI? | Yes — on **Linux, Windows and macOS**. `.github/workflows/blood-ci.yml` is one matrix workflow: each runner installs the pinned toolchain, verifies it against the release's `SHA256SUMS.txt`, and runs `load`/`check`/`lint`/`test`/`run`/`build`; it fails loudly when the toolchain is missing instead of skipping, and a failing command annotates the head and tail of its own log |
 | Does it change the product? | No. Rust remains the only provider, the database is untouched, and no Rust dependency was added |
@@ -119,6 +119,8 @@ error, or a database.
   choices, and the difference between compiler compatibility and desktop support.
 - [`phase2-queue-retry.md`](phase2-queue-retry.md) — Phase 2.21: queue moves as reordering only, and
   retry requests as counted acknowledgements that change no state, because `failed` is terminal.
+- [`phase2-integration.md`](phase2-integration.md) — Phase 2.22: fourteen end-to-end domain scenarios,
+  the groups they are organised into, and the scenarios the domain cannot support yet.
 
 ## Invariants this phase keeps
 
