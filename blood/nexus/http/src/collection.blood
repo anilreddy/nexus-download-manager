@@ -225,6 +225,38 @@ pub fn DownloadCollection.ordered(c: DownloadCollection) -> Vec<DownloadRecord> 
     queue
 }
 
+/// The records in priority order — `High`, then `Normal`, then `Low` — leaving the collection alone.
+///
+/// This is an explicit **read**. The queue keeps its own order: `ordered` still answers insertion
+/// order, positions still address the same records, and nothing here is stored back. A caller that
+/// never asks for this view never sees a priority affect anything.
+///
+/// The order is **stable**: the view is built by walking the queue once per level, so records that
+/// share a priority appear in exactly the order the queue holds them. Equal-priority records are never
+/// compared with each other — there is no fallback on display name, size or state, and therefore
+/// nothing that could break a tie differently on two runs over equal contents.
+///
+/// Nothing here reorders the queue. A policy that rewrites positions whenever a priority changes
+/// belongs to a phase that can say what happens to a download already in flight; this operation only
+/// answers a question, and never stores the answer back.
+pub fn DownloadCollection.priority_ordered(c: DownloadCollection) -> Vec<DownloadRecord> {
+    let levels: Vec<Priority> = Vec.new()
+    levels.push(.High)
+    levels.push(.Normal)
+    levels.push(.Low)
+    let view: Vec<DownloadRecord> = Vec.new()
+    for i in 0..levels.len() {
+        let level = levels[i]
+        for j in 0..c.records.len() {
+            let record = c.records[j].clone()
+            if record.priority == level {
+                view.push(record)
+            }
+        }
+    }
+    view
+}
+
 /// The collection with `id` moved to `position`, or a failure explaining why it cannot move.
 ///
 /// `position` is zero-based and must address a record that exists after the move, so it must be less
