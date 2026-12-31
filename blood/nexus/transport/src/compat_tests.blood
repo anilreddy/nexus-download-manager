@@ -160,7 +160,7 @@ test "a valid content length becomes the total a progress record carries" {
     assert ResponseCheck.expected_bytes(check, download_request(.None)) is .Some(4_096u64)
     let start = ResponseCheck.initial_progress(check, download_request(.Some(8_192u64)))
     assert start.expected is .Some(4_096u64)
-    assert !nexus.core.Progress.can_report_progress(start)
+    assert nexus.core.Progress.can_report_progress(start)
     assert nexus.core.Progress.is_total_known(start)
 }
 

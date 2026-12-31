@@ -259,7 +259,7 @@ priv fn append_length_issues(
                     if expected != actual {
                         issues.push(nexus.core.EngineError.new(
                             .SourceChanged,
-                            "the response states ${actual} bytes but the request expected ${expected}",
+                            "the response states ${actual} bytes but the request expected ${expected} bytes",
                         ))
                     }
                 }
