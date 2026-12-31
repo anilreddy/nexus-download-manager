@@ -225,6 +225,53 @@ pub fn DownloadCollection.ordered(c: DownloadCollection) -> Vec<DownloadRecord> 
     queue
 }
 
+/// The collection with `id` cancelled, or a failure explaining why it cannot be.
+///
+/// Cancellation is a **state transition** and nothing more: the record moves to
+/// `nexus.core.DownloadState.Cancelled` through Phase 2.2's own validator, and no socket, worker,
+/// thread or file is touched, because this build has none. The record keeps its identifier, its
+/// metadata, its progress, its priority and its position — only the state field changes.
+///
+/// Whether a record may be cancelled is not decided here. `Queued`, `Preparing`, `Downloading` and
+/// `Paused` may all become `Cancelled` because the transition table says so; `Completed`, `Failed`
+/// and `Cancelled` are terminal and are refused by the same table. A refusal is
+/// `invalid_state`, not retryable, and names both ends of the move.
+///
+/// Cancelling a download that is already cancelled therefore fails, deterministically:
+/// `cancelled is terminal and cannot become cancelled`. That is the validator's answer rather than a
+/// special case here — a second cancellation is a caller mistake worth reporting, and inventing a
+/// quieter answer would be a second, competing transition rule.
+///
+/// A missing identifier is `not_found`, the collection's established answer, checked before the
+/// transition so a caller that named no download is told exactly that.
+pub fn DownloadCollection.cancel(
+    c: DownloadCollection,
+    id: nexus.core.TaskId,
+) -> DownloadCollection fails { nexus.core.EngineError } {
+    match DownloadCollection.index_of(c, id) {
+        .Some(target) => {
+            let held = c.records[target].clone()
+            nexus.core.DownloadState.validate_transition(held.state, .Cancelled)?
+            let updated: Vec<DownloadRecord> = Vec.new()
+            for i in 0..c.records.len() {
+                if i == target {
+                    let current = c.records[i].clone()
+                    updated.push(DownloadRecord { state: .Cancelled, ..current })
+                } else {
+                    updated.push(c.records[i].clone())
+                }
+            }
+            DownloadCollection { records: updated }
+        }
+        .None => {
+            let missing = nexus.core.EngineError.not_found(
+                "no download with this identifier is in the collection",
+            )
+            fail missing
+        }
+    }
+}
+
 /// The records in priority order — `High`, then `Normal`, then `Low` — leaving the collection alone.
 ///
 /// This is an explicit **read**. The queue keeps its own order: `ordered` still answers insertion
