@@ -1,0 +1,200 @@
+/// Request and response headers: one name/value pair, a list of them, and the rules they obey.
+namespace nexus.transport;
+
+/// One header field: a token name and an opaque value.
+///
+/// Both halves are text and neither is interpreted: a transport sorts, forwards and matches headers, it
+/// does not parse them. A name is a **token** (RFC 7230's `tchar` set) and a value may not be empty,
+/// may not begin or end with a space and may not contain a control byte — which is exactly the subset
+/// of the grammar a contraction-free implementation can decide byte by byte, and enough to stop a value
+/// smuggling a line break into a message.
+///
+/// Header names are **case-insensitive** on the wire, so [[Headers.find]] compares them that way while
+/// this type keeps the caller's spelling for reporting.
+@derive(std.Eq, Show)
+pub struct Header {
+    pub name: str,
+    pub value: str,
+}
+
+/// Every reason `h` is not a usable header, in a stable order: the name, then the value.
+///
+/// Both refusals are `invalid_argument` and not retryable: a malformed header never becomes well formed
+/// by asking again.
+pub fn Header.issues(h: Header) -> Vec<nexus.core.EngineError> {
+    let issues: Vec<nexus.core.EngineError> = Vec.new()
+    if h.name.len() == 0u64 {
+        issues.push(nexus.core.EngineError.invalid_argument("a header name must not be empty"))
+        return issues
+    }
+    if !is_token(h.name) {
+        issues.push(nexus.core.EngineError.invalid_argument(
+            "a header name must be a token: letters, digits and !#$%&'*+-.^_`|~ only",
+        ))
+    }
+    if h.value.len() == 0u64 {
+        issues.push(nexus.core.EngineError.invalid_argument("a header value must not be empty"))
+    }
+    if h.value.len() > 0u64 {
+        if h.value.byte(0u64) == ' ' || h.value.byte(h.value.len() - 1u64) == ' ' {
+            issues.push(nexus.core.EngineError.invalid_argument(
+                "a header value must not begin or end with a space",
+            ))
+        }
+        if has_control_byte(h.value) {
+            issues.push(nexus.core.EngineError.invalid_argument(
+                "a header value must not contain a control byte",
+            ))
+        }
+    }
+    issues
+}
+
+/// Refuses `h` with its first issue.
+pub fn Header.validate(h: Header) fails { nexus.core.EngineError } {
+    let issues = Header.issues(h)
+    if issues.is_empty() {
+        return
+    }
+    let first: nexus.core.EngineError = issues[0u64].clone()
+    fail first
+}
+
+/// A validated list of headers, in the order the caller stated them.
+///
+/// A list, not a map: HTTP allows a name to appear more than once, order is meaningful when a header is
+/// repeated, and the transport must not reorder what it was given. There is no `std.Eq` and no
+/// `std.Show` on the list — a `Vec` field has neither — so it offers the same accessors the rest
+/// of the workspace's list types do (`len`, `at`), and comparison happens header by header.
+pub struct Headers {
+    priv items: Vec<Header>,
+}
+
+/// No headers at all, which is a valid request.
+pub fn Headers.empty() -> Headers {
+    Headers { items: Vec.new() }
+}
+
+/// Appends `header` to the list, preserving position.
+pub fn Headers.push(mut h: Headers, header: Header) {
+    h.items.push(header)
+}
+
+/// How many headers the list holds.
+pub fn Headers.len(h: Headers) -> u64 {
+    h.items.len()
+}
+
+/// The header at `index`, in the order it was pushed, or `None` when the list is shorter.
+pub fn Headers.at(h: Headers, index: u64) -> Option<Header> {
+    if index >= h.items.len() {
+        return .None
+    }
+    .Some(h.items[index].clone())
+}
+
+/// The value of the first header named `name`, compared case-insensitively, or `None`.
+///
+/// Case-insensitive is the wire rule, not a convenience: `Content-Type`, `content-type` and
+/// `CONTENT-TYPE` name one header field, and a transport that treated them as three would forward a
+/// message a server reads differently from the one the caller meant. The caller's spelling is preserved
+/// in the list; only the comparison folds case.
+pub fn Headers.find(h: Headers, name: str) -> Option<str> {
+    for i in 0..h.items.len() {
+        if equals_ci(h.items[i].name, name) {
+            return .Some(h.items[i].value.clone())
+        }
+    }
+    .None
+}
+
+/// Every reason the list is not usable, in position order: each header's own issues, in turn.
+///
+/// An aggregator, not a second opinion: it can report nothing a single header would not, and it never
+/// reorders, repairs or drops a header.
+pub fn Headers.issues(h: Headers) -> Vec<nexus.core.EngineError> {
+    let issues: Vec<nexus.core.EngineError> = Vec.new()
+    for i in 0..h.items.len() {
+        for issue in Header.issues(h.items[i]) {
+            issues.push(issue.clone())
+        }
+    }
+    issues
+}
+
+/// Whether `value` holds a byte a header value may not: anything below the space, or `DEL`.
+pub fn has_control_byte(value: str) -> bool {
+    for i in 0..value.len() {
+        let byte = value.byte(i)
+        if byte < ' ' {
+            return true
+        }
+        if byte == 127u8 {
+            return true
+        }
+    }
+    false
+}
+
+/// Whether `text` is an RFC 7230 token: one or more letters, digits or listed punctuation.
+pub fn is_token(text: str) -> bool {
+    if text.len() == 0u64 {
+        return false
+    }
+    for i in 0..text.len() {
+        if !is_token_byte(text.byte(i)) {
+            return false
+        }
+    }
+    true
+}
+
+/// Whether `a` and `b` are the same ASCII text ignoring case.
+///
+/// Bytes above `Z` are compared unchanged, so a UTF-8 continuation byte can never be mistaken for an
+/// ASCII letter and a non-ASCII name is not silently folded into an ASCII one.
+pub fn equals_ci(a: str, b: str) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for i in 0..a.len() {
+        if ascii_lower(a.byte(i)) != ascii_lower(b.byte(i)) {
+            return false
+        }
+    }
+    true
+}
+
+/// The punctuation a token may contain besides letters and digits.
+priv fn token_punctuation() -> str {
+    "!#$%&'*+-.^_`|~"
+}
+
+/// Whether `c` is a token byte.
+priv fn is_token_byte(c: u8) -> bool {
+    if c >= 'a' && c <= 'z' {
+        return true
+    }
+    if c >= 'A' && c <= 'Z' {
+        return true
+    }
+    if c >= '0' && c <= '9' {
+        return true
+    }
+    let punctuation = token_punctuation()
+    for i in 0..punctuation.len() {
+        if punctuation.byte(i) == c {
+            return true
+        }
+    }
+    false
+}
+
+/// ASCII-only lowercasing; bytes outside `A`–`Z` are returned unchanged.
+priv fn ascii_lower(c: u8) -> u8 {
+    if c >= 'A' && c <= 'Z' {
+        c + 32u8
+    } else {
+        c
+    }
+}

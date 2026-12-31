@@ -1,0 +1,161 @@
+/// The transport answer and the service: what `submit` says, and what a coherent result looks like.
+namespace nexus.transport;
+
+/// A `200 OK` for a GET of one file, stated rather than received.
+priv fn stated_response() -> TransportResponse {
+    TransportResponse {
+        status: StatusCode.ok(),
+        headers: Headers.empty(),
+        content_length: .Some(8_192u64),
+        content_type: .Some("application/octet-stream"),
+    }
+}
+
+/// A GET over HTTPS with no headers.
+priv fn sample_request() -> TransportRequest {
+    TransportRequest.of(.Get, .Https, "https://mirror.example.org/nexus/download-3.bin")
+}
+
+test "the absent transport refuses a usable request instead of answering it" {
+    provide { HttpTransport.Absent } {
+        let result = HttpTransport.submit(sample_request())
+        assert result.outcome is .Failed
+        assert result.as_str() == "failed"
+        assert !TransportResult.is_success(result)
+        assert result.response is .None
+        assert TransportResult.response(result) is .None
+        let .Some(error) = TransportResult.failure(result) else { assert false }
+        assert error.code is .ProviderUnavailable
+        assert error.message
+            == "no HTTP transport is compiled into this build; this phase defines the contract only"
+        assert error.describe().contains("provider_unavailable: no HTTP transport is compiled")
+        assert TransportResult.is_coherent(result)
+    }
+}
+
+test "the absent transport answers the same way twice" {
+    provide { HttpTransport.Absent } {
+        let .Some(first) = TransportResult.failure(HttpTransport.submit(sample_request())) else {
+            assert false
+        }
+        let .Some(second) = TransportResult.failure(HttpTransport.submit(sample_request())) else {
+            assert false
+        }
+        assert first.code == second.code
+        assert first.message == second.message
+        assert first.retryable == second.retryable
+    }
+}
+
+test "an unusable request is refused as unusable, not as an absent provider" {
+    provide { HttpTransport.Absent } {
+        let broken = TransportRequest.of(.Head, .Https, "https://")
+        let .Some(refusal) = TransportResult.failure(HttpTransport.submit(broken)) else {
+            assert false
+        }
+        assert refusal.code is .InvalidArgument
+        assert refusal.message == "source URI must name a host"
+
+        let unsupported = TransportRequest.of(.Get, .BitTorrent, "magnet:?xt=urn:btih:0")
+        let .Some(offered) = TransportResult.failure(HttpTransport.submit(unsupported)) else {
+            assert false
+        }
+        assert offered.code is .UnsupportedProtocol
+        assert offered.message == "this engine accepts only http and https requests"
+    }
+}
+
+test "a success result carries its response and nothing else" {
+    let result = TransportResult.responded(stated_response())
+    assert TransportResult.is_success(result)
+    assert result.outcome is .Responded
+    assert result.as_str() == "responded"
+    assert result.error is .None
+    assert TransportResult.failure(result) is .None
+    let .Some(response) = TransportResult.response(result) else { assert false }
+    assert response.status.code == 200u64
+    assert TransportResponse.is_ok(response)
+    assert response.content_length is .Some(8_192u64)
+    assert response.content_type is .Some("application/octet-stream")
+    assert TransportResult.issues(result).is_empty()
+    assert TransportResult.is_coherent(result)
+}
+
+test "a failure result carries its error and nothing else" {
+    let error = nexus.core.EngineError.new(.Network, "the peer reset the connection")
+    let result = TransportResult.failed(error)
+    assert !TransportResult.is_success(result)
+    assert result.outcome is .Failed
+    assert result.as_str() == "failed"
+    assert result.response is .None
+    let .Some(held) = TransportResult.failure(result) else { assert false }
+    assert held.code is .Network
+    assert held.retryable
+    assert held.message == "the peer reset the connection"
+    assert TransportResult.is_coherent(result)
+}
+
+test "a transport failure keeps the error vocabulary the engine already uses" {
+    let tls = nexus.core.EngineError.new(.Tls, "the certificate does not match the host")
+    let result = TransportResult.failed(tls)
+    let .Some(held) = TransportResult.failure(result) else { assert false }
+    assert held.code is .Tls
+    assert !held.retryable
+    let fault = TransportResult.failed(nexus.core.EngineError.provider_fault("no worker pool"))
+    let .Some(broken) = TransportResult.failure(fault) else { assert false }
+    assert broken.code is .ProviderFault
+    assert broken.describe() == "provider_fault: no worker pool"
+}
+
+test "a result that carries both payloads, or neither, is incoherent" {
+    let empty = TransportResult { outcome: .Responded }
+    let issues = TransportResult.issues(empty)
+    assert issues.len() == 1u64
+    let first: nexus.core.EngineError = issues[0u64].clone()
+    assert first.code is .InvalidState
+    assert first.message == "a responded transport result must carry its response"
+
+    let both = TransportResult {
+        outcome: .Responded,
+        response: .Some(stated_response()),
+        error: .Some(nexus.core.EngineError.invalid_state("stale")),
+    }
+    let mixed = TransportResult.issues(both)
+    assert mixed.len() == 1u64
+    let second: nexus.core.EngineError = mixed[0u64].clone()
+    assert second.message == "a responded transport result must not carry an error"
+
+    let confused = TransportResult {
+        outcome: .Failed,
+        response: .Some(stated_response()),
+    }
+    let incoherent = TransportResult.issues(confused)
+    assert incoherent.len() == 2u64
+    let missing: nexus.core.EngineError = incoherent[0u64].clone()
+    let extra: nexus.core.EngineError = incoherent[1u64].clone()
+    assert missing.message == "a failed transport result must carry its error"
+    assert extra.message == "a failed transport result must not carry a response"
+
+    try {
+        TransportResult.validate(empty)?
+        assert false
+    } catch {
+        e => assert e.code is .InvalidState
+    }
+}
+
+test "a response carried by a result is validated with it" {
+    let broken = TransportResponse {
+        status: StatusCode.of(204u64),
+        headers: Headers.empty(),
+        content_length: .Some(64u64),
+        content_type: .None,
+    }
+    let result = TransportResult.responded(broken)
+    assert result.outcome is .Responded
+    let issues = TransportResult.issues(result)
+    assert issues.len() == 1u64
+    let first: nexus.core.EngineError = issues[0u64].clone()
+    assert first.message == "a 204 response must not state a content length"
+    assert !TransportResult.is_coherent(result)
+}

@@ -26,6 +26,52 @@ pub struct HttpRequest {
     pub expected_length: Option<u64> = .None,
 }
 
+/// Every reason `uri` cannot be the source of a `protocol` transfer, in validation order.
+///
+/// This is the request contract's URI rule stated as a function of its two inputs, so a caller that
+/// holds a source URI **without** a destination or an expected length — `nexus.transport`'s request
+/// does — asks the same question instead of restating it. One rule, one implementation: this function
+/// is what [[HttpRequest.issues]] runs, and the transport contract calls it rather than copying it.
+///
+/// The order is the one [[HttpRequest.issues]] reports: an empty URI, then a protocol this package
+/// does not model, then at most one verdict from the URI itself — unparseable, a scheme that is not
+/// http/https, a scheme that disagrees with `protocol`, or a missing host. The verdicts are mutually
+/// exclusive, so a malformed source is reported once, by cause. An unsupported scheme is
+/// `unsupported_protocol`; everything else is `invalid_argument`, and neither is retryable: repeating
+/// a malformed request cannot make it well formed.
+pub fn HttpRequest.uri_issues(
+    protocol: nexus.core.Protocol,
+    uri: str,
+) -> Vec<nexus.core.EngineError> {
+    let issues: Vec<nexus.core.EngineError> = Vec.new()
+    if uri.len() == 0u64 {
+        issues.push(nexus.core.EngineError.invalid_argument("source URI must not be empty"))
+    }
+    if !is_http_protocol(protocol) {
+        issues.push(nexus.core.EngineError.unsupported_protocol(
+            "this engine accepts only http and https requests",
+        ))
+    }
+    if uri.len() > 0u64 {
+        match classify_source_uri(uri, protocol) {
+            .Unparseable => issues.push(nexus.core.EngineError.invalid_argument(
+                "source URI must be a valid URL",
+            )),
+            .OtherScheme => issues.push(nexus.core.EngineError.unsupported_protocol(
+                "source URI must start with http:// or https://",
+            )),
+            .SchemeMismatch => issues.push(nexus.core.EngineError.invalid_argument(
+                "protocol does not match the source URI scheme",
+            )),
+            .NoHost => issues.push(nexus.core.EngineError.invalid_argument(
+                "source URI must name a host",
+            )),
+            .Acceptable => (),
+        }
+    }
+    issues
+}
+
 /// Every reason `r` must not be accepted, in a stable order, and nothing else.
 ///
 /// Validation is pure and total: no network, no file, no clock, no configuration. The same request
@@ -43,32 +89,7 @@ pub struct HttpRequest {
 /// policy to the caller, so the http/https requirement, the scheme/protocol agreement and the
 /// non-empty host below are this contract's rules, not the parser's.
 pub fn HttpRequest.issues(r: HttpRequest) -> Vec<nexus.core.EngineError> {
-    let issues: Vec<nexus.core.EngineError> = Vec.new()
-    if r.source_uri.len() == 0u64 {
-        issues.push(nexus.core.EngineError.invalid_argument("source URI must not be empty"))
-    }
-    if !is_http_protocol(r.protocol) {
-        issues.push(nexus.core.EngineError.unsupported_protocol(
-            "this engine accepts only http and https requests",
-        ))
-    }
-    if r.source_uri.len() > 0u64 {
-        match classify_source_uri(r.source_uri, r.protocol) {
-            .Unparseable => issues.push(nexus.core.EngineError.invalid_argument(
-                "source URI must be a valid URL",
-            )),
-            .OtherScheme => issues.push(nexus.core.EngineError.unsupported_protocol(
-                "source URI must start with http:// or https://",
-            )),
-            .SchemeMismatch => issues.push(nexus.core.EngineError.invalid_argument(
-                "protocol does not match the source URI scheme",
-            )),
-            .NoHost => issues.push(nexus.core.EngineError.invalid_argument(
-                "source URI must name a host",
-            )),
-            .Acceptable => (),
-        }
-    }
+    let issues = HttpRequest.uri_issues(r.protocol, r.source_uri)
     if r.destination.directory.len() == 0u64 {
         issues.push(nexus.core.EngineError.invalid_argument(
             "destination directory must not be empty",

@@ -1,0 +1,91 @@
+/// What a transport is asked: a method, a protocol, a source URI and headers — and no more than that.
+namespace nexus.transport;
+
+/// One HTTP request as a transport receives it.
+///
+/// The fields are the whole of what a transport needs to open a message, and nothing about downloads:
+/// no destination directory, no task identifier, no expected size and no file name, because a transport
+/// moves bytes for whoever asked and does not know what they are for. The domain keeps those; this
+/// contract keeps the wire.
+///
+/// There is **no body field**, because the two methods this contract models carry none (see
+/// [[HttpMethod]]). Adding one now would ship an always-empty optional no operation may fill.
+///
+/// The URI is not validated here — [[TransportRequest.issues]] is — and it is validated by the request
+/// contract's own rule ([[nexus.http.HttpRequest.uri_issues]]), not by a copy of it: the empty URI, an
+/// unsupported protocol, an unparseable URI, a scheme that disagrees with `protocol` and a missing host
+/// are the same five refusals a download request reports, in the same order. That is why this type
+/// states `protocol` beside the URI rather than reading the scheme twice.
+///
+/// Like `Headers`, this type has no `std.Eq`: it holds a list.
+pub struct TransportRequest {
+    pub method: HttpMethod,
+    pub protocol: nexus.core.Protocol,
+    pub source_uri: str,
+    pub headers: Headers,
+}
+
+/// A request for `uri` over `protocol`, with no headers.
+pub fn TransportRequest.of(
+    method: HttpMethod,
+    protocol: nexus.core.Protocol,
+    move source_uri: str,
+) -> TransportRequest {
+    TransportRequest {
+        method: method,
+        protocol: protocol,
+        source_uri: source_uri,
+        headers: Headers.empty(),
+    }
+}
+
+/// The same request with `header` appended.
+pub fn TransportRequest.with_header(
+    move r: TransportRequest,
+    header: Header,
+) -> TransportRequest {
+    let held = r.headers
+    Headers.push(held, header)
+    TransportRequest {
+        method: r.method,
+        protocol: r.protocol,
+        source_uri: r.source_uri,
+        headers: held,
+    }
+}
+
+/// Every reason `r` must not be submitted, in a stable order: the URI first, then the headers in list
+/// order.
+///
+/// The URI half is [[nexus.http.HttpRequest.uri_issues]], which is the same function
+/// `nexus.http.HttpRequest.issues` runs — so a transport and a download request cannot disagree about
+/// what a usable source is. The method half needs no rule: [[HttpMethod]] is closed, so an unsupported
+/// method is unrepresentable and only text can be refused ([[HttpMethod.parse]],
+/// [[HttpMethod.unsupported]]).
+///
+/// Every refusal is `invalid_argument` or `unsupported_protocol`, and none is retryable: a malformed
+/// request does not become well formed by repeating it. Nothing here performs I/O, so validating a
+/// request cannot reach a network — and a transport that receives an invalid request is required to
+/// refuse it rather than perform it.
+pub fn TransportRequest.issues(r: TransportRequest) -> Vec<nexus.core.EngineError> {
+    let issues = nexus.http.HttpRequest.uri_issues(r.protocol, r.source_uri)
+    for issue in Headers.issues(r.headers) {
+        issues.push(issue.clone())
+    }
+    issues
+}
+
+/// Refuses `r` with its first issue.
+pub fn TransportRequest.validate(r: TransportRequest) fails { nexus.core.EngineError } {
+    let issues = TransportRequest.issues(r)
+    if issues.is_empty() {
+        return
+    }
+    let first: nexus.core.EngineError = issues[0u64].clone()
+    fail first
+}
+
+/// Whether `r` would be submitted at all: the same question as "no issues", asked once.
+pub fn TransportRequest.is_usable(r: TransportRequest) -> bool {
+    TransportRequest.issues(r).is_empty()
+}

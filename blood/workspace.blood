@@ -1,11 +1,14 @@
 /// NEXUS Blood-native foundation workspace (migration Phase 1).
 ///
-/// Seven members, each with one responsibility:
+/// Eight members, each with one responsibility:
 ///
 /// - `nexus.core`     provider-neutral models, validation and configuration; no capabilities.
 /// - `nexus.engine`   the `DownloadEngine` service contract and its deterministic fixture.
 /// - `nexus.http`     the HTTP(S) request contract, its validation and the provider declaration
 ///                    (Phase 2.1: contract only, no transport).
+/// - `nexus.transport`  the HTTP transport contract — methods, headers, status codes, the request and
+///                    response types and the `HttpTransport` service
+///                    (Phase 2.23: contract only, no socket, no TLS, no client).
 /// - `nexus.runtime`  events, the bounded event bus, shutdown coordination and the log sink.
 /// - `nexus.session`  the application session, `NEXUS_*` environment configuration and the
 ///                    deterministic walkthrough both programs share.
@@ -26,6 +29,7 @@ Workspace {
         "nexus/core",
         "nexus/engine",
         "nexus/http",
+        "nexus/transport",
         "nexus/runtime",
         "nexus/session",
         "nexus/app",

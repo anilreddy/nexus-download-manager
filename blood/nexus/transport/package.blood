@@ -1,0 +1,34 @@
+/// `nexus.transport`: the HTTP transport contract — types, validation and one operation, no sockets.
+///
+/// Phase 2.23. This package sits below the download engine and above nothing: it states what a transport
+/// is asked and what it answers, so a provider can implement it in a later phase without the domain
+/// learning what a socket, a TLS session or a redirect is. It holds no host capability, opens no
+/// connection, resolves no name and reads no clock, so every rule it states is testable off-line and runs
+/// identically on Linux, Windows and macOS.
+///
+/// What is here:
+///
+/// - `HttpMethod` — GET and HEAD, the two methods this contract models, with a strict parser so an
+///   unsupported method is a stated refusal rather than an unrepresentable value;
+/// - `Header` / `Headers` — one header, a validated list of them, and a case-insensitive lookup;
+/// - `StatusCode` — a status code with its validity, class and body rules;
+/// - `TransportRequest` — method, protocol, source URI and headers, validated by the request contract's
+///   own URI rule rather than a second copy of it;
+/// - `TransportResponse` — status, headers, optional content length and optional content type;
+/// - `TransportResult` — a response or a structured failure;
+/// - `HttpTransport` — the service whose one operation is `submit`, with `HttpTransport.Absent` as the
+///   default layer.
+///
+/// What is deliberately **not** here: no TCP, no TLS, no HTTP client, no HTTP server, no DNS, no
+/// redirects, no authentication, no cookies, no proxy, no pooling, no streaming, no retry, no worker and
+/// no external library. `HttpTransport.Absent` is the only transport this build compiles in, and it
+/// refuses every request with `provider_unavailable` — an honest answer instead of a fabricated response.
+Package {
+    name: "nexus.transport"
+    caps: []
+    test_caps: []
+    deps: [
+        Dep { name: "nexus.core", caps: [] },
+        Dep { name: "nexus.http", caps: [] },
+    ]
+}

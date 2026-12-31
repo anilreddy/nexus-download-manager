@@ -1,0 +1,237 @@
+/// The transport request: methods, schemes, headers, and the order the rules are reported in.
+namespace nexus.transport;
+
+/// The first issue in `issues`, or `None` when there are none.
+priv fn first_of(issues: Vec<nexus.core.EngineError>) -> Option<nexus.core.EngineError> {
+    if issues.is_empty() {
+        return .None
+    }
+    .Some(issues[0u64].clone())
+}
+
+/// A header `name: value`, built to be validated rather than assumed good.
+priv fn header_of(move name: str, move value: str) -> Header {
+    Header { name: name, value: value }
+}
+
+/// A header list holding exactly one header.
+priv fn headers_one(move name: str, move value: str) -> Headers {
+    let list = Headers.empty()
+    Headers.push(list, header_of(name, value))
+    list
+}
+
+/// A request for `uri` over `protocol` with no headers.
+priv fn request_of(
+    method: HttpMethod,
+    protocol: nexus.core.Protocol,
+    move uri: str,
+) -> TransportRequest {
+    TransportRequest.of(method, protocol, uri)
+}
+
+/// A GET of `uri` over HTTPS, the shape most of these tests use.
+priv fn https_get(move uri: str) -> TransportRequest {
+    TransportRequest.of(.Get, .Https, uri)
+}
+
+test "a valid GET request has no issues" {
+    let request = TransportRequest {
+        method: .Get,
+        protocol: .Https,
+        source_uri: "https://mirror.example.org/nexus/download-1.bin",
+        headers: headers_one("Accept", "application/json"),
+    }
+    assert TransportRequest.issues(request).is_empty()
+    assert TransportRequest.is_usable(request)
+    assert request.method.as_str() == "get"
+    assert request.method.as_http_str() == "GET"
+    assert request.protocol.as_str() == "https"
+    assert request.source_uri == "https://mirror.example.org/nexus/download-1.bin"
+    assert request.headers.len() == 1u64
+    let .Some(only) = request.headers.at(0u64) else { assert false }
+    assert only.name == "Accept"
+    assert only.value == "application/json"
+    assert request.headers.at(1u64) is .None
+    assert request.headers.find("Accept") is .Some("application/json")
+    assert request.headers.find("accept") is .Some("application/json")
+}
+
+test "a valid HEAD request has no issues" {
+    let request = request_of(.Head, .Http, "http://mirror.example.org/nexus/download-2.bin")
+    assert TransportRequest.issues(request).is_empty()
+    assert request.method.as_http_str() == "HEAD"
+    assert request.protocol.as_str() == "http"
+    assert request.headers.len() == 0u64
+    assert Headers.issues(request.headers).is_empty()
+}
+
+test "an added header keeps its position and stays valid" {
+    let first = TransportRequest.of(.Get, .Https, "https://mirror.example.org/file.bin")
+    let second = first.with_header(header_of("Range", "bytes=0-1023"))
+    let third = second.with_header(header_of("Accept", "application/octet-stream"))
+    assert TransportRequest.issues(third).is_empty()
+    assert third.headers.len() == 2u64
+    let .Some(head) = third.headers.at(0u64) else { assert false }
+    assert head.name == "Range"
+    assert third.headers.find("accept") is .Some("application/octet-stream")
+}
+
+test "an HTTP URI and an HTTPS URI are both accepted, and the protocol is kept" {
+    let plain = request_of(.Get, .Http, "http://mirror.example.org/plain.bin")
+    let secure = request_of(.Get, .Https, "https://mirror.example.org/secure.bin")
+    assert TransportRequest.issues(plain).is_empty()
+    assert TransportRequest.issues(secure).is_empty()
+    assert plain.protocol.as_str() == "http"
+    assert secure.protocol.as_str() == "https"
+    assert !plain.protocol.requires_tls()
+    assert secure.protocol.requires_tls()
+    assert nexus.core.Protocol.matches_uri(plain.protocol, plain.source_uri)
+    assert nexus.core.Protocol.matches_uri(secure.protocol, secure.source_uri)
+}
+
+test "a method this contract does not model is refused, not guessed at" {
+    assert HttpMethod.parse("GET") is .Some(.Get)
+    assert HttpMethod.parse("HEAD") is .Some(.Head)
+    assert HttpMethod.parse("POST") is .None
+    assert HttpMethod.parse("get") is .None
+    assert HttpMethod.parse(" GET") is .None
+    assert HttpMethod.parse("") is .None
+    let refusal = HttpMethod.unsupported("POST")
+    assert refusal.code is .InvalidArgument
+    assert !refusal.retryable
+    assert refusal.message == "the HTTP method POST is not supported; this contract models GET and HEAD"
+    assert refusal.describe()
+        == "invalid_argument: the HTTP method POST is not supported; this contract models GET and HEAD"
+}
+
+test "a malformed source URI is refused by the request contract's own rule" {
+    let empty = https_get("")
+    let .Some(name) = first_of(TransportRequest.issues(empty)) else { assert false }
+    assert name.code is .InvalidArgument
+    assert name.message == "source URI must not be empty"
+
+    let unparseable = https_get("not a url")
+    let .Some(word) = first_of(TransportRequest.issues(unparseable)) else { assert false }
+    assert word.code is .InvalidArgument
+    assert word.message == "source URI must be a valid URL"
+
+    let other_scheme = request_of(.Http, .Http, "ftp://mirror.example.org/file.bin")
+    let .Some(scheme) = first_of(TransportRequest.issues(other_scheme)) else { assert false }
+    assert scheme.code is .UnsupportedProtocol
+    assert scheme.message == "source URI must start with http:// or https://"
+
+    let mismatched = request_of(.Get, .Https, "http://mirror.example.org/file.bin")
+    let .Some(mismatch) = first_of(TransportRequest.issues(mismatched)) else { assert false }
+    assert mismatch.code is .InvalidArgument
+    assert mismatch.message == "protocol does not match the source URI scheme"
+
+    let hostless = https_get("https://")
+    let .Some(host) = first_of(TransportRequest.issues(hostless)) else { assert false }
+    assert host.code is .InvalidArgument
+    assert host.message == "source URI must name a host"
+}
+
+test "a protocol that is not HTTP is refused before the URI is read" {
+    let request = request_of(.Get, .BitTorrent, "magnet:?xt=urn:btih:0")
+    let issues = TransportRequest.issues(request)
+    assert issues.len() == 1u64
+    let first: nexus.core.EngineError = issues[0u64].clone()
+    assert first.code is .UnsupportedProtocol
+    assert first.message == "this engine accepts only http and https requests"
+}
+
+test "valid request headers are accepted" {
+    let list = Headers.empty()
+    Headers.push(list, header_of("User-Agent", "nexus/0.0.28 (blood)"))
+    Headers.push(list, header_of("X-Trace-Id", "abc-123"))
+    Headers.push(list, header_of("Accept-Language", "en"))
+    let request = TransportRequest {
+        method: .Get,
+        protocol: .Https,
+        source_uri: "https://mirror.example.org/file.bin",
+        headers: list,
+    }
+    assert TransportRequest.issues(request).is_empty()
+    assert request.headers.len() == 3u64
+    assert request.headers.find("x-trace-id") is .Some("abc-123")
+    assert request.headers.find("X-Missing") is .None
+    let .Some(third) = request.headers.at(2u64) else { assert false }
+    assert third.name == "Accept-Language"
+}
+
+test "an invalid header name is refused" {
+    let nameless = header_of("", "value")
+    let issues = Header.issues(nameless)
+    assert issues.len() == 1u64
+    let first: nexus.core.EngineError = issues[0u64].clone()
+    assert first.code is .InvalidArgument
+    assert first.message == "a header name must not be empty"
+
+    let spaced = header_of("bad name", "value")
+    let .Some(named) = first_of(Header.issues(spaced)) else { assert false }
+    assert named.message
+        == "a header name must be a token: letters, digits and !#$%&'*+-.^_`|~ only"
+
+    let coloned = header_of("Content-Type:", "text/plain")
+    assert !Header.issues(coloned).is_empty()
+}
+
+test "an invalid header value is refused" {
+    let empty = header_of("X-Empty", "")
+    let .Some(blank) = first_of(Header.issues(empty)) else { assert false }
+    assert blank.message == "a header value must not be empty"
+
+    let leading = header_of("X-Space", " leading")
+    let .Some(space) = first_of(Header.issues(leading)) else { assert false }
+    assert space.message == "a header value must not begin or end with a space"
+
+    let trailing = header_of("X-Space", "trailing ")
+    assert Header.issues(trailing).len() == 1u64
+
+    let injected = header_of("X-Injected", "value\nwith a line break")
+    let .Some(control) = first_of(Header.issues(injected)) else { assert false }
+    assert control.message == "a header value must not contain a control byte"
+}
+
+test "a header list reports its issues in position order and keeps its order" {
+    let list = Headers.empty()
+    Headers.push(list, header_of("Ok", "fine"))
+    Headers.push(list, header_of("bad name", "fine"))
+    Headers.push(list, header_of("Ok", ""))
+    let issues = Headers.issues(list)
+    assert issues.len() == 2u64
+    let first: nexus.core.EngineError = issues[0u64].clone()
+    let second: nexus.core.EngineError = issues[1u64].clone()
+    assert first.message == "a header name must be a token: letters, digits and !#$%&'*+-.^_`|~ only"
+    assert second.message == "a header value must not be empty"
+    assert list.len() == 3u64
+    let .Some(head) = list.at(0u64) else { assert false }
+    assert head.name == "Ok"
+}
+
+test "validation is deterministic and repeatable" {
+    let request = TransportRequest {
+        method: .Head,
+        protocol: .Http,
+        source_uri: "http://",
+        headers: headers_one("bad name", ""),
+    }
+    let first = TransportRequest.issues(request)
+    let second = TransportRequest.issues(request)
+    assert first.len() == 3u64
+    assert first.len() == second.len()
+    for i in 0..first.len() {
+        let left: nexus.core.EngineError = first[i].clone()
+        let right: nexus.core.EngineError = second[i].clone()
+        assert left.code == right.code
+        assert left.message == right.message
+        assert left.retryable == right.retryable
+    }
+    try {
+        TransportRequest.validate(request)?
+        assert false
+    } catch {
+        e => assert e.message == "source URI must name a host"
+    }
+}
