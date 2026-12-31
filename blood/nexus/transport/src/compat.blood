@@ -1,0 +1,402 @@
+/// Whether an HTTP response is a usable answer for a download: the compatibility rules, not the
+/// transfer.
+namespace nexus.transport;
+
+/// What one response means for the download that asked for it.
+///
+/// The four categories are read off the status code, and nothing else decides them — no configuration,
+/// no clock, no table a later phase can quietly widen:
+///
+/// | status | category |
+/// | --- | --- |
+/// | `200 OK`, `206 Partial Content` | `.Downloadable` — the two statuses with a body |
+/// | `400`–`499` | `.ClientError` — the request was refused |
+/// | `500`–`599` | `.ServerError` — the server failed |
+/// | everything else | `.Unexpected` — `1xx`, `3xx`, other `2xx`, any code outside `100..=599` |
+///
+/// `3xx` is `.Unexpected` because this workspace implements no redirect: following one is a capability
+/// later phases may add, and pretending a redirect is a download would hide that. `201`, `202` and the
+/// rest of the `2xx` family are `.Unexpected` for the same reason — they are answers about a request
+/// that created or accepted something, not bodies a download manager receives.
+@derive(std.Eq, Copy, Show)
+pub enum ResponseKind {
+    Downloadable,
+    ClientError,
+    ServerError,
+    Unexpected,
+}
+
+/// Stable snake_case text for diagnostics.
+pub fn ResponseKind.as_str(k: ResponseKind) -> str {
+    match k {
+        .Downloadable => "downloadable",
+        .ClientError => "client_error",
+        .ServerError => "server_error",
+        .Unexpected => "unexpected",
+    }
+}
+
+/// The verdict on one response, with the metadata a download would keep and the first reason it may
+/// not.
+///
+/// `kind` answers "what did the server say"; `refusal` answers "why can this not be used". They are
+/// separate because they are separate questions: a `404` is a client error that needs no invented
+/// refusal, while a `200` carrying an impossible media type is a downloadable status with a real
+/// refusal. A caller that only wants one bit asks [[ResponseCheck.is_accepted]].
+///
+/// `length` is the response's stated content length, and it stays absent when the response stated none
+/// — an unknown size is never filled in from the request, guessed, or estimated. `content_type` and
+/// `suggested_filename` are the response's own values, both optional because a response may state
+/// neither.
+///
+/// `suggested_filename` is a **name, never a path**: it is only ever a value
+/// [[nexus.core.is_safe_filename]] accepted, it is never joined with a destination directory, and it
+/// never replaces the file name a request already fixed (Phase 2.4's
+/// `DownloadMetadata.preferred_filename` owns that precedence). A name the response states that is not
+/// a plain file name is dropped here and reported as a refusal — it is never repaired into something
+/// writable.
+@derive(std.Eq, Show)
+pub struct ResponseCheck {
+    pub kind: ResponseKind,
+    pub status: StatusCode,
+    pub length: Option<u64> = .None,
+    pub content_type: Option<str> = .None,
+    pub suggested_filename: Option<str> = .None,
+    pub refusal: Option<nexus.core.EngineError> = .None,
+}
+
+/// The category a status code falls in. See [[ResponseKind]] for the whole policy.
+pub fn kind_of(status: StatusCode) -> ResponseKind {
+    if status.code == 200u64 || status.code == 206u64 {
+        return .Downloadable
+    }
+    if status.code >= 400u64 && status.code <= 499u64 {
+        return .ClientError
+    }
+    if status.code >= 500u64 && status.code <= 599u64 {
+        return .ServerError
+    }
+    .Unexpected
+}
+
+/// Every reason `response` cannot complete a download of `request`, in a stable order, and nothing
+/// else.
+///
+/// The order is fixed so two runs always agree, and each step reuses the rule that already owns it:
+///
+/// 1. **the response's own issues** — [[TransportResponse.issues]]: an impossible status code, a header
+/// that is not a header, a bodyless status stating a length, a content type that is not a media type.
+/// Nothing here restates those rules; 2. **the method** — a `HEAD` response carries headers and no
+/// body, so it can never complete a download, whatever its status says; 3. **the status policy** — an
+/// `.Unexpected` status is refused with the reason the table gives; a `.ClientError` or `.ServerError`
+/// is *not* refused here, because the category already says the download failed and inventing an error
+/// code per status would be product policy this phase does not own; 4. **the content length**, for a
+/// `.Downloadable` response only — the response's stated length must equal the request's expected
+/// length when both are stated (`.source_changed`: the resource is not the one that was measured), and
+/// a missing length stays missing instead of being invented; 5. **the content disposition**, for a
+/// response that states one — a file name that is not a plain file name is refused rather than
+/// sanitised.
+///
+/// Pure and total: no socket, no file, no clock, no configuration. The same three inputs always produce
+/// the same list, and no rule reads anything a caller did not pass in.
+pub fn ResponseCheck.issues(
+    request: nexus.http.HttpRequest,
+    method: HttpMethod,
+    response: TransportResponse,
+) -> Vec<nexus.core.EngineError> {
+    let issues: Vec<nexus.core.EngineError> = Vec.new()
+    for issue in TransportResponse.issues(response) {
+        issues.push(issue.clone())
+    }
+    if method is .Head {
+        issues.push(nexus.core.EngineError.invalid_argument(
+            "a HEAD response carries headers and no body, so it cannot complete a download",
+        ))
+    }
+    if StatusCode.issues(response.status).is_empty() {
+        match kind_of(response.status) {
+            .Downloadable => append_length_issues(mut issues, request, response),
+            .ClientError => (),
+            .ServerError => (),
+            .Unexpected => issues.push(unexpected_refusal(response.status)),
+        }
+    }
+    let parse = disposition_parse(response.headers)
+    if parse.present && parse.name is .None {
+        issues.push(nexus.core.EngineError.invalid_argument(
+            "a content-disposition file name must be a plain file name",
+        ))
+    }
+    issues
+}
+
+/// The verdict on `response`, including its first refusal, if it has one.
+///
+/// The metadata comes from the response unchanged; the choice of what to refuse is
+/// [[ResponseCheck.issues]], so `evaluate` never reports a reason the issue list does not contain.
+pub fn ResponseCheck.evaluate(
+    request: nexus.http.HttpRequest,
+    method: HttpMethod,
+    response: TransportResponse,
+) -> ResponseCheck {
+    let issues = ResponseCheck.issues(request, method, response)
+    let parse = disposition_parse(response.headers)
+    ResponseCheck {
+        kind: kind_of(response.status),
+        status: response.status,
+        length: response.content_length,
+        content_type: response.content_type.clone(),
+        suggested_filename: parse.name,
+        refusal: first_refusal(issues),
+    }
+}
+
+/// Whether the response may be used: a downloadable status with nothing to refuse.
+///
+/// Both halves are required. A `200` with impossible metadata is not accepted, and a `404` is not
+/// accepted however tidy its headers are.
+pub fn ResponseCheck.is_accepted(c: ResponseCheck) -> bool {
+    c.kind is .Downloadable && c.refusal is .None
+}
+
+/// The total a progress record for this download should carry: the response's stated length when it
+/// stated one, otherwise what the request expected, otherwise nothing.
+///
+/// This is the whole bridge to Phase 2.3: `nexus.core.Progress` describes bytes against a total, and
+/// this decides which total the download now believes. A response that stated nothing never erases the
+/// request's expectation, and neither value is invented when both are absent.
+pub fn ResponseCheck.expected_bytes(c: ResponseCheck, request: nexus.http.HttpRequest) -> Option<u64> {
+    match c.length {
+        .Some(bytes) => .Some(bytes),
+        .None => request.expected_length,
+    }
+}
+
+/// The measurement a download starts from: nothing received, and the total
+/// [[ResponseCheck.expected_bytes]] names.
+pub fn ResponseCheck.initial_progress(
+    c: ResponseCheck,
+    request: nexus.http.HttpRequest,
+) -> nexus.core.Progress {
+    nexus.core.Progress.initial(ResponseCheck.expected_bytes(c, request))
+}
+
+/// Phase 2.4 metadata for this response: the caller's identifier and display name, the request
+/// unchanged, and the two facts the response contributed.
+///
+/// The bridge owns no rule. `content_type` is what the response stated (or nothing),
+/// `suggested_filename` is the safe name [[ResponseCheck]] accepted (or nothing), and
+/// `nexus.http.DownloadMetadata.issues` validates the result with the same rules a caller would run on
+/// metadata it built by other means — so a bad identifier, an empty display name or an unsafe
+/// suggestion is refused in exactly one place.
+pub fn ResponseCheck.to_metadata(
+    c: ResponseCheck,
+    move request: nexus.http.HttpRequest,
+    task_id: nexus.core.TaskId,
+    move display_name: str,
+) -> nexus.http.DownloadMetadata {
+    nexus.http.DownloadMetadata {
+        task_id: task_id,
+        display_name: display_name,
+        request: request,
+        content_type: c.content_type.clone(),
+        suggested_filename: c.suggested_filename.clone(),
+    }
+}
+
+/// The first issue in `issues`, or `None` when there are none.
+pub fn first_refusal(
+    issues: Vec<nexus.core.EngineError>,
+) -> Option<nexus.core.EngineError> {
+    if issues.is_empty() {
+        return .None
+    }
+    .Some(issues[0u64].clone())
+}
+
+/// The refusal an `.Unexpected` status earns, naming the reason the table gives.
+///
+/// A redirect is refused as `unsupported_capability` rather than as a malformed answer: the response is
+/// perfectly legal and this build simply does not follow it. Everything else is `invalid_argument`,
+/// because the status cannot be the answer to a download. Neither is retryable.
+pub fn unexpected_refusal(status: StatusCode) -> nexus.core.EngineError {
+    if status.code >= 300u64 && status.code <= 399u64 {
+        return nexus.core.EngineError.unsupported_capability(
+            "redirects are not implemented, so the status ${status.code} cannot be followed",
+        )
+    }
+    if status.code >= 100u64 && status.code <= 199u64 {
+        return nexus.core.EngineError.invalid_argument(
+            "an informational status ${status.code} cannot complete a download",
+        )
+    }
+    if status.code == 204u64 {
+        return nexus.core.EngineError.invalid_argument(
+            "a 204 response carries no body and cannot complete a download",
+        )
+    }
+    nexus.core.EngineError.invalid_argument(
+        "the status ${status.code} is not a download response: only 200 and 206 carry a body",
+    )
+}
+
+/// The content-length rules: an expectation, when both sides stated one.
+///
+/// A response that stated no length leaves the request's expectation alone — unknown stays unknown
+/// rather than becoming a conflict — and no length is ever compared with a status that cannot carry a
+/// body, because [[TransportResponse.issues]] already refused that pairing.
+priv fn append_length_issues(
+    mut issues: Vec<nexus.core.EngineError>,
+    request: nexus.http.HttpRequest,
+    response: TransportResponse,
+) {
+    let .Some(stated) = response.content_length else { return }
+    let .Some(wanted) = request.expected_length else { return }
+    if wanted == stated {
+        return
+    }
+    issues.push(nexus.core.EngineError.new(
+        .SourceChanged,
+        "the response states ${stated} bytes but the request expected ${wanted} bytes",
+    ))
+}
+
+/// What a `Content-Disposition` header said about a file name.
+///
+/// `present` records whether a `filename` parameter was found at all, and `name` carries it only when
+/// it is a plain file name. The two together distinguish "no suggestion" from "a suggestion this
+/// contract will not pass on", which is the difference between silence and a refusal.
+priv struct FilenameParse {
+    priv present: bool,
+    priv name: Option<str> = .None,
+}
+
+/// The file name `headers` suggests, if any.
+///
+/// Only the `filename` parameter is read: the disposition type, `size`, `creation-date` and every other
+/// parameter are irrelevant here, and `filename*` (the RFC 5987 encoded form) is deliberately **not**
+/// decoded — its value is a percent-encoded string this contract will not turn into a path, so a
+/// response that offers only `filename*` contributes no suggestion.
+priv fn disposition_parse(headers: Headers) -> FilenameParse {
+    let found = headers.find("content-disposition")
+    let .Some(value) = found else { return FilenameParse { present: false } }
+    let count = value.len()
+    for i in 0..count {
+        if starts_ci_at(value, i, "filename") && parameter_boundary(value, i) {
+            return filename_parameter(value, i + 8u64)
+        }
+    }
+    FilenameParse { present: false }
+}
+
+/// Whether the byte before `at` can start a parameter name: the beginning, a `;` or a space.
+priv fn parameter_boundary(value: str, at: u64) -> bool {
+    if at == 0u64 {
+        return true
+    }
+    let before = value.byte(at - 1u64)
+    before == ';' || before == ' '
+}
+
+/// Reads the value of the `filename` parameter whose name ended at `after`.
+priv fn filename_parameter(value: str, after: u64) -> FilenameParse {
+    let count = value.len()
+    let spaced = skip_spaces(value, after)
+    if spaced >= count {
+        return FilenameParse { present: true }
+    }
+    if value.byte(spaced) != '=' {
+        return FilenameParse { present: false }
+    }
+    let start = skip_spaces(value, spaced + 1u64)
+    if start >= count {
+        return FilenameParse { present: true }
+    }
+    if value.byte(start) == '"' {
+        let closing = closing_quote(value, start + 1u64)
+        let .Some(end) = closing else { return FilenameParse { present: true } }
+        if end == start + 1u64 {
+            return FilenameParse { present: true }
+        }
+        return suggested_name(value, start + 1u64, end)
+    }
+    let end = token_end(value, start)
+    if end <= start {
+        return FilenameParse { present: true }
+    }
+    suggested_name(value, start, end)
+}
+
+/// The suggestion `value[from..to]` makes, or none when it is not a plain file name.
+///
+/// This is the security boundary: the bytes are copied into a fresh string, then judged by
+/// [[nexus.core.is_safe_filename]] — the same rule a request's own file name must pass. A name with a
+/// separator, a traversal, a device name, a control byte or a leading dot is dropped, not repaired, so
+/// no caller can be handed a path it might write.
+priv fn suggested_name(value: str, from: u64, to: u64) -> FilenameParse {
+    if to <= from {
+        return FilenameParse { present: true }
+    }
+    let out: str = std.text.with_capacity(to - from)
+    out.push(value[from..to])
+    if !nexus.core.is_safe_filename(out) {
+        return FilenameParse { present: true }
+    }
+    FilenameParse { present: true, name: .Some(out) }
+}
+
+/// The index of the `"` that closes a quoted string starting at `from`, if there is one.
+priv fn closing_quote(value: str, from: u64) -> Option<u64> {
+    let count = value.len()
+    for i in from..count {
+        if value.byte(i) == '"' {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// Where an unquoted parameter value ends: the next `;`, with trailing spaces trimmed.
+priv fn token_end(value: str, from: u64) -> u64 {
+    let count = value.len()
+    for i in from..count {
+        if value.byte(i) == ';' {
+            return trim_end(value, from, i)
+        }
+    }
+    trim_end(value, from, count)
+}
+
+/// `end` without the spaces that precede it, never below `from`.
+priv fn trim_end(value: str, from: u64, end: u64) -> u64 {
+    for i in 0..(end - from) {
+        if value.byte(end - 1u64 - i) != ' ' {
+            return end - i
+        }
+    }
+    from
+}
+
+/// The index of the first byte that is not a space, or the end of the text.
+priv fn skip_spaces(value: str, at: u64) -> u64 {
+    let count = value.len()
+    for i in 0..(count - at) {
+        if value.byte(at + i) != ' ' {
+            return at + i
+        }
+    }
+    count
+}
+
+/// Whether `word`, compared ignoring ASCII case, starts at `at` in `text`.
+priv fn starts_ci_at(text: str, at: u64, word: str) -> bool {
+    if at + word.len() > text.len() {
+        return false
+    }
+    for i in 0..word.len() {
+        if ascii_lower(text.byte(at + i)) != ascii_lower(word.byte(i)) {
+            return false
+        }
+    }
+    true
+}

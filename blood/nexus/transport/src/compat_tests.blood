@@ -1,0 +1,360 @@
+/// Response validation: status policy, length compatibility, metadata, and the filename boundary.
+namespace nexus.transport;
+
+/// A task identifier for a fixture run, built the way the other suites build theirs.
+priv fn task_id() -> nexus.core.TaskId {
+    nexus.core.TaskId.from_uuid(std.Uuid.v7_from(7u64, 0u64, 7u64))
+}
+
+/// A download request for the fixture file, with the expectation a test states.
+priv fn download_request(expected: Option<u64>) -> nexus.http.HttpRequest {
+    nexus.http.HttpRequest {
+        protocol: .Https,
+        source_uri: "https://mirror.example.org/nexus/download-3.bin",
+        destination: nexus.http.Destination {
+            directory: "downloads",
+            filename: .None,
+        },
+        expected_length: expected,
+    }
+}
+
+/// The same request, with the caller's own file name fixed.
+priv fn named_request(expected: Option<u64>, move name: str) -> nexus.http.HttpRequest {
+    nexus.http.HttpRequest {
+        protocol: .Https,
+        source_uri: "https://mirror.example.org/nexus/download-3.bin",
+        destination: nexus.http.Destination {
+            directory: "downloads",
+            filename: .Some(name),
+        },
+        expected_length: expected,
+    }
+}
+
+/// A response with a status, one header and the optional metadata a test states.
+priv fn answer(
+    code: u64,
+    move header_name: str,
+    move header_value: str,
+    length: Option<u64>,
+    move media: Option<str>,
+) -> TransportResponse {
+    let headers = Headers.empty()
+    if header_name.len() > 0u64 {
+        Headers.push(mut headers, header_of(header_name, header_value))
+    }
+    TransportResponse {
+        status: StatusCode.of(code),
+        headers: headers,
+        content_length: length,
+        content_type: media,
+    }
+}
+
+/// A `200 OK` for a four-kilobyte binary file, with a matching expectation.
+priv fn good_response() -> TransportResponse {
+    answer(200u64, "", "", .Some(4_096u64), .Some("application/octet-stream"))
+}
+
+/// A response carrying `Content-Disposition: attachment; filename="…"`.
+priv fn disposition_response(move disposition: str) -> TransportResponse {
+    answer(200u64, "Content-Disposition", disposition, .Some(4_096u64), .Some("text/plain"))
+}
+
+test "a valid successful response is downloadable and accepted" {
+    let check = ResponseCheck.evaluate(download_request(.Some(4_096u64)), .Get, good_response())
+    assert check.kind is .Downloadable
+    assert check.kind.as_str() == "downloadable"
+    assert ResponseCheck.is_accepted(check)
+    assert check.refusal is .None
+    assert check.status.code == 200u64
+    assert check.length is .Some(4_096u64)
+    assert check.content_type is .Some("application/octet-stream")
+    assert check.suggested_filename is .None
+    assert ResponseCheck.issues(download_request(.None), .Get, good_response()).is_empty()
+}
+
+test "a 206 partial content response is downloadable, and its length is preserved" {
+    let partial = answer(206u64, "", "", .Some(1_024u64), .Some("application/octet-stream"))
+    let check = ResponseCheck.evaluate(download_request(.Some(1_024u64)), .Get, partial)
+    assert check.kind is .Downloadable
+    assert ResponseCheck.is_accepted(check)
+    assert check.length is .Some(1_024u64)
+    assert ResponseCheck.expected_bytes(check, download_request(.None)) is .Some(1_024u64)
+}
+
+test "a client error is a category, not a download" {
+    let missing = answer(404u64, "", "", .Some(512u64), .Some("text/html"))
+    let check = ResponseCheck.evaluate(download_request(.None), .Get, missing)
+    assert check.kind is .ClientError
+    assert check.kind.as_str() == "client_error"
+    assert !ResponseCheck.is_accepted(check)
+    assert check.refusal is .None
+    assert check.length is .Some(512u64)
+    assert ResponseCheck.issues(download_request(.None), .Get, missing).is_empty()
+    let forbidden = answer(403u64, "", "", .None, .None)
+    let forbidden_check = ResponseCheck.evaluate(download_request(.None), .Get, forbidden)
+    assert forbidden_check.kind is .ClientError
+}
+
+test "a server error is a category, not a download" {
+    let failing = answer(503u64, "", "", .None, .None)
+    let check = ResponseCheck.evaluate(download_request(.None), .Get, failing)
+    assert check.kind is .ServerError
+    assert check.kind.as_str() == "server_error"
+    assert !ResponseCheck.is_accepted(check)
+    assert check.refusal is .None
+    assert ResponseCheck.issues(download_request(.None), .Get, failing).is_empty()
+}
+
+test "an impossible status code is refused by the transport contract's own rule" {
+    let broken = answer(700u64, "", "", .None, .None)
+    let check = ResponseCheck.evaluate(download_request(.None), .Get, broken)
+    assert check.kind is .Unexpected
+    let .Some(refusal) = check.refusal else { assert false }
+    assert refusal.code is .InvalidArgument
+    assert refusal.message == "the HTTP status code 700 is not a status code: it must be 100..=599"
+    assert !refusal.retryable
+    assert !ResponseCheck.is_accepted(check)
+}
+
+test "an unexpected status is refused with the reason, and redirects are not followed" {
+    let redirect = answer(301u64, "Location", "https://elsewhere.example.org/file.bin", .None, .None)
+    let moved_check = ResponseCheck.evaluate(download_request(.None), .Get, redirect)
+    let .Some(moved) = moved_check.refusal else { assert false }
+    assert moved.code is .UnsupportedCapability
+    assert moved.message == "redirects are not implemented, so the status 301 cannot be followed"
+
+    let empty = answer(204u64, "", "", .None, .None)
+    let empty_check = ResponseCheck.evaluate(download_request(.None), .Get, empty)
+    let .Some(nothing) = empty_check.refusal else { assert false }
+    assert nothing.message == "a 204 response carries no body and cannot complete a download"
+
+    let created = answer(201u64, "", "", .None, .None)
+    let created_check = ResponseCheck.evaluate(download_request(.None), .Get, created)
+    let .Some(odd) = created_check.refusal else { assert false }
+    assert odd.message == "the status 201 is not a download response: only 200 and 206 carry a body"
+
+    let early = answer(100u64, "", "", .None, .None)
+    let early_check = ResponseCheck.evaluate(download_request(.None), .Get, early)
+    let .Some(hint) = early_check.refusal else { assert false }
+    assert hint.message == "an informational status 100 cannot complete a download"
+}
+
+test "a missing content length stays unknown and is never invented" {
+    let unstated = answer(200u64, "", "", .None, .Some("application/octet-stream"))
+    let check = ResponseCheck.evaluate(download_request(.None), .Get, unstated)
+    assert ResponseCheck.is_accepted(check)
+    assert check.length is .None
+    assert ResponseCheck.expected_bytes(check, download_request(.None)) is .None
+    assert ResponseCheck.expected_bytes(check, download_request(.Some(4_096u64))) is .Some(4_096u64)
+    let start = ResponseCheck.initial_progress(check, download_request(.Some(4_096u64)))
+    assert start.received == 0u64
+    assert start.expected is .Some(4_096u64)
+}
+
+test "a valid content length becomes the total a progress record carries" {
+    let check = ResponseCheck.evaluate(download_request(.Some(4_096u64)), .Get, good_response())
+    assert check.length is .Some(4_096u64)
+    assert ResponseCheck.expected_bytes(check, download_request(.None)) is .Some(4_096u64)
+    let start = ResponseCheck.initial_progress(check, download_request(.Some(8_192u64)))
+    assert start.expected is .Some(4_096u64)
+    assert nexus.core.Progress.can_report_progress(start)
+    assert nexus.core.Progress.is_total_known(start)
+}
+
+test "an expected length that disagrees with the response is a conflict" {
+    let check = ResponseCheck.evaluate(download_request(.Some(8_192u64)), .Get, good_response())
+    assert check.kind is .Downloadable
+    assert !ResponseCheck.is_accepted(check)
+    let .Some(refusal) = check.refusal else { assert false }
+    assert refusal.code is .SourceChanged
+    assert refusal.message == "the response states 4096 bytes but the request expected 8192 bytes"
+    assert !refusal.retryable
+    assert refusal.describe().contains("source_changed")
+}
+
+test "a zero content length is a complete empty download, not a contradiction" {
+    let empty = answer(200u64, "", "", .Some(0u64), .None)
+    let check = ResponseCheck.evaluate(download_request(.None), .Get, empty)
+    assert check.length is .Some(0u64)
+    assert ResponseCheck.is_accepted(check)
+    let start = ResponseCheck.initial_progress(check, download_request(.None))
+    assert start.expected is .Some(0u64)
+    assert nexus.core.Progress.is_complete(start)
+}
+
+test "a missing content type is allowed and a stated one is preserved" {
+    let untyped = answer(200u64, "", "", .Some(4_096u64), .None)
+    let check = ResponseCheck.evaluate(download_request(.None), .Get, untyped)
+    assert ResponseCheck.is_accepted(check)
+    assert check.content_type is .None
+
+    let typed = answer(200u64, "", "", .Some(4_096u64), .Some("text/plain; charset=utf-8"))
+    let with_type = ResponseCheck.evaluate(download_request(.None), .Get, typed)
+    assert ResponseCheck.is_accepted(with_type)
+    assert with_type.content_type is .Some("text/plain; charset=utf-8")
+}
+
+test "invalid content metadata is refused by the rule that owns it" {
+    let untyped = answer(200u64, "", "", .Some(4_096u64), .Some("plain"))
+    let check = ResponseCheck.evaluate(download_request(.None), .Get, untyped)
+    assert !ResponseCheck.is_accepted(check)
+    let .Some(refusal) = check.refusal else { assert false }
+    assert refusal.message == "a content type must be a media type: type/subtype"
+
+    let bad_header = answer(200u64, "bad name", "text/plain", .Some(4_096u64), .None)
+    let with_header = ResponseCheck.evaluate(download_request(.None), .Get, bad_header)
+    assert !ResponseCheck.is_accepted(with_header)
+    let .Some(named) = with_header.refusal else { assert false }
+    assert named.message
+        == "a header name must be a token: letters, digits and !#$%&'*+-.^_`|~ only"
+
+    let bodyless = answer(204u64, "", "", .Some(64u64), .None)
+    let bodyless_check = ResponseCheck.evaluate(download_request(.None), .Get, bodyless)
+    let .Some(length) = bodyless_check.refusal else { assert false }
+    assert length.message == "a 204 response must not state a content length"
+}
+
+test "a HEAD response cannot complete a download, whatever its status says" {
+    let check = ResponseCheck.evaluate(download_request(.None), .Head, good_response())
+    assert check.kind is .Downloadable
+    assert !ResponseCheck.is_accepted(check)
+    let .Some(refusal) = check.refusal else { assert false }
+    assert refusal.code is .InvalidArgument
+    assert refusal.message
+        == "a HEAD response carries headers and no body, so it cannot complete a download"
+    let issues = ResponseCheck.issues(download_request(.None), .Head, good_response())
+    assert issues.len() == 1u64
+}
+
+test "a content-disposition file name is a suggestion, and a safe one is kept" {
+    let quoted = disposition_response("attachment; filename=\"report.txt\"")
+    let check = ResponseCheck.evaluate(download_request(.None), .Get, quoted)
+    assert ResponseCheck.is_accepted(check)
+    assert check.suggested_filename is .Some("report.txt")
+
+    let unquoted = disposition_response("attachment;filename=report.txt; size=4096")
+    let plain = ResponseCheck.evaluate(download_request(.None), .Get, unquoted)
+    assert plain.suggested_filename is .Some("report.txt")
+
+    let spaced = disposition_response("ATTACHMENT; FileName = \"Report Final.txt\"")
+    let mixed = ResponseCheck.evaluate(download_request(.None), .Get, spaced)
+    assert mixed.suggested_filename is .Some("Report Final.txt")
+
+    let none = answer(200u64, "", "", .Some(4_096u64), .None)
+    let without = ResponseCheck.evaluate(download_request(.None), .Get, none)
+    assert without.suggested_filename is .None
+}
+
+test "a suggested file name is never a path" {
+    let traversal = disposition_response("attachment; filename=\"../../etc/passwd\"")
+    let check = ResponseCheck.evaluate(download_request(.None), .Get, traversal)
+    assert check.suggested_filename is .None
+    assert !ResponseCheck.is_accepted(check)
+    let .Some(refusal) = check.refusal else { assert false }
+    assert refusal.message == "a content-disposition file name must be a plain file name"
+
+    let nested = disposition_response("attachment; filename=\"sub/dir.bin\"")
+    let inner = ResponseCheck.evaluate(download_request(.None), .Get, nested)
+    assert inner.suggested_filename is .None
+    assert !ResponseCheck.is_accepted(inner)
+
+    let device = disposition_response("attachment; filename=\"CON.txt\"")
+    let reserved = ResponseCheck.evaluate(download_request(.None), .Get, device)
+    assert reserved.suggested_filename is .None
+    assert !ResponseCheck.is_accepted(reserved)
+
+    let encoded = disposition_response("attachment; filename*=UTF-8''%2E%2E%2Fpasswd")
+    let rest = ResponseCheck.evaluate(download_request(.None), .Get, encoded)
+    assert rest.suggested_filename is .None
+    assert ResponseCheck.is_accepted(rest)
+
+    let empty = disposition_response("attachment; filename=\"\"")
+    let blank = ResponseCheck.evaluate(download_request(.None), .Get, empty)
+    assert blank.suggested_filename is .None
+    assert !ResponseCheck.is_accepted(blank)
+}
+
+test "the request's own file name always wins over the suggestion" {
+    let suggested = disposition_response("attachment; filename=\"report.txt\"")
+    let check = ResponseCheck.evaluate(download_request(.None), .Get, suggested)
+    let metadata = ResponseCheck.to_metadata(
+        check,
+        download_request(.None),
+        task_id(),
+        "download-3.bin",
+    )
+    assert nexus.http.DownloadMetadata.issues(metadata).is_empty()
+    assert metadata.content_type is .Some("text/plain")
+    assert metadata.suggested_filename is .Some("report.txt")
+    assert nexus.http.DownloadMetadata.preferred_filename(metadata) is .Some("report.txt")
+
+    let chosen = named_request(.None, "chosen.bin")
+    let with_name = ResponseCheck.to_metadata(
+        check,
+        chosen,
+        task_id(),
+        "download-3.bin",
+    )
+    assert nexus.http.DownloadMetadata.preferred_filename(with_name) is .Some("chosen.bin")
+    assert with_name.suggested_filename is .Some("report.txt")
+}
+
+test "response validation is deterministic and repeatable" {
+    let request = download_request(.Some(8_192u64))
+    let response = disposition_response("attachment; filename=\"../escape.txt\"")
+    let first = ResponseCheck.evaluate(request, .Get, response)
+    let second = ResponseCheck.evaluate(request, .Get, response)
+    assert first == second
+    assert first.kind == second.kind
+    assert first.status == second.status
+    assert first.length == second.length
+    let left = ResponseCheck.issues(request, .Get, response)
+    let right = ResponseCheck.issues(request, .Get, response)
+    assert left.len() == right.len()
+    for i in 0..left.len() {
+        let one: nexus.core.EngineError = left[i].clone()
+        let other: nexus.core.EngineError = right[i].clone()
+        assert one.code == other.code
+        assert one.message == other.message
+    }
+    assert first.kind is .Downloadable
+    assert !ResponseCheck.is_accepted(first)
+}
+
+test "a response from the mock transport is validated like any other" {
+    provide { HttpTransport.Mock } {
+        let request = sample_request()
+        let downloads = download_request(.Some(4_096u64))
+        MockControl.register_response(request, good_response())?
+        let answered = HttpTransport.submit(request)
+        let .Some(response) = TransportResult.response(answered) else { assert false }
+        let check = ResponseCheck.evaluate(downloads, request.method, response)
+        assert check.kind is .Downloadable
+        assert ResponseCheck.is_accepted(check)
+        assert check.length is .Some(4_096u64)
+        assert MockControl.submission_count() == 1u64
+
+        let failing = answer(503u64, "", "", .None, .None)
+        MockControl.register_response(plain_request(), failing)?
+        let served = HttpTransport.submit(plain_request())
+        let .Some(unavailable) = TransportResult.response(served) else { assert false }
+        let refused = ResponseCheck.evaluate(downloads, .Get, unavailable)
+        assert refused.kind is .ServerError
+        assert !ResponseCheck.is_accepted(refused)
+
+        let outage = nexus.core.EngineError.new(.Network, "the peer reset the connection")
+        MockControl.register_failure(
+            request_of(.Head, .Https, "https://mirror.example.org/nexus/download-4.bin"),
+            outage,
+        )?
+        let failed = HttpTransport.submit(
+            request_of(.Head, .Https, "https://mirror.example.org/nexus/download-4.bin"),
+        )
+        assert failed.outcome is .Failed
+        assert TransportResult.response(failed) is .None
+        assert MockControl.submission_count() == 3u64
+    }
+}
