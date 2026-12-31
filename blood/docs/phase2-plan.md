@@ -120,6 +120,13 @@ contiguous, survivors keep their order, and priority is never consulted. A retry
 **no state transition**, because Phase 2.2 declares `failed` terminal, and it invents none.
 [`phase2-queue-retry.md`](phase2-queue-retry.md) records both, and the limitation.
 
+**Phase 2.22 has landed:** verification, not behaviour — fourteen end-to-end domain scenarios in
+`nexus/http/src/integration_tests.blood` that join the modules the unit suites test one at a time, with the
+collection's invariant report and the snapshot-versus-queue check run after every mutation. No production
+file changed, no test was weakened, and the domain needed no correction.
+[`phase2-integration.md`](phase2-integration.md) records the groups, the cross-module interactions and the
+scenarios the domain cannot support yet.
+
 ## 1. Goal and non-goals
 
 **Goal:** a Blood download provider that transfers real HTTP(S) bytes — single-stream and
