@@ -17,12 +17,16 @@
 /// - `TransportResponse` — status, headers, optional content length and optional content type;
 /// - `TransportResult` — a response or a structured failure;
 /// - `HttpTransport` — the service whose one operation is `submit`, with `HttpTransport.Absent` as the
-///   default layer.
+///   default layer;
+/// - `HttpTransport.Mock` with `MockControl` — a deterministic in-memory transport for tests, in
+///   `src/mock.blood`: it answers only from registered data, records what it was asked, and holds no
+///   capability at all.
 ///
 /// What is deliberately **not** here: no TCP, no TLS, no HTTP client, no HTTP server, no DNS, no
 /// redirects, no authentication, no cookies, no proxy, no pooling, no streaming, no retry, no worker and
-/// no external library. `HttpTransport.Absent` is the only transport this build compiles in, and it
-/// refuses every request with `provider_unavailable` — an honest answer instead of a fabricated response.
+/// no external library. `HttpTransport.Absent` is the default layer and the only transport any program
+/// wires; `HttpTransport.Mock` is test support, answers only from registered data and performs no I/O —
+/// an honest answer or a stated failure, never a fabricated response.
 Package {
     name: "nexus.transport"
     caps: []
