@@ -228,7 +228,7 @@ test "the first chunk moves the destination to writing" {
     let second = StorageSession.write(written.session, chunk_of("efgh"))
     assert second.outcome is .Succeeded
     assert second.session.state is .Writing
-    assert second.message == "the chunk of 8 bytes is offered to download-3.bin; nothing is written"
+    assert second.message == "the chunk of 4 bytes is offered to download-3.bin; nothing is written"
     assert StorageResult.is_coherent(written)
 }
 
@@ -421,14 +421,29 @@ test "the absent sink refuses what would need a file, and abandons without one" 
         assert error.message.contains("no download storage is compiled into this build")
         assert error.message.contains("this phase defines the contract only")
         assert error.describe().contains("provider_unavailable: no download storage")
-        let offered = StorageSink.write(session, chunk_of("abcd"))
+        // The contract's own refusal comes first: a write before an open is not a provider problem.
+        let early = StorageSink.write(session, chunk_of("abcd"))
+        assert early.outcome is .Refused
+        assert early.session == session
+        let .Some(early_error) = early.error else { assert false }
+        assert early_error.code is .InvalidState
+        assert early.message == "the destination is not open; open it before writing a chunk"
+        // An operation the contract allows is the one an absent build refuses.
+        let ready = opened_session()
+        let offered = StorageSink.write(ready, chunk_of("abcd"))
         assert offered.outcome is .Refused
-        assert offered.session == session
+        assert offered.session == ready
+        assert offered.session.state is .Opened
         let .Some(write_error) = offered.error else { assert false }
         assert write_error.code is .ProviderUnavailable
-        let finished = StorageSink.finalize(session)
+        let finished = StorageSink.finalize(writing_session())
         assert finished.outcome is .Refused
-        assert finished.session == session
+        assert finished.session.state is .Writing
+        let .Some(finish_error) = finished.error else { assert false }
+        assert finish_error.code is .ProviderUnavailable
+        let unopened = StorageSink.finalize(session)
+        assert unopened.outcome is .Refused
+        assert unopened.session == session
         let aborted = StorageSink.abort(session)
         assert aborted.outcome is .Succeeded
         assert aborted.session.state is .Aborted
