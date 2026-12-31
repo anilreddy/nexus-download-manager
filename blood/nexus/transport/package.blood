@@ -23,7 +23,10 @@
 ///   capability at all;
 /// - `ResponseCheck` — whether a response is a usable answer for a download, in `src/compat.blood`:
 ///   the status policy, the content-length and content-disposition compatibility rules, and the bridge
-///   to `nexus.core.Progress` and `nexus.http.DownloadMetadata`.
+///   to `nexus.core.Progress` and `nexus.http.DownloadMetadata`;
+/// - `HttpFetch` — one engine run over an injected transport, in `src/fetch.blood`: validate the
+///   record's request, submit a `GET`, validate the response, and answer with a `FetchResult`. It
+///   transfers nothing: `Accepted` means the response may be used, never that a download finished.
 ///
 /// What is deliberately **not** here: no TCP, no TLS, no HTTP client, no HTTP server, no DNS, no
 /// redirects, no authentication, no cookies, no proxy, no pooling, no streaming, no retry, no worker and

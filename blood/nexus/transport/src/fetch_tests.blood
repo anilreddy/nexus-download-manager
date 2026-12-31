@@ -1,0 +1,299 @@
+/// The download engine: one run against the deterministic mock transport, and nothing else.
+namespace nexus.transport;
+
+/// A record for the fixture request, expecting what a test states.
+priv fn fixture_record(expected: Option<u64>) -> nexus.http.DownloadRecord {
+    nexus.http.DownloadRecord.initial(nexus.http.DownloadMetadata {
+        task_id: task_id(),
+        display_name: "download-3.bin",
+        request: download_request(expected),
+        content_type: .None,
+        suggested_filename: .None,
+    })
+}
+
+/// A record whose request is not usable, so the run must refuse before the transport is asked.
+priv fn broken_record() -> nexus.http.DownloadRecord {
+    nexus.http.DownloadRecord.initial(nexus.http.DownloadMetadata {
+        task_id: task_id(),
+        display_name: "download-3.bin",
+        request: nexus.http.HttpRequest {
+            protocol: .Https,
+            source_uri: "",
+            destination: nexus.http.Destination { directory: "downloads", filename: .None },
+            expected_length: .None,
+        },
+        content_type: .None,
+        suggested_filename: .None,
+    })
+}
+
+/// A download request over plain HTTP, matching the mock's other fixture key.
+priv fn http_download_request() -> nexus.http.HttpRequest {
+    nexus.http.HttpRequest {
+        protocol: .Http,
+        source_uri: "http://mirror.example.org/nexus/download-3.bin",
+        destination: nexus.http.Destination { directory: "downloads", filename: .None },
+        expected_length: .None,
+    }
+}
+
+/// A record for the plain-HTTP fixture request.
+priv fn record_over_http() -> nexus.http.DownloadRecord {
+    nexus.http.DownloadRecord.initial(nexus.http.DownloadMetadata {
+        task_id: task_id(),
+        display_name: "download-3.bin",
+        request: http_download_request(),
+        content_type: .None,
+        suggested_filename: .None,
+    })
+}
+
+test "a valid GET run against the mock transport is accepted, and claims no transfer" {
+    provide { HttpTransport.Mock } {
+        MockControl.register_response(sample_request(), good_response())?
+        let result = HttpFetch.run(fixture_record(.Some(4_096u64)), FetchConfig.default())
+        assert result.outcome is .Accepted
+        assert result.outcome.as_str() == "accepted"
+        assert result.code == "accepted"
+        assert FetchOutcome.is_accepted(result.outcome)
+        assert FetchResult.is_coherent(result)
+        assert result.error is .None
+        assert result.id == task_id()
+        assert result.message.contains("no bytes were transferred")
+        let .Some(check) = result.check else { assert false }
+        assert check.kind is .Downloadable
+        assert check.status.code == 200u64
+        assert check.length is .Some(4_096u64)
+        assert check.content_type is .Some("application/octet-stream")
+        assert MockControl.submission_count() == 1u64
+    }
+}
+
+test "a valid HTTPS run submits a GET for the record's own source" {
+    provide { HttpTransport.Mock } {
+        MockControl.register_response(sample_request(), good_response())?
+        let _ = HttpFetch.run(fixture_record(.None), FetchConfig.default())
+        assert MockControl.submission_count() == 1u64
+        let .Some(sent) = MockControl.submission_at(0u64) else { assert false }
+        assert sent.method.as_http_str() == "GET"
+        assert sent.protocol.as_str() == "https"
+        assert sent.source_uri == "https://mirror.example.org/nexus/download-3.bin"
+        assert sent.headers.len() == 0u64
+    }
+}
+
+test "an invalid request is rejected before the transport is invoked" {
+    provide { HttpTransport.Mock } {
+        let result = HttpFetch.run(broken_record(), FetchConfig.default())
+        assert result.outcome is .InvalidRequest
+        assert result.code == "invalid_request"
+        assert result.check is .None
+        let .Some(error) = result.error else { assert false }
+        assert error.code is .InvalidArgument
+        assert error.message == "source URI must not be empty"
+        assert FetchResult.is_coherent(result)
+        assert MockControl.submission_count() == 0u64
+    }
+}
+
+test "a successful response is accepted, and the record is untouched" {
+    provide { HttpTransport.Mock } {
+        MockControl.register_response(sample_request(), good_response())?
+        let record = fixture_record(.Some(4_096u64))
+        let before = fixture_record(.Some(4_096u64))
+        let result = HttpFetch.run(record, FetchConfig.default())
+        assert result.outcome is .Accepted
+        assert record == before
+        assert record.state.as_str() == "queued"
+        assert record.progress.received == 0u64
+        assert record.progress.expected is .Some(4_096u64)
+        assert record.failure is .None
+        let .Some(check) = result.check else { assert false }
+        assert ResponseCheck.expected_bytes(check, record.metadata.request) is .Some(4_096u64)
+    }
+}
+
+test "a client error response is a rejected response, with no invented error" {
+    provide { HttpTransport.Mock } {
+        let missing = answer(404u64, "", "", .Some(512u64), .Some("text/html"))
+        MockControl.register_response(sample_request(), missing)?
+        let result = HttpFetch.run(fixture_record(.None), FetchConfig.default())
+        assert result.outcome is .RejectedResponse
+        assert result.code == "rejected_response"
+        assert result.error is .None
+        assert result.message == "the source answered 404 (client_error)"
+        let .Some(check) = result.check else { assert false }
+        assert check.kind is .ClientError
+        assert check.status.code == 404u64
+        assert FetchResult.is_coherent(result)
+    }
+}
+
+test "a server error response is a rejected response" {
+    provide { HttpTransport.Mock } {
+        let failing = answer(503u64, "", "", .None, .None)
+        MockControl.register_response(sample_request(), failing)?
+        let result = HttpFetch.run(fixture_record(.None), FetchConfig.default())
+        assert result.outcome is .RejectedResponse
+        assert result.message == "the source answered 503 (server_error)"
+        let .Some(check) = result.check else { assert false }
+        assert check.kind is .ServerError
+        assert MockControl.submission_count() == 1u64
+    }
+}
+
+test "a transport failure is propagated unchanged" {
+    provide { HttpTransport.Mock } {
+        let outage = nexus.core.EngineError.new(.Network, "the peer reset the connection")
+        MockControl.register_failure(sample_request(), outage)?
+        let result = HttpFetch.run(fixture_record(.None), FetchConfig.default())
+        assert result.outcome is .TransportFailure
+        assert result.code == "transport_failure"
+        assert result.check is .None
+        let .Some(error) = result.error else { assert false }
+        assert error.code is .Network
+        assert error.message == "the peer reset the connection"
+        assert error.retryable
+        assert result.message == "the peer reset the connection"
+        assert FetchResult.is_coherent(result)
+    }
+}
+
+test "an unregistered request is a transport failure, not a fake response" {
+    provide { HttpTransport.Mock } {
+        let result = HttpFetch.run(fixture_record(.None), FetchConfig.default())
+        assert result.outcome is .TransportFailure
+        assert result.check is .None
+        let .Some(error) = result.error else { assert false }
+        assert error.code is .InvalidState
+        assert error.message
+            == "no mock answer is registered for GET https://mirror.example.org/nexus/download-3.bin"
+        assert MockControl.submission_count() == 1u64
+    }
+}
+
+test "a response that fails validation is an invalid response, with the rule that refused it" {
+    provide { HttpTransport.Mock } {
+        let untyped = answer(200u64, "", "", .Some(4_096u64), .Some("plain"))
+        MockControl.register_response(sample_request(), untyped)?
+        let result = HttpFetch.run(fixture_record(.None), FetchConfig.default())
+        assert result.outcome is .InvalidResponse
+        assert result.code == "invalid_response"
+        let .Some(error) = result.error else { assert false }
+        assert error.message == "a content type must be a media type: type/subtype"
+        assert result.message == error.message
+        let .Some(check) = result.check else { assert false }
+        assert check.kind is .Downloadable
+        assert !ResponseCheck.is_accepted(check)
+        assert FetchResult.is_coherent(result)
+    }
+}
+
+test "an unexpected response is an invalid response" {
+    provide { HttpTransport.Mock } {
+        let redirect = answer(301u64, "Location", "https://elsewhere.example.org/file.bin", .None, .None)
+        MockControl.register_response(sample_request(), redirect)?
+        let result = HttpFetch.run(fixture_record(.None), FetchConfig.default())
+        assert result.outcome is .InvalidResponse
+        let .Some(error) = result.error else { assert false }
+        assert error.code is .UnsupportedCapability
+        assert error.message == "redirects are not implemented, so the status 301 cannot be followed"
+        let .Some(check) = result.check else { assert false }
+        assert check.kind is .Unexpected
+    }
+}
+
+test "a length the request did not expect is an invalid response" {
+    provide { HttpTransport.Mock } {
+        MockControl.register_response(sample_request(), good_response())?
+        let result = HttpFetch.run(fixture_record(.Some(8_192u64)), FetchConfig.default())
+        assert result.outcome is .InvalidResponse
+        let .Some(error) = result.error else { assert false }
+        assert error.code is .SourceChanged
+        assert error.message == "the response states 4096 bytes but the request expected 8192 bytes"
+    }
+}
+
+test "the configuration is the only policy the engine adds" {
+    provide { HttpTransport.Mock } {
+        let unstated = answer(200u64, "", "", .None, .Some("application/octet-stream"))
+        MockControl.register_response(sample_request(), unstated)?
+        let lenient = FetchConfig.default()
+        assert HttpFetch.run(fixture_record(.None), lenient).outcome is .Accepted
+        let strict = FetchConfig { accept_partial: true, require_known_length: true }
+        let refused = HttpFetch.run(fixture_record(.None), strict)
+        assert refused.outcome is .InvalidResponse
+        let .Some(length) = refused.error else { assert false }
+        assert length.message == "this engine requires a response that states its content length"
+
+        let partial = answer(206u64, "", "", .Some(1_024u64), .None)
+        MockControl.register_response(plain_request(), partial)?
+        let narrow = FetchConfig { accept_partial: false, require_known_length: false }
+        let over_http = HttpFetch.run(record_over_http(), narrow)
+        assert over_http.outcome is .InvalidResponse
+        let .Some(unwanted) = over_http.error else { assert false }
+        assert unwanted.message == "this engine does not accept a partial response"
+    }
+}
+
+test "each run submits exactly one request, and repeated runs agree" {
+    provide { HttpTransport.Mock } {
+        MockControl.register_response(sample_request(), good_response())?
+        let first = HttpFetch.run(fixture_record(.Some(4_096u64)), FetchConfig.default())
+        let second = HttpFetch.run(fixture_record(.Some(4_096u64)), FetchConfig.default())
+        assert first == second
+        assert first.code == second.code
+        assert first.message == second.message
+        assert MockControl.submission_count() == 2u64
+        let .Some(one) = MockControl.submission_at(0u64) else { assert false }
+        let .Some(two) = MockControl.submission_at(1u64) else { assert false }
+        assert one.source_uri == two.source_uri
+        assert one.method == two.method
+    }
+}
+
+test "one run's outcome does not depend on an earlier unrelated run" {
+    provide { HttpTransport.Mock } {
+        MockControl.register_response(sample_request(), good_response())?
+        let failing = answer(503u64, "", "", .None, .None)
+        MockControl.register_response(plain_request(), failing)?
+        assert HttpFetch.run(record_over_http(), FetchConfig.default()).outcome is .RejectedResponse
+        assert HttpFetch.run(fixture_record(.None), FetchConfig.default()).outcome is .Accepted
+        assert HttpFetch.run(record_over_http(), FetchConfig.default()).outcome is .RejectedResponse
+        assert MockControl.submission_count() == 3u64
+    }
+}
+
+test "an incoherent execution result is refused" {
+    let silent = FetchResult {
+        outcome: .Accepted,
+        code: "accepted",
+        message: "",
+        id: task_id(),
+    }
+    assert !FetchResult.is_coherent(silent)
+    try {
+        FetchResult.validate(silent)?
+        assert false
+    } catch {
+        e => assert e.message == "a result must carry a message"
+    }
+    let unproven = FetchResult {
+        outcome: .Accepted,
+        code: "accepted",
+        message: "the response is usable",
+        id: task_id(),
+    }
+    let issues = FetchResult.issues(unproven)
+    assert issues.len() == 1u64
+    let first: nexus.core.EngineError = issues[0u64].clone()
+    assert first.message == "an accepted result must carry its response check"
+    let mislabelled = FetchResult {
+        outcome: .TransportFailure,
+        code: "accepted",
+        message: "nothing",
+        id: task_id(),
+    }
+    assert !FetchResult.is_coherent(mislabelled)
+}
