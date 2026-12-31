@@ -127,6 +127,16 @@ file changed, no test was weakened, and the domain needed no correction.
 [`phase2-integration.md`](phase2-integration.md) records the groups, the cross-module interactions and the
 scenarios the domain cannot support yet.
 
+**Phase 2.23 has landed:** the transport interface, and nothing behind it. A new member,
+`nexus.transport`, states the request (method, protocol, source URI, headers), the response (status,
+headers, optional content length, optional content type), the answer (a response or a structured
+`EngineError`) and one operation — `HttpTransport.submit` — whose only compiled layer refuses every
+request with `provider_unavailable`. The URI rule is not restated: `HttpRequest.uri_issues` was extracted
+from `HttpRequest.issues` and both contracts run it. There is no socket, no TLS, no client, no DNS, no
+redirect, no cookie, no proxy, no pool, no stream, no retry and no worker; the member declares no
+capability at all. [`phase2-transport.md`](phase2-transport.md) records the types, the validation table
+and the capabilities 0.0.28 does not offer.
+
 ## 1. Goal and non-goals
 
 **Goal:** a Blood download provider that transfers real HTTP(S) bytes — single-stream and
