@@ -210,3 +210,193 @@ test "operations answer the same way every time" {
     assert first.message == second.message
     assert first.retryable == second.retryable
 }
+
+/// A queue holding records `1`, `2` and `3`, in that order.
+priv fn queue_of_three() -> DownloadCollection {
+    let .Some(one) = added(DownloadCollection.empty(), record_of(1u64, "first")) else { assert false }
+    let .Some(two) = added(one, record_of(2u64, "second")) else { assert false }
+    let .Some(three) = added(two, record_of(3u64, "third")) else { assert false }
+    three
+}
+
+/// A queue holding records `1` to `4`, in that order.
+priv fn queue_of_four() -> DownloadCollection {
+    let .Some(four) = added(queue_of_three(), record_of(4u64, "fourth")) else { assert false }
+    four
+}
+
+/// The identifiers of `c` in queue order.
+priv fn order_of(c: DownloadCollection) -> Vec<nexus.core.TaskId> {
+    let ids: Vec<nexus.core.TaskId> = Vec.new()
+    let queue = c.ordered()
+    for i in 0..queue.len() {
+        ids.push(DownloadRecord.id(queue[i].clone()))
+    }
+    ids
+}
+
+/// The collection `c` with `id` moved to `position`, or `None` when the move was refused.
+priv fn moved_in(
+    c: DownloadCollection,
+    id: nexus.core.TaskId,
+    position: u64,
+) -> Option<DownloadCollection> {
+    try {
+        .Some(c.move_to(id, position)?)
+    } catch {
+        nexus.core.EngineError { .. } => .None,
+    }
+}
+
+/// The failure `move_to` produced, or `None` when it accepted the move.
+priv fn move_refusal(
+    c: DownloadCollection,
+    id: nexus.core.TaskId,
+    position: u64,
+) -> Option<nexus.core.EngineError> {
+    try {
+        let _ = c.move_to(id, position)?
+        .None
+    } catch {
+        e => .Some(e),
+    }
+}
+
+test "an empty queue has no positions" {
+    let empty = DownloadCollection.empty()
+    assert empty.count() == 0u64
+    assert empty.ordered().is_empty()
+    assert empty.position_of(task_id_of(1u64)) is .None
+    let .Some(e) = move_refusal(empty, task_id_of(1u64), 0u64) else { assert false }
+    assert e.code is .NotFound
+}
+
+test "records join the queue in the order they are added" {
+    let queue = queue_of_three()
+    assert queue.count() == 3u64
+    assert queue.position_of(task_id_of(1u64)) is .Some(0u64)
+    assert queue.position_of(task_id_of(2u64)) is .Some(1u64)
+    assert queue.position_of(task_id_of(3u64)) is .Some(2u64)
+    let order = order_of(queue)
+    assert order.len() == 3u64
+    assert order[0u64] == task_id_of(1u64)
+    assert order[1u64] == task_id_of(2u64)
+    assert order[2u64] == task_id_of(3u64)
+}
+
+test "appending a record leaves the existing positions alone" {
+    let queue = queue_of_four()
+    assert queue.count() == 4u64
+    assert queue.position_of(task_id_of(1u64)) is .Some(0u64)
+    assert queue.position_of(task_id_of(2u64)) is .Some(1u64)
+    assert queue.position_of(task_id_of(3u64)) is .Some(2u64)
+    assert queue.position_of(task_id_of(4u64)) is .Some(3u64)
+    let order = order_of(queue)
+    assert order[3u64] == task_id_of(4u64)
+}
+
+test "the first record can move to the end" {
+    let .Some(moved) = moved_in(queue_of_three(), task_id_of(1u64), 2u64) else { assert false }
+    let order = order_of(moved)
+    assert moved.count() == 3u64
+    assert order[0u64] == task_id_of(2u64)
+    assert order[1u64] == task_id_of(3u64)
+    assert order[2u64] == task_id_of(1u64)
+    assert moved.position_of(task_id_of(1u64)) is .Some(2u64)
+}
+
+test "the last record can move to the front" {
+    let .Some(moved) = moved_in(queue_of_three(), task_id_of(3u64), 0u64) else { assert false }
+    let order = order_of(moved)
+    assert order[0u64] == task_id_of(3u64)
+    assert order[1u64] == task_id_of(1u64)
+    assert order[2u64] == task_id_of(2u64)
+    assert moved.position_of(task_id_of(3u64)) is .Some(0u64)
+}
+
+test "a record can move to a middle position" {
+    let .Some(moved) = moved_in(queue_of_four(), task_id_of(4u64), 1u64) else { assert false }
+    let order = order_of(moved)
+    assert order[0u64] == task_id_of(1u64)
+    assert order[1u64] == task_id_of(4u64)
+    assert order[2u64] == task_id_of(2u64)
+    assert order[3u64] == task_id_of(3u64)
+}
+
+test "moving a record to the position it already holds changes nothing" {
+    let queue = queue_of_three()
+    let .Some(moved) = moved_in(queue, task_id_of(2u64), 1u64) else { assert false }
+    let before = order_of(queue)
+    let after = order_of(moved)
+    assert moved.count() == 3u64
+    assert after[0u64] == before[0u64]
+    assert after[1u64] == before[1u64]
+    assert after[2u64] == before[2u64]
+}
+
+test "an invalid position is refused" {
+    let queue = queue_of_three()
+    let .Some(e) = move_refusal(queue, task_id_of(1u64), 3u64) else { assert false }
+    assert e.code is .InvalidArgument
+    assert !e.retryable
+    assert e.message == "queue position must be less than the number of downloads"
+    assert e.describe() == "invalid_argument: queue position must be less than the number of downloads"
+    let .Some(far) = move_refusal(queue, task_id_of(1u64), 99u64) else { assert false }
+    assert far.message == e.message
+    let order = order_of(queue)
+    assert order[0u64] == task_id_of(1u64)
+    assert order[2u64] == task_id_of(3u64)
+}
+
+test "a missing identifier cannot move" {
+    let .Some(e) = move_refusal(queue_of_three(), task_id_of(9u64), 0u64) else { assert false }
+    assert e.code is .NotFound
+    assert !e.retryable
+    assert e.message == "no download with this identifier is in the collection"
+    let .Some(both) = move_refusal(queue_of_three(), task_id_of(9u64), 99u64) else { assert false }
+    assert both.code is .NotFound
+}
+
+test "positions stay contiguous after removal" {
+    let .Some(fewer) = removed(queue_of_four(), task_id_of(2u64)) else { assert false }
+    assert fewer.count() == 3u64
+    assert fewer.position_of(task_id_of(1u64)) is .Some(0u64)
+    assert fewer.position_of(task_id_of(3u64)) is .Some(1u64)
+    assert fewer.position_of(task_id_of(4u64)) is .Some(2u64)
+    assert fewer.position_of(task_id_of(2u64)) is .None
+    let order = order_of(fewer)
+    assert order[0u64] == task_id_of(1u64)
+    assert order[1u64] == task_id_of(3u64)
+    assert order[2u64] == task_id_of(4u64)
+}
+
+test "moving one record leaves the others in their relative order" {
+    let .Some(moved) = moved_in(queue_of_four(), task_id_of(4u64), 1u64) else { assert false }
+    let order = order_of(moved)
+    assert moved.position_of(task_id_of(1u64)) is .Some(0u64)
+    assert moved.position_of(task_id_of(2u64)) is .Some(2u64)
+    assert moved.position_of(task_id_of(3u64)) is .Some(3u64)
+    assert order[1u64] == task_id_of(4u64)
+}
+
+test "a duplicate identifier is still refused after a move" {
+    let .Some(moved) = moved_in(queue_of_three(), task_id_of(3u64), 0u64) else { assert false }
+    let .Some(e) = add_refusal(moved, record_of(3u64, "again")) else { assert false }
+    assert e.code is .Conflict
+    assert e.message == "a download with this identifier is already in the collection"
+    assert moved.count() == 3u64
+    let order = order_of(moved)
+    assert order[0u64] == task_id_of(3u64)
+}
+
+test "repeating the same move is predictable" {
+    let .Some(once) = moved_in(queue_of_three(), task_id_of(1u64), 2u64) else { assert false }
+    let .Some(twice) = moved_in(once, task_id_of(1u64), 2u64) else { assert false }
+    let first = order_of(once)
+    let second = order_of(twice)
+    assert twice.count() == once.count()
+    assert second[0u64] == first[0u64]
+    assert second[1u64] == first[1u64]
+    assert second[2u64] == first[2u64]
+    assert second[2u64] == task_id_of(1u64)
+}

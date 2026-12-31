@@ -111,6 +111,9 @@ pub fn DownloadCollection.find(
 /// The record is validated first with its own rules — Phase 2.4's metadata rules and Phase 2.3's
 /// progress rules — and only then is the identifier checked, so an invalid record is reported as
 /// invalid rather than as a duplicate. A duplicate identifier is `conflict`, never an overwrite.
+///
+/// Appending is how a record joins the queue: it takes the next position, which is the current count,
+/// and every existing position is left exactly as it was.
 pub fn DownloadCollection.add(
     c: DownloadCollection,
     move record: DownloadRecord,
@@ -134,7 +137,8 @@ pub fn DownloadCollection.add(
 /// The collection without the download named by `id`, or `not_found` when no such download is held.
 ///
 /// Removal touches exactly one identifier: every other record is copied into the result in its
-/// original order, so nothing else moves, changes or disappears.
+/// original order, so nothing else changes, the survivors keep their relative order and their
+/// positions stay contiguous.
 pub fn DownloadCollection.remove(
     c: DownloadCollection,
     id: nexus.core.TaskId,
@@ -158,6 +162,59 @@ pub fn DownloadCollection.remove(
     }
 }
 
+/// The queue position of `id`, or `None` when no such download is held.
+///
+/// Positions are **zero-based and contiguous**: the first record in the queue is `0`, the last is
+/// `count - 1`, and every position in between is taken by exactly one record. A position is not a
+/// field a record carries — it is the record's place in the collection's one ordered vector, so
+/// there is no second source of order that could drift out of step. Adding, removing and moving are
+/// the only ways a position changes.
+pub fn DownloadCollection.position_of(
+    c: DownloadCollection,
+    id: nexus.core.TaskId,
+) -> Option<u64> {
+    DownloadCollection.index_of(c, id)
+}
+
+/// Every record, in queue order — a copy, so a caller cannot reorder the collection through it.
+pub fn DownloadCollection.ordered(c: DownloadCollection) -> Vec<DownloadRecord> {
+    let queue: Vec<DownloadRecord> = Vec.new()
+    for i in 0..c.records.len() {
+        queue.push(c.records[i].clone())
+    }
+    queue
+}
+
+/// The collection with `id` moved to `position`, or a failure explaining why it cannot move.
+///
+/// `position` is zero-based and must address a record that exists after the move, so it must be less
+/// than the number of downloads; anything else is `invalid_argument` and nothing moves. A missing
+/// identifier is `not_found`, checked first — a caller that named no record is not also told about a
+/// position.
+///
+/// The move lifts the record out and sets it back down at `position`, so the records before the old
+/// place stay in order, the records after it close up, and the relatives of everything except the
+/// moved record are untouched: only its own position and the positions it displaced change. Moving a
+/// record to the position it already holds rebuilds the same order and succeeds, which is what makes
+/// repeating an operation predictable rather than surprising.
+pub fn DownloadCollection.move_to(
+    c: DownloadCollection,
+    id: nexus.core.TaskId,
+    position: u64,
+) -> DownloadCollection fails { nexus.core.EngineError } {
+    match DownloadCollection.index_of(c, id) {
+        .Some(source) => {
+            DownloadCollection.moved(c, source, position)?
+        }
+        .None => {
+            let missing = nexus.core.EngineError.not_found(
+                "no download with this identifier is in the collection",
+            )
+            fail missing
+        }
+    }
+}
+
 /// Where `id` sits in the collection, if it is held at all.
 ///
 /// One linear scan, no ordering assumption and no hashing: the answer depends only on the records and
@@ -169,4 +226,41 @@ priv fn DownloadCollection.index_of(c: DownloadCollection, id: nexus.core.TaskId
         }
     }
     .None
+}
+
+/// The collection with the record at `source` re-seated at `position`.
+///
+/// Two passes, both over positions and neither over metadata: the first collects the records that are
+/// not moving, in their existing order, and the second walks the destination positions, taking either
+/// the moved record at `position` or the next surviving record. Ordering never looks at a display
+/// name, a timestamp or a state, so the only thing that decides the queue is what the caller asked
+/// for.
+priv fn DownloadCollection.moved(
+    c: DownloadCollection,
+    source: u64,
+    position: u64,
+) -> DownloadCollection fails { nexus.core.EngineError } {
+    if position >= c.records.len() {
+        let outside = nexus.core.EngineError.invalid_argument(
+            "queue position must be less than the number of downloads",
+        )
+        fail outside
+    }
+    let rest: Vec<DownloadRecord> = Vec.new()
+    for i in 0..c.records.len() {
+        if i != source {
+            rest.push(c.records[i].clone())
+        }
+    }
+    let rebuilt: Vec<DownloadRecord> = Vec.new()
+    let cursor = 0u64
+    for slot in 0..c.records.len() {
+        if slot == position {
+            rebuilt.push(c.records[source].clone())
+        } else {
+            rebuilt.push(rest[cursor].clone())
+            cursor += 1u64
+        }
+    }
+    DownloadCollection { records: rebuilt }
 }
