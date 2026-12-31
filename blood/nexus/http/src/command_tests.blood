@@ -1,0 +1,268 @@
+/// Commands: every variant, the rules they borrow, and the fact that checking one changes nothing.
+namespace nexus.http;
+
+/// The first issue `cmd` reports against `c`, or `None` when it reports none.
+priv fn first_command_issue(
+    c: DownloadCollection,
+    cmd: DownloadCommand,
+) -> Option<nexus.core.EngineError> {
+    let issues = DownloadCommand.issues(cmd, c)
+    if issues.is_empty() {
+        return .None
+    }
+    .Some(issues[0u64].clone())
+}
+
+/// The failure `validate` produced for `cmd` against `c`, or `None` when it accepted the command.
+priv fn command_refusal(
+    c: DownloadCollection,
+    cmd: DownloadCommand,
+) -> Option<nexus.core.EngineError> {
+    try {
+        let _ = DownloadCommand.validate(cmd, c)?
+        .None
+    } catch {
+        err => .Some(err),
+    }
+}
+
+/// A collection holding `ordinal` in `state`.
+priv fn holding(ordinal: u64, state: nexus.core.DownloadState) -> DownloadCollection {
+    in_state(DownloadCollection.empty(), ordinal, state, .Normal)
+}
+
+test "every command variant can be built and names its download" {
+    let id = task_id_of(1u64)
+    let adding = DownloadCommand.Add { record: record_of(1u64, "record") }
+    let removing = DownloadCommand.Remove { id: id }
+    let pausing = DownloadCommand.Pause { id: id }
+    let resuming = DownloadCommand.Resume { id: id }
+    let cancelling = DownloadCommand.Cancel { id: id }
+    let raising = DownloadCommand.ChangePriority { id: id, priority: .High }
+    let moving = DownloadCommand.MoveInQueue { id: id, position: 0u64 }
+    let retrying = DownloadCommand.RequestRetry { id: id, policy: RetryPolicy.at_most(2u64) }
+    assert DownloadCommand.target(adding) == id
+    assert DownloadCommand.target(removing) == id
+    assert DownloadCommand.target(pausing) == id
+    assert DownloadCommand.target(resuming) == id
+    assert DownloadCommand.target(cancelling) == id
+    assert DownloadCommand.target(raising) == id
+    assert DownloadCommand.target(moving) == id
+    assert DownloadCommand.target(retrying) == id
+}
+
+test "a valid add command is accepted" {
+    let nothing = DownloadCollection.empty()
+    let add = DownloadCommand.Add { record: record_of(1u64, "first") }
+    assert add.issues(nothing).is_empty()
+    assert command_refusal(nothing, add) is .None
+}
+
+test "an add of a held identifier is refused as a duplicate" {
+    let .Some(queue) = added(DownloadCollection.empty(), record_of(1u64, "first")) else { assert false }
+    let add = DownloadCommand.Add { record: record_of(1u64, "again") }
+    let reported = first_command_issue(queue, add)
+    let .Some(first) = reported else { assert false }
+    assert first.code is .Conflict
+    assert !first.retryable
+    assert first.message == "a download with this identifier is already in the collection"
+    assert first.describe() == "conflict: a download with this identifier is already in the collection"
+}
+
+test "an add of an invalid record is refused by the record's own rules" {
+    let nothing = DownloadCollection.empty()
+    let silent = DownloadRecord { state: .Failed, ..record_of(1u64, "record") }
+    let add = DownloadCommand.Add { record: silent }
+    let reported = first_command_issue(nothing, add)
+    let .Some(first) = reported else { assert false }
+    assert first.code is .InvalidArgument
+    assert first.message == "a failed download needs a failure context"
+}
+
+test "a valid remove command is accepted and a missing one is refused" {
+    let queue = queue_of_three()
+    let remove = DownloadCommand.Remove { id: task_id_of(2u64) }
+    assert remove.issues(queue).is_empty()
+    assert command_refusal(queue, remove) is .None
+    let absent = DownloadCommand.Remove { id: task_id_of(9u64) }
+    let reported = first_command_issue(queue, absent)
+    let .Some(first) = reported else { assert false }
+    assert first.code is .NotFound
+    assert first.message == "no download with this identifier is in the collection"
+}
+
+test "every command about a missing download reports not_found" {
+    let queue = queue_of_three()
+    let stranger = task_id_of(9u64)
+    let commands: Vec<DownloadCommand> = Vec.new()
+    commands.push(DownloadCommand.Remove { id: stranger })
+    commands.push(DownloadCommand.Pause { id: stranger })
+    commands.push(DownloadCommand.Resume { id: stranger })
+    commands.push(DownloadCommand.Cancel { id: stranger })
+    commands.push(DownloadCommand.ChangePriority { id: stranger, priority: .Low })
+    commands.push(DownloadCommand.RequestRetry { id: stranger, policy: RetryPolicy.at_most(3u64) })
+    for i in 0..commands.len() {
+        let reported = first_command_issue(queue, commands[i].clone())
+        let .Some(first) = reported else { assert false }
+        assert first.code is .NotFound
+        assert first.message == "no download with this identifier is in the collection"
+    }
+}
+
+test "pause is eligible only where the lifecycle table says so" {
+    let downloading = holding(1u64, .Downloading)
+    let allowed = DownloadCommand.Pause { id: task_id_of(1u64) }
+    assert allowed.issues(downloading).is_empty()
+    assert command_refusal(downloading, allowed) is .None
+    let paused = holding(2u64, .Paused)
+    let again = DownloadCommand.Pause { id: task_id_of(2u64) }
+    let reported = first_command_issue(paused, again)
+    let .Some(first) = reported else { assert false }
+    assert first.code is .InvalidState
+    assert first.message == "a download cannot move from paused to paused"
+    let waiting = holding(3u64, .Queued)
+    let early = DownloadCommand.Pause { id: task_id_of(3u64) }
+    let refused = first_command_issue(waiting, early)
+    let .Some(second) = refused else { assert false }
+    assert second.message == "a download cannot move from queued to paused"
+}
+
+test "resume is eligible only for a paused download" {
+    let paused = holding(1u64, .Paused)
+    let allowed = DownloadCommand.Resume { id: task_id_of(1u64) }
+    assert allowed.issues(paused).is_empty()
+    assert command_refusal(paused, allowed) is .None
+    let waiting = holding(2u64, .Queued)
+    let early = DownloadCommand.Resume { id: task_id_of(2u64) }
+    let reported = first_command_issue(waiting, early)
+    let .Some(first) = reported else { assert false }
+    assert first.code is .InvalidState
+    assert first.message == "a download cannot move from queued to downloading"
+}
+
+test "cancellation is refused for a terminal download" {
+    let downloading = holding(1u64, .Downloading)
+    let allowed = DownloadCommand.Cancel { id: task_id_of(1u64) }
+    assert allowed.issues(downloading).is_empty()
+    let done = holding(2u64, .Completed)
+    let late = DownloadCommand.Cancel { id: task_id_of(2u64) }
+    let reported = first_command_issue(done, late)
+    let .Some(first) = reported else { assert false }
+    assert first.code is .InvalidState
+    assert first.message == "completed is terminal and cannot become cancelled"
+    let stopped = holding(3u64, .Cancelled)
+    let again = DownloadCommand.Cancel { id: task_id_of(3u64) }
+    let refused = first_command_issue(stopped, again)
+    let .Some(second) = refused else { assert false }
+    assert second.message == "cancelled is terminal and cannot become cancelled"
+}
+
+test "a priority change needs only a held download" {
+    let queue = queue_of_three()
+    let low = DownloadCommand.ChangePriority { id: task_id_of(1u64), priority: .Low }
+    let high = DownloadCommand.ChangePriority { id: task_id_of(1u64), priority: .High }
+    assert low.issues(queue).is_empty()
+    assert high.issues(queue).is_empty()
+    let anonymous = DownloadCommand.ChangePriority { id: anonymous(), priority: .High }
+    let issues = anonymous.issues(queue)
+    assert issues.len() == 2u64
+    assert issues[0u64].message == "a download command needs a task identifier that is not nil"
+    assert issues[1u64].message == "no download with this identifier is in the collection"
+}
+
+test "a queue move needs a held download and a position that exists" {
+    let queue = queue_of_three()
+    let first = DownloadCommand.MoveInQueue { id: task_id_of(3u64), position: 0u64 }
+    let last = DownloadCommand.MoveInQueue { id: task_id_of(1u64), position: 2u64 }
+    assert first.issues(queue).is_empty()
+    assert last.issues(queue).is_empty()
+    let outside = DownloadCommand.MoveInQueue { id: task_id_of(1u64), position: 3u64 }
+    let reported = first_command_issue(queue, outside)
+    let .Some(blocked) = reported else { assert false }
+    assert blocked.code is .InvalidArgument
+    assert blocked.message == "queue position must be less than the number of downloads"
+    let neither = DownloadCommand.MoveInQueue { id: task_id_of(9u64), position: 99u64 }
+    let issues = neither.issues(queue)
+    assert issues.len() == 2u64
+    assert issues[0u64].code is .NotFound
+    assert issues[1u64].code is .InvalidArgument
+}
+
+test "a retry request is judged by the Phase 2.11 policy" {
+    let loading = in_flight(DownloadCollection.empty(), 1u64, 10u64, 100u64)
+    let context = DownloadFailure { retryable: .Some(true), ..DownloadFailure.of(.NetworkFailure, "cut") }
+    let .Some(failed) = broke(loading, task_id_of(1u64), context) else { assert false }
+    let open = DownloadCommand.RequestRetry { id: task_id_of(1u64), policy: RetryPolicy.at_most(3u64) }
+    assert open.issues(failed).is_empty()
+    assert command_refusal(failed, open) is .None
+    let spent_policy = RetryPolicy { attempts: 3u64, ..RetryPolicy.at_most(3u64) }
+    let spent = DownloadCommand.RequestRetry { id: task_id_of(1u64), policy: spent_policy }
+    let reported = first_command_issue(failed, spent)
+    let .Some(exhausted) = reported else { assert false }
+    assert exhausted.code is .InvalidState
+    assert exhausted.message == "a retry is not permitted: retry_budget_exhausted"
+    let overdraw = RetryPolicy { attempts: 9u64, ..RetryPolicy.at_most(3u64) }
+    let broken_policy = DownloadCommand.RequestRetry { id: task_id_of(1u64), policy: overdraw }
+    let invalid = first_command_issue(failed, broken_policy)
+    let .Some(policy_issue) = invalid else { assert false }
+    assert policy_issue.code is .InvalidArgument
+    assert policy_issue.message == "the retry attempt count 9 exceeds the maximum of 3"
+}
+
+test "a retry request respects the failure classification" {
+    let loading = in_flight(DownloadCollection.empty(), 1u64, 10u64, 100u64)
+    let context = DownloadFailure { retryable: .Some(false), ..DownloadFailure.of(.InvalidRequest, "bad") }
+    let .Some(failed) = broke(loading, task_id_of(1u64), context) else { assert false }
+    let ask = DownloadCommand.RequestRetry { id: task_id_of(1u64), policy: RetryPolicy.at_most(3u64) }
+    let reported = first_command_issue(failed, ask)
+    let .Some(first) = reported else { assert false }
+    assert first.code is .InvalidState
+    assert first.message == "a retry is not permitted: retry_failure_not_retryable"
+    assert !first.retryable
+}
+
+test "validating commands changes nothing about the collection" {
+    let start = queue_of_three()
+    let before = order_of(start)
+    let before_count = start.count()
+    let add = DownloadCommand.Add { record: record_of(4u64, "fourth") }
+    let remove = DownloadCommand.Remove { id: task_id_of(1u64) }
+    let pause = DownloadCommand.Pause { id: task_id_of(2u64) }
+    let reorder = DownloadCommand.MoveInQueue { id: task_id_of(1u64), position: 2u64 }
+    let cancel = DownloadCommand.Cancel { id: task_id_of(3u64) }
+    assert add.issues(start).is_empty()
+    assert remove.issues(start).is_empty()
+    assert pause.issues(start).len() == 1u64
+    assert reorder.issues(start).is_empty()
+    assert cancel.issues(start).is_empty()
+    assert start.count() == before_count
+    assert start.position_of(task_id_of(1u64)) is .Some(0u64)
+    assert start.position_of(task_id_of(2u64)) is .Some(1u64)
+    assert start.position_of(task_id_of(3u64)) is .Some(2u64)
+    let after = order_of(start)
+    assert after[0u64] == before[0u64]
+    assert after[1u64] == before[1u64]
+    assert after[2u64] == before[2u64]
+    let .Some(second) = start.find(task_id_of(2u64)) else { assert false }
+    assert second.state is .Queued
+    assert !start.contains(task_id_of(4u64))
+}
+
+test "repeated command validation is deterministic" {
+    let queue = queue_of_three()
+    let outside = DownloadCommand.MoveInQueue { id: task_id_of(1u64), position: 7u64 }
+    let first = outside.issues(queue)
+    let second = outside.issues(queue)
+    assert first.len() == 1u64
+    assert first[0u64].message == second[0u64].message
+    assert first[0u64].code.as_str() == second[0u64].code.as_str()
+    assert first[0u64].describe() == second[0u64].describe()
+    let equal = DownloadCommand.MoveInQueue { id: task_id_of(1u64), position: 7u64 }
+    assert equal == outside
+    let third = equal.issues(queue_of_three())
+    assert third[0u64].message == first[0u64].message
+    let refusal = command_refusal(queue, outside)
+    let .Some(refused) = refusal else { assert false }
+    assert refused.message == first[0u64].message
+    assert refused.code.as_str() == first[0u64].code.as_str()
+}
