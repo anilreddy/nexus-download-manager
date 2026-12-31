@@ -55,7 +55,7 @@ error, or a database.
 | Question | Answer |
 | --- | --- |
 | Does the code exist and is it complete? | Yes — six members, two program roots, 13 test suites |
-| Was it compiled and tested? | **Yes, on a GitHub-hosted `ubuntu-24.04` runner.** `load`, `check`, `lint`, `test` (123 tests; 22 of them from Phase 2.1), both programs twice byte-identically, and `build` all pass. The development container itself could not download the toolchain; `blood/docs/phase1-validation.md` records that, the three blocked paths and every step of the recorded run |
+| Was it compiled and tested? | **Yes, on a GitHub-hosted `ubuntu-24.04` runner.** `load`, `check`, `lint`, `test` (126 tests; 25 of them from Phase 2.1), both programs twice byte-identically, and `build` all pass. The development container itself could not download the toolchain; `blood/docs/phase1-validation.md` records that, the three blocked paths and every step of the recorded run |
 | Was the syntax checked against the real compiler's sources? | Yes — every construct was read from the `v0.0.28` tag, and `blood/docs/phase1-validation.md` lists what is settled by that reading and what still needs a compiler |
 | Does it run in CI? | Yes — `.github/workflows/blood-ci.yml` installs the pinned toolchain, verifies it against the release's `SHA256SUMS.txt`, and runs `load`/`check`/`lint`/`test`/`run`/`build`; it fails loudly when the toolchain is missing instead of skipping, and a failing command annotates the head and tail of its own log |
 | Does it change the product? | No. Rust remains the only provider, the database is untouched, and no Rust dependency was added |
