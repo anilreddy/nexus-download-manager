@@ -327,27 +327,33 @@ priv fn mismatch_text(expected: u64, written: u64) -> str {
 /// Anything unrecognised keeps its OS text in the phase's own family, so a failure this mapping has
 /// not seen before is still diagnosable.
 pub fn DiskError.from_io(phase: DiskPhase, path: str, err: std.sys.IoError) -> DiskError {
+    let where_text: str = path.clone()
     match err.kind {
-        .Denied => DiskError.Denied { path: path },
-        .NotPermitted => DiskError.Denied { path: path },
+        .Denied => DiskError.Denied { path: where_text },
+        .NotPermitted => DiskError.Denied { path: where_text },
         .Other { code } => {
             if code == std.os.ENOSPC {
-                DiskError.NoSpace { path: path }
+                DiskError.NoSpace { path: where_text }
             } else {
-                DiskError.from_phase(phase, path, DiskError.os_detail(err))
+                DiskError.from_phase(phase, where_text, DiskError.os_detail(err))
             }
         }
-        .Exists => DiskError.AlreadyExists { path: path },
-        .IsDir => DiskError.NotAFile { path: path },
-        .NotDir => DiskError.ParentMissing { path: path },
+        .Exists => DiskError.AlreadyExists { path: where_text },
+        .IsDir => DiskError.NotAFile { path: where_text },
+        .NotDir => DiskError.ParentMissing { path: where_text },
         .NotFound => {
             if phase is .Create {
-                DiskError.ParentMissing { path: path }
+                DiskError.ParentMissing { path: where_text }
             } else {
-                DiskError.Missing { path: path }
+                DiskError.Missing { path: where_text }
             }
         }
-        _ => DiskError.from_phase(phase, path, DiskError.os_detail(err)),
+        .Invalid => DiskError.from_phase(phase, where_text, DiskError.os_detail(err)),
+        .NotEmpty => DiskError.from_phase(phase, where_text, DiskError.os_detail(err)),
+        .TimedOut => DiskError.from_phase(phase, where_text, DiskError.os_detail(err)),
+        .BrokenPipe => DiskError.from_phase(phase, where_text, DiskError.os_detail(err)),
+        .UnexpectedEof => DiskError.from_phase(phase, where_text, DiskError.os_detail(err)),
+        .WouldBlock => DiskError.from_phase(phase, where_text, DiskError.os_detail(err)),
     }
 }
 
