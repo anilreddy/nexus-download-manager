@@ -249,7 +249,7 @@ priv fn field_total(line: str) -> Option<u64> fails { RecoveryError } {
         .None => fail RecoveryError.Corrupt { detail: "the record states no total" },
         .Some(found) => found,
     }
-    if std.text.eq_ignore_ascii_case(text.clone(), "unknown") {
+    if std.text.eq_ignore_ascii_case(text, "unknown") {
         return .None
     }
     .Some(digits_of(text)?)

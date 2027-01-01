@@ -37,7 +37,7 @@ priv fn rr_write(room: str, name: str, text: str)
 /// What `load` answers for `path`: the record's stored count, or the failure's code.
 priv fn rr_load_trial(path: str) -> str needs { std.sys.Fs } {
     let attempt: std.Result<RecoveryRecord, RecoveryError> = try {
-        let found: RecoveryRecord = load(path.clone())?
+        let found: RecoveryRecord = load(path)?
         std.Result.Ok { value: found }
     } catch {
         err => std.Result.Err { error: err },
@@ -56,7 +56,7 @@ priv fn rr_load_trial(path: str) -> str needs { std.sys.Fs } {
 /// What `decode` answers for `text`: `"ok"`, or the failure's code.
 priv fn rr_decode_trial(text: str) -> str {
     let attempt: std.Result<RecoveryRecord, RecoveryError> = try {
-        let found: RecoveryRecord = RecoveryRecord.decode(text.clone())?
+        let found: RecoveryRecord = RecoveryRecord.decode(text)?
         std.Result.Ok { value: found }
     } catch {
         err => std.Result.Err { error: err },

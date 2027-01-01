@@ -183,7 +183,7 @@ priv fn rs_416_response(total: u64) -> str {
 /// listener that is still open at an exit path is a leak the access check refuses outright.
 priv fn rs_present(path: str) -> bool needs { std.sys.Fs } {
     let answer: bool = try {
-        let found: bool = std.sys.Fs.exists(path.clone())?
+        let found: bool = std.sys.Fs.exists(path)?
         found
     } catch {
         std.sys.IoError { .. } => false,
@@ -194,22 +194,10 @@ priv fn rs_present(path: str) -> bool needs { std.sys.Fs } {
 /// The size of `path`, or zero when it cannot be asked for.
 priv fn rs_size(path: str) -> u64 needs { std.sys.Fs } {
     let answer: u64 = try {
-        let found: u64 = std.sys.Fs.stat(path.clone())?.len
+        let found: u64 = std.sys.Fs.stat(path)?.len
         found
     } catch {
         std.sys.IoError { .. } => 0u64,
-    }
-    answer
-}
-
-/// The text of `path`, or the empty string when it cannot be read.
-priv fn rs_text(path: str) -> str needs { std.sys.Fs } {
-    let answer: str = try {
-        let found: str = std.sys.Fs.read_text(path.clone())?
-        found
-    } catch {
-        std.sys.IoError { .. } => "",
-        std.Malformed { .. } => "",
     }
     answer
 }
@@ -285,7 +273,7 @@ test "a download interrupted mid-body is continued at the byte it stopped at" {
         assert !rs_present(record.clone())
         assert !rs_present(part.clone())
         let file: str = std.path.join(room.clone(), "payload.bin")
-        assert rs_text(file.clone()) == payload
+        assert std.sys.Fs.read_text(file)? == payload
         assert rs_size(file) == 1000u64
     }
 }
@@ -361,7 +349,7 @@ test "a server that ignores the range restarts the body from zero" {
         assert done.progress.written == 600u64
         assert !rs_present(record.clone())
         let file: str = std.path.join(room.clone(), "payload.bin")
-        assert rs_text(file.clone()) == payload
+        assert std.sys.Fs.read_text(file)? == payload
         assert rs_size(file) == 600u64
         assert !rs_present(part.clone())
     }
@@ -485,7 +473,7 @@ test "two interruptions in a row still land the bytes at their own offsets" {
         assert done.resumed_from == 300u64
         assert done.progress.written == 1000u64
         let file: str = std.path.join(room.clone(), "payload.bin")
-        assert rs_text(file.clone()) == payload
+        assert std.sys.Fs.read_text(file)? == payload
         assert rs_size(file) == 1000u64
     }
 }
@@ -513,6 +501,6 @@ test "a download with nothing to recover from is a plain download and leaves no 
         assert done.progress.written == 250u64
         assert !rs_present(record.clone())
         let file: str = std.path.join(room.clone(), "fresh.bin")
-        assert rs_text(file) == payload
+        assert std.sys.Fs.read_text(file)? == payload
     }
 }
