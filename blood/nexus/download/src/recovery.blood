@@ -258,7 +258,7 @@ priv fn field_total(line: str) -> Option<u64> fails { RecoveryError } {
 /// Decimal digits, or a corrupt record.
 priv fn digits_of(text: str) -> u64 fails { RecoveryError } {
     let parsed: u64 = try {
-        let value: u64 = std.num.parse_u64(text.clone())?
+        let value: u64 = std.num.parse_u64(text)?
         value
     } catch {
         std.Malformed { .. } => fail RecoveryError.Corrupt {
@@ -276,7 +276,7 @@ priv fn field_optional(line: str, key: str) -> Option<str> {
     match value_of(line, key) {
         .None => .None,
         .Some(text) => {
-            if std.text.eq_ignore_ascii_case(text.clone(), "none") {
+            if std.text.eq_ignore_ascii_case(text, "none") {
                 .None
             } else {
                 .Some(text)

@@ -138,7 +138,7 @@ pub fn RangeError.text(e: RangeError) -> str {
 /// A field that must be decimal digits, or the range is malformed.
 priv fn digits(text: str) -> u64 fails { RangeError } {
     let parsed: u64 = try {
-        let value: u64 = std.num.parse_u64(text.clone())?
+        let value: u64 = std.num.parse_u64(text)?
         value
     } catch {
         std.Malformed { .. } => fail RangeError.Malformed {

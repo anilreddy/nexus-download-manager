@@ -8,7 +8,7 @@ namespace nexus.download;
 /// What `ContentRange.parse` answers for `text`: the range it read, spelled back, or the failure's code.
 priv fn range_trial(text: str) -> str {
     let attempt: std.Result<ContentRange, RangeError> = try {
-        let parsed: ContentRange = ContentRange.parse(text.clone())?
+        let parsed: ContentRange = ContentRange.parse(text)?
         std.Result.Ok { value: parsed }
     } catch {
         err => std.Result.Err { error: err },
