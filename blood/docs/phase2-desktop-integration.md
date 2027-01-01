@@ -34,6 +34,27 @@ The engine's own loopback tests (Phases 2.36 and 2.38, 14 and 7 of them) remain 
 transfers work; what is untested is the wiring between the queue and them, and that is stated here
 rather than implied by a green tick.
 
+## Evidence from the run
+
+- `blood test`: `listed=0 picked=862 executed=862 passed=862 failed=0 skipped=0 refused=0` — the 20
+  tests of this member among them, on ubuntu-latest, windows-latest and macos-latest.
+- `blood check`, `blood lint`, `blood load`, `build` and both conformance runs: green; no lint finding
+  above `advice` anywhere in the workspace; `.github/workflows/blood-ci.yml` byte-identical to the
+  branch base.
+
+**One real defect was found by the tests, not by review.** `nexus.download.Target.parse` accepts an
+`https` URL — it records `secure: true` and refuses at dial time, which is correct for an engine that
+must report *where* it stopped. A queue built on that acceptance would show a row that is "queued",
+then fail it a moment later with a network error. The queue now refuses at the door with
+`This build has no TLS, so https links cannot be downloaded yet.` — the difference between a row that
+lies for a second and a row that tells the truth immediately.
+
+The compiler and lint also refused several things worth recording, because each is a rule this
+codebase now relies on: a `Vec`'s length is `x.len()`, not a field; `Vec.push` takes its element by
+move; a type holding text cannot derive `Copy`; a copy written *inside* a loop is one allocation per
+row (`clone_in_loop`), so the copies live in helpers; and a struct holding text cannot be moved out of
+a read parameter, which is why every queue operation clones the settings it carries forward.
+
 ## Decision
 
 The desktop application cannot be completed until the dependency and renderer questions in

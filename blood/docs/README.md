@@ -196,7 +196,8 @@ error, or a database.
   honest absence of screenshots.
 - [`phase2-desktop-integration.md`](phase2-desktop-integration.md) — Phase 2.42: the application layer
   without the window — the queue over the real engine, settings persisted and validated, shortcuts,
-  interactions and notice policy, and the parts that no renderer exists to exercise.
+  interactions and notice policy, the https-at-the-door defect the tests found, and the parts no
+  renderer exists to exercise.
 
 ## Invariants this phase keeps
 
