@@ -350,10 +350,12 @@ test "a record whose stored count disagrees with the partial is refused before a
     } {
         let room: str = rs_room("nexus-resume-disagree")?
         defer { let _ = (try std.sys.Fs.remove_tree(room.clone())).ok() }
-        let (listener, port) = rs_listen()?
         let part: str = rs_part(room.clone(), "payload.bin")?
-        std.sys.Net.close_quiet(move listener)
         let record: str = std.path.join(room.clone(), record_name("payload.bin"))
+        // No server answers. The refusal has to come before a socket is opened, so a
+        // port nothing listens on is enough; a dial would answer a connect failure.
+        let (listener, port) = rs_listen()?
+        std.sys.Net.close_quiet(move listener)
 
         // A partial of 100 bytes and a record that claims 500: the pair cannot both be right.
         std.sys.Fs.write(part.clone(), std.bytes.of_str(rs_payload(100u64)))?

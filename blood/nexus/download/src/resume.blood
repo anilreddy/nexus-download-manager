@@ -365,7 +365,7 @@ fn resume_head(
 /// A range exchange that stopped before a byte was written: nothing to record, and the head kept.
 fn range_stopped(plan: ResumePlan, failure: FetchError, head: nexus.wire.Head)
     -> DownloadResult needs { std.sys.Fs } {
-    resume_stopped(plan, failure, 0u64, 0u64, .None, .Some(head), .None)
+    resume_stopped(plan, failure, 0u64, 0u64, .None, .Some(head.clone()), .None)
 }
 
 /// Writes the body from byte zero, discarding whatever partial file was there.
@@ -416,7 +416,7 @@ fn stream_range(
     let from: u64 = plan.stored
     let window: std.bytes.Bytes = std.bytes.Bytes.with_capacity(plan.window)
     let current: nexus.wire.ResponseStream = stream
-    let kept: Option<nexus.wire.Head> = .Some(head)
+    let kept: Option<nexus.wire.Head> = .Some(head.clone())
     let written: u64 = 0u64
     let sequence: u64 = 0u64
     if from == 0u64 {
