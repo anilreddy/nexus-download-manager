@@ -160,6 +160,12 @@ error, or a database.
   machine for fixed-length, chunked and close-delimited bodies, the `BodySink` consumer interface, the
   fourteen structured errors, 39 tests (16 over loopback TCP) green on Linux, Windows and macOS, and an
   explicit list of what this is not: no TLS, no HTTP/2, no keep-alive, no deadlines, no files.
+- [`phase2-filesystem-storage.md`](phase2-filesystem-storage.md) — Phase 2.35: real files on real
+  filesystems — the path rule that keeps a remote name a leaf, the sibling staging file published by
+  one rename, the six-state lifecycle, twenty structured failures mapped onto the storage contract's
+  own outcomes, the file as the counter of record, and 52 tests (48 of them against the host's
+  filesystem) green on Linux, Windows and macOS, plus an explicit list of what is still unsupported:
+  no resume, no ranges, no free-space precheck, no directory sync, no cross-process lock.
 
 ## Invariants this phase keeps
 
