@@ -226,6 +226,7 @@ pub fn Head.expected(h: Head) -> Option<u64> {
 /// caller is willing to receive, not on how much memory is used. Every other zero is refused by
 /// [[parse_head]]: a head limit of zero bytes cannot accept a status line, and refusing the
 /// configuration is clearer than refusing every response.
+@derive(Copy)
 pub struct Limits {
     max_head_bytes: u64,
     max_headers: u64,
