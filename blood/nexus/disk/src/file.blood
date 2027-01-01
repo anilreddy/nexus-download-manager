@@ -114,6 +114,7 @@ pub fn remove_quiet(path: str) needs { std.sys.Fs } {
 /// would copy an unbounded file into memory is exactly the unbounded buffering this project refuses.
 pub fn read_bytes(path: str, limit: u64) -> std.bytes.Bytes
     needs { std.sys.Fs } fails { DiskError } {
+    let where_text: str = path.clone()
     let read: std.Result<std.bytes.Bytes, std.sys.IoError> = try {
         std.Result.Ok { value: std.sys.Fs.read_regular_bounded(path.clone(), limit)? }
     } catch {
@@ -123,9 +124,9 @@ pub fn read_bytes(path: str, limit: u64) -> std.bytes.Bytes
         .Ok { value } => value,
         .Err { error } => {
             if error.kind is .NotFound {
-                fail DiskError.NotPublished { path: path }
+                fail DiskError.NotPublished { path: where_text }
             }
-            fail DiskError.from_io(.Verify, path, error)
+            fail DiskError.from_io(.Verify, where_text, error)
         }
     }
 }
