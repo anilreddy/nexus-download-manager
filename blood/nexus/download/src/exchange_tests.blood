@@ -307,7 +307,7 @@ test "a body of unknown length is stored until the peer closes" {
 
         let done: DownloadResult = finish(begun)
         assert done.outcome is .Completed
-        assert done.progress.written == 14u64
+        assert done.progress.written == 15u64
         assert done.progress.expected is .None
         assert Transfer.permille(done.progress) is .None
         let .Some(file) = DownloadResult.file_path(done) else { assert false }
