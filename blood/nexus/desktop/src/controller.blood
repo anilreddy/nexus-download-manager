@@ -240,7 +240,10 @@ priv fn with_status(e: Entry, status: nexus.ui.Status) -> Entry {
         status: status,
         written: e.written,
         expected: e.expected,
-        error: e.error,
+        error: match e.error {
+            .None => .None,
+            .Some(detail) => .Some(detail.clone()),
+        },
         order: e.order,
     }
 }
