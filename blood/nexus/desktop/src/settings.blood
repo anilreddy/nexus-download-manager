@@ -115,11 +115,15 @@ pub fn Settings.issues(s: Settings) -> Vec<SettingIssue> {
 
 /// Whether `s` may be applied.
 pub fn Settings.is_valid(s: Settings) -> bool {
-    Settings.issues(s).len == 0u64
+    Settings.issues(s).len() == 0u64
 }
 
 /// `problems` with one more issue in it.
-priv fn add_issue(move problems: Vec<SettingIssue>, key: str, detail: str) -> Vec<SettingIssue> {
+priv fn add_issue(
+    move problems: Vec<SettingIssue>,
+    key: str,
+    detail: str,
+) -> Vec<SettingIssue> {
     problems.push(SettingIssue { key: key.clone(), detail: detail.clone() })
     problems
 }

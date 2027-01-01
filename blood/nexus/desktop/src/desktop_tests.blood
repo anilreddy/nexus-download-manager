@@ -14,7 +14,8 @@ test "the settings a first launch has are valid" {
     assert Settings.issues(s).len() == 0u64
 }
 
-test "a settings value with no directory, or an impossible concurrency, is refused with a sentence" {
+test "a settings value with no directory, or an impossible concurrency, is
+    refused with a sentence" {
     let empty: Settings = Settings {
         directory: "",
         max_concurrent: 3u64,
@@ -56,7 +57,8 @@ test "settings survive being written and read back" {
     assert back.shutdown is .DiscardPartials
 }
 
-test "a key nobody knows is ignored and a broken value falls back rather than refusing to start" {
+test "a key nobody knows is
+    ignored and a broken value falls back rather than refusing to start" {
     let text: str = "version=1\nfuture_key=yes\nmax_concurrent=lots\n"
     let back: Settings = Settings.parse(text.clone(), standard())
     assert back.directory == "/tmp/nexus-downloads"
@@ -65,20 +67,26 @@ test "a key nobody knows is ignored and a broken value falls back rather than re
 }
 
 test "settings are persisted through the disk member and read back from the file" {
-    let path: str = std.path.join(std.sys.temp_dir(), "nexus-desktop-settings.txt")
-    let s: Settings = standard()
-    let saved: bool = try {
-        Settings.save(s, path.clone())?
-        true
-    } catch {
-        err => false,
+    provide { std.sys.SystemFs } {
+        let path: str = std.path.join(std.sys.temp_dir(), "nexus-desktop-settings.txt")
+        let s: Settings = standard()
+        let saved: bool = try {
+            Settings.save(s, path.clone())?
+            true
+        } catch {
+            err => {
+                let detail: str = nexus.disk.DiskError.text(err)
+                assert detail.len > 0u64
+                false
+            }
+        }
+        assert saved
+        let loaded: Settings = Settings.load(path.clone(), Settings.defaults("/nowhere"))
+        assert loaded.directory == "/tmp/nexus-downloads"
+        assert loaded.max_concurrent == 3u64
+        nexus.disk.remove_quiet(path.clone())
+        nexus.disk.remove_quiet(staging_of(path.clone()))
     }
-    assert saved
-    let loaded: Settings = Settings.load(path.clone(), Settings.defaults("/nowhere"))
-    assert loaded.directory == "/tmp/nexus-downloads"
-    assert loaded.max_concurrent == 3u64
-    nexus.disk.remove_quiet(path.clone())
-    nexus.disk.remove_quiet(staging_of(path.clone()))
 }
 
 test "no shortcut collides with another, or with the desktop's own, on any platform" {
@@ -233,15 +241,16 @@ test "pausing, resuming, removing and clearing change exactly one thing each" {
     assert Controller.entry(gone, 1u64) is .None
 }
 
-test "closing the application stops what is running and keeps what it stored, as the policy says" {
+test "closing the application stops what is running and keeps what it stored" {
     let c: Controller = Controller.open(standard())
     let loaded: Controller = match Controller.add(c, "http://example.org/a.bin") {
         .Queued { controller, .. } => controller,
         .Refused { .. } => Controller.open(standard()),
     }
-    let held: Controller = Controller.shutdown(loaded, ShutdownPolicy.KeepPartials).controller
-    assert Controller.running(held) == 0u64
-    assert held.entries.len() == 1u64
+    let held: ShutDown = Controller.stop_all(loaded)
+    assert held.stopped == 0u64
+    assert Controller.running(held.controller) == 0u64
+    assert held.controller.entries.len() == 1u64
 }
 
 test "a file name is a leaf, and a URL only suggests one it could save" {

@@ -189,10 +189,10 @@ pub fn Controller.add(c: Controller, url: str) -> Added {
         .Ok { value } => value,
         .Err { error } => return Added.Refused { reason: error },
     }
-    if target.leaf.len == 0u64 {
-        return Added.Refused { reason: "The link does not name a file to save." }
+    let filename: str = match target.leaf {
+        .None => return Added.Refused { reason: "The link does not name a file to save." },
+        .Some(leaf) => leaf.clone(),
     }
-    let filename: str = target.leaf.clone()
     if !safe_filename(filename.clone()) {
         return Added.Refused { reason: "The link names a file that cannot be saved here." }
     }
@@ -234,7 +234,7 @@ priv fn replaced(c: Controller, at: u64, replacement: Entry) -> Controller {
     let kept: Vec<Entry> = Vec.new()
     for i in 0..c.entries.len() {
         if i == at {
-            kept.push(replacement)
+            kept.push(copy_of(replacement))
         } else {
             kept.push(copy_of(c.entries[i]))
         }
@@ -466,6 +466,41 @@ pub struct ShutDown {
     pub stopped: u64,
 }
 
+/// Stops everything that is running and keeps every partial file, without touching the disk.
+///
+/// This is the policy that needs no filesystem: a window closing stops the transfers it knows about, and
+/// whether their partial files survive is decided by [[Controller.shutdown]], which is the only version
+/// that deletes anything.
+pub fn Controller.stop_all(c: Controller) -> ShutDown {
+    let stopped: u64 = 0u64
+    let rebuilt: Vec<Entry> = Vec.new()
+    for i in 0..c.entries.len() {
+        let entry: Entry = copy_of(c.entries[i])
+        if entry.status is .Downloading {
+            stopped = stopped + 1u64
+            rebuilt.push(Entry {
+                id: entry.id,
+                url: entry.url.clone(),
+                directory: entry.directory.clone(),
+                filename: entry.filename.clone(),
+                status: nexus.ui.Status.Paused,
+                written: entry.written,
+                expected: entry.expected,
+                error: entry.error,
+                order: entry.order,
+            })
+        } else {
+            rebuilt.push(entry)
+        }
+    }
+    ShutDown {
+        controller: Controller {
+            settings: c.settings, entries: rebuilt, next_id: c.next_id,
+        },
+        stopped: stopped,
+    }
+}
+
 /// Stops everything that is running, as the policy asks, and says how many it stopped.
 ///
 /// The policy is stated rather than assumed: every running transfer is stopped, and whether its partial
@@ -479,7 +514,8 @@ pub fn Controller.shutdown(c: Controller, policy: ShutdownPolicy) -> ShutDown
         if entry.status is .Downloading {
             stopped = stopped + 1u64
             if policy is .DiscardPartials {
-                nexus.disk.remove_quiet(partial_path(entry.directory.clone(), entry.filename.clone()))
+                let part: str = partial_path(entry.directory.clone(), entry.filename.clone())
+                nexus.disk.remove_quiet(part)
             }
             rebuilt.push(Entry {
                 id: entry.id,

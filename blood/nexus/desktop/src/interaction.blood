@@ -60,7 +60,9 @@ pub enum Event {
 }
 
 /// What a transition does: where it goes, how long it takes, and the token that names its curve.
-@derive(std.Eq, Copy, Show)
+///
+/// Not `Copy`: the curve is named by text, and text does not copy itself.
+@derive(std.Eq, Show)
 pub struct Change {
     /// The phase before.
     pub from: Phase,
