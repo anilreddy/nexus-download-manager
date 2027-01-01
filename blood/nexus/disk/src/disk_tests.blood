@@ -33,7 +33,8 @@ priv fn disk_session(dir: str, name: str, policy: nexus.storage.OverwritePolicy)
 }
 
 /// Opens `session` through the disk backend.
-priv fn file_open(session: nexus.storage.StorageSession) -> nexus.storage.StorageResult {
+priv fn file_open(session: nexus.storage.StorageSession)
+    -> nexus.storage.StorageResult needs { nexus.storage.StorageSink } {
     nexus.storage.StorageSink.open(session)
 }
 
@@ -41,17 +42,19 @@ priv fn file_open(session: nexus.storage.StorageSession) -> nexus.storage.Storag
 priv fn file_write(
     session: nexus.storage.StorageSession,
     chunk: nexus.transport.BodyChunk,
-) -> nexus.storage.StorageResult {
+) -> nexus.storage.StorageResult needs { nexus.storage.StorageSink } {
     nexus.storage.StorageSink.write(session, chunk)
 }
 
 /// Finalizes `session` through the disk backend.
-priv fn file_finalize(session: nexus.storage.StorageSession) -> nexus.storage.StorageResult {
+priv fn file_finalize(session: nexus.storage.StorageSession)
+    -> nexus.storage.StorageResult needs { nexus.storage.StorageSink } {
     nexus.storage.StorageSink.finalize(session)
 }
 
 /// Abandons `session` through the disk backend.
-priv fn file_abort(session: nexus.storage.StorageSession) -> nexus.storage.StorageResult {
+priv fn file_abort(session: nexus.storage.StorageSession)
+    -> nexus.storage.StorageResult needs { nexus.storage.StorageSink } {
     nexus.storage.StorageSink.abort(session)
 }
 

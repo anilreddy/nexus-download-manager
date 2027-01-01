@@ -187,7 +187,8 @@ pub fn read_finalized(session: nexus.storage.StorageSession, limit: u64)
 
 /// The published path of a session's destination, resolved without touching the filesystem.
 pub fn destination(session: nexus.storage.StorageSession) -> DiskPath fails { DiskError } {
-    resolve(session.target)
+    let path: DiskPath = resolve(session.target)?
+    path
 }
 
 /// A stable key for one destination: the directory's length, a colon, the directory, then the name.
@@ -381,7 +382,7 @@ priv fn already_message(session: nexus.storage.StorageSession) -> str {
 /// Records an open destination.
 priv fn remember(table: std.sync.Mutex<Vec<Entry>>, entry: Entry) -> () {
     std.sync.Mutex.with<Vec<Entry>, ()>(table, |mut v: Vec<Entry>| -> () {
-        v.push(entry)
+        v.push(entry.clone())
     })
 }
 
