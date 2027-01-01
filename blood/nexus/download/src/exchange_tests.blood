@@ -461,7 +461,7 @@ test "a request that cannot name its file is refused before a socket is opened" 
     } {
         let blank = begin(
             "http://127.0.0.1:9/dir/",
-            nexus.http.Destination { directory: "", filename: .None },
+            nexus.http.Destination { directory: "".clone(), filename: .None },
             nexus.storage.OverwritePolicy.Refuse,
             nexus.wire.Limits.standard(),
             default_window(),
@@ -472,7 +472,7 @@ test "a request that cannot name its file is refused before a socket is opened" 
 
         let nameless = begin(
             "http://127.0.0.1:9/",
-            nexus.http.Destination { directory: ".", filename: .None },
+            nexus.http.Destination { directory: ".".clone(), filename: .None },
             nexus.storage.OverwritePolicy.Refuse,
             nexus.wire.Limits.standard(),
             default_window(),
