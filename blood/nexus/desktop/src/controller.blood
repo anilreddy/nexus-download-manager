@@ -215,7 +215,7 @@ pub fn Controller.add(c: Controller, url: str) -> Added {
     })
     Added.Queued {
         id: id,
-        controller: Controller { settings: c.settings, entries: grown, next_id: id + 1u64 },
+        controller: Controller { settings: c.settings.clone(), entries: grown, next_id: id + 1u64 },
     }
 }
 
@@ -239,7 +239,7 @@ priv fn replaced(c: Controller, at: u64, replacement: Entry) -> Controller {
             kept.push(copy_of(c.entries[i]))
         }
     }
-    Controller { settings: c.settings, entries: kept, next_id: c.next_id }
+    Controller { settings: c.settings.clone(), entries: kept, next_id: c.next_id }
 }
 
 /// The destination the engine is given for `e`.
@@ -400,7 +400,7 @@ pub fn Controller.remove(c: Controller, id: u64) -> Controller {
             kept.push(copy_of(c.entries[i]))
         }
     }
-    Controller { settings: c.settings, entries: kept, next_id: c.next_id }
+    Controller { settings: c.settings.clone(), entries: kept, next_id: c.next_id }
 }
 
 /// What clearing the finished downloads produced.
@@ -423,7 +423,7 @@ pub fn Controller.clear_completed(c: Controller) -> Cleared {
         }
     }
     Cleared {
-        controller: Controller { settings: c.settings, entries: kept, next_id: c.next_id },
+        controller: Controller { settings: c.settings.clone(), entries: kept, next_id: c.next_id },
         removed: removed,
     }
 }
@@ -495,7 +495,7 @@ pub fn Controller.stop_all(c: Controller) -> ShutDown {
     }
     ShutDown {
         controller: Controller {
-            settings: c.settings, entries: rebuilt, next_id: c.next_id,
+            settings: c.settings.clone(), entries: rebuilt, next_id: c.next_id,
         },
         stopped: stopped,
     }
@@ -533,7 +533,7 @@ pub fn Controller.shutdown(c: Controller, policy: ShutdownPolicy) -> ShutDown
         }
     }
     ShutDown {
-        controller: Controller { settings: c.settings, entries: rebuilt, next_id: c.next_id },
+        controller: Controller { settings: c.settings.clone(), entries: rebuilt, next_id: c.next_id },
         stopped: stopped,
     }
 }
