@@ -353,15 +353,17 @@ pub fn DiskError.from_io(phase: DiskPhase, path: str, err: std.sys.IoError) -> D
 
 /// The phase's own family for an OS failure this vocabulary does not classify further.
 pub fn DiskError.from_phase(phase: DiskPhase, path: str, detail: str) -> DiskError {
+    let where_text: str = path.clone()
+    let why: str = detail.clone()
     match phase {
-        .Directory => DiskError.ParentMissing { path: path },
-        .Name => DiskError.NameNotPlain { name: path, detail: detail },
-        .Create => DiskError.CreateFailed { path: path, detail: detail },
-        .Write => DiskError.WriteFailed { path: path, detail: detail },
-        .Flush => DiskError.FlushFailed { path: path, detail: detail },
-        .Publish => DiskError.PublishFailed { path: path, detail: detail },
-        .Verify => DiskError.ReadFailed { path: path, detail: detail },
-        .Lifecycle => DiskError.HandleGone { path: path },
+        .Directory => DiskError.ParentMissing { path: where_text },
+        .Name => DiskError.NameNotPlain { name: where_text, detail: why },
+        .Create => DiskError.CreateFailed { path: where_text, detail: why },
+        .Write => DiskError.WriteFailed { path: where_text, detail: why },
+        .Flush => DiskError.FlushFailed { path: where_text, detail: why },
+        .Publish => DiskError.PublishFailed { path: where_text, detail: why },
+        .Verify => DiskError.ReadFailed { path: where_text, detail: why },
+        .Lifecycle => DiskError.HandleGone { path: where_text },
     }
 }
 

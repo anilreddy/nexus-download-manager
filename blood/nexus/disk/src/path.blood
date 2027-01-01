@@ -176,15 +176,16 @@ priv fn numbered(upper: str) -> bool {
 
 /// `name` up to its first dot, or all of it when it has none.
 priv fn before_first_dot(name: str) -> str {
+    let text: str = name.clone()
     let bytes: [u8] = name
     let i: u64 = 0u64
     while i < bytes.len {
         if bytes[i] == 46u8 {
-            return name[0u64..i]
+            return text[0u64..i]
         }
         i = i + 1u64
     }
-    name
+    text
 }
 
 /// Whether `path` carries a separator of `flavor` anywhere.
