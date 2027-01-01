@@ -26,8 +26,6 @@ pub struct ResumePlan {
     pub directory: str,
     /// The plain file name inside it.
     pub filename: str,
-    /// What to do when a file of that name already exists.
-    pub policy: nexus.storage.OverwritePolicy,
     /// The response bounds the stream is opened with.
     pub limits: nexus.wire.Limits,
     /// The read window: the most body bytes one piece may carry.
@@ -226,7 +224,6 @@ fn dial_resume(
             target: target,
             directory: directory,
             filename: filename,
-            policy: policy,
             limits: limits,
             window: window,
             part_path: part_path,
@@ -386,7 +383,6 @@ fn restarting_plan(plan: ResumePlan) -> ResumePlan {
         target: plan.target.clone(),
         directory: plan.directory.clone(),
         filename: plan.filename.clone(),
-        policy: plan.policy,
         limits: plan.limits,
         window: plan.window,
         part_path: plan.part_path.clone(),
@@ -624,7 +620,11 @@ fn resume_stopped(
             etag: plan.validators.etag.clone(),
             last_modified: plan.validators.last_modified.clone(),
         }
-        let _ = store_quiet(kept, plan.record_path.clone())
+        let noted: bool = store_quiet(kept, plan.record_path.clone())
+        if !noted {
+            // Half a record is worse than none: the next attempt must not read a truncated one.
+            discard(plan.record_path.clone())
+        }
     }
     DownloadResult {
         outcome: FetchError.outcome(failure.clone()),
@@ -683,7 +683,6 @@ fn plan_adopting(plan: ResumePlan, remote: Validators, total: Option<u64>) -> Re
         target: plan.target.clone(),
         directory: plan.directory.clone(),
         filename: plan.filename.clone(),
-        policy: plan.policy,
         limits: plan.limits,
         window: plan.window,
         part_path: plan.part_path.clone(),
