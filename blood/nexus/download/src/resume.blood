@@ -396,7 +396,8 @@ fn restarting_plan(plan: ResumePlan) -> ResumePlan {
         total: plan.total,
         validators: plan.validators.clone(),
         asked: RangeRequest.from_offset(0u64),
-        restart: true,
+        // A restart is only news when something was there to abandon.
+        restart: plan.restart || plan.stored > 0u64,
     }
 }
 

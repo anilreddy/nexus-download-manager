@@ -148,6 +148,26 @@ priv fn rs_partial_response(body: str, from: u64, to: u64, total: u64, tag: str)
     out
 }
 
+/// A `206` whose head promises `promised` bytes of a range and whose body carries fewer: a cut.
+priv fn rs_cut_partial_response(
+    body: str, promised: u64, from: u64, to: u64, total: u64, tag: str,
+) -> str {
+    let out: str = std.text.with_capacity(200u64 + body.len + tag.len)
+    out.push("HTTP/1.1 206 Partial Content\r\nContent-Length: ")
+    std.text.push_u64(mut out, promised)
+    out.push("\r\nContent-Range: bytes ")
+    std.text.push_u64(mut out, from)
+    out.push("-")
+    std.text.push_u64(mut out, to)
+    out.push("/")
+    std.text.push_u64(mut out, total)
+    out.push("\r\nETag: ")
+    out.push(tag)
+    out.push("\r\n\r\n")
+    out.push(body)
+    out
+}
+
 /// A `416` response for a resource `total` bytes long.
 priv fn rs_416_response(total: u64) -> str {
     let out: str = std.text.with_capacity(160u64)
@@ -445,8 +465,8 @@ test "two interruptions in a row still land the bytes at their own offsets" {
 
         // The second answer is a real `206` for 100-399, cut after 200 of its 300 bytes.
         let second_begun = rs_begin(port, "/payload.bin", room.clone())
-        let served_second: bool = rs_serve_text(listener, rs_partial_response(
-            payload[100u64..300u64].clone(), 100u64, 399u64, 1000u64, "\"v1\"",
+        let served_second: bool = rs_serve_text(listener, rs_cut_partial_response(
+            payload[100u64..300u64].clone(), 300u64, 100u64, 399u64, 1000u64, "\"v1\"",
         ))
         assert served_second
         let second: DownloadResult = finish_resume(second_begun)

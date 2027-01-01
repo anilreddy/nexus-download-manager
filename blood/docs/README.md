@@ -172,6 +172,13 @@ error, or a database.
   and redirect rules, progress counted in stored bytes, fourteen outcomes, twenty-six tests (fourteen
   of them against a loopback server) green on Linux, Windows and macOS, and an explicit list of what it
   does not prove: no TLS, no redirect following, no resume, no ranges, no remote host measured.
+- [`phase2-range-resume.md`](phase2-range-resume.md) — Phase 2.38: HTTP range requests and interrupted
+  download recovery — `Accept-Ranges`, `Range: bytes=`, `Content-Range` parsed and validated against
+  the offset that was asked for, `If-Range` guarded by a strong entity tag or a modification date, a
+  strict recovery record written beside the partial file, and the eight-step decision that either
+  continues at the right offset or refuses with a reason; a real loopback interruption, a real `206`
+  continuation, byte-for-byte verification of the published file, and the list of what it still does
+  not prove: no concurrent or segmented download, no checksum that was not computed, no retry.
 
 ## Invariants this phase keeps
 
