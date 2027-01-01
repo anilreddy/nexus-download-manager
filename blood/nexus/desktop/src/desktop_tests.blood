@@ -48,7 +48,7 @@ test "settings survive being written and read back" {
         shutdown: ShutdownPolicy.DiscardPartials,
     }
     let text: str = Settings.render(s)
-    let back: Settings = Settings.parse(text.clone(), standard())
+    let back: Settings = Settings.parse(text, standard())
     assert back.directory == "/tmp/nexus-library"
     assert back.max_concurrent == 5u64
     assert back.theme is .Dark
@@ -57,10 +57,9 @@ test "settings survive being written and read back" {
     assert back.shutdown is .DiscardPartials
 }
 
-test "a key nobody knows is
-    ignored and a broken value falls back rather than refusing to start" {
+test "an unknown key is ignored and a broken value falls back" {
     let text: str = "version=1\nfuture_key=yes\nmax_concurrent=lots\n"
-    let back: Settings = Settings.parse(text.clone(), standard())
+    let back: Settings = Settings.parse(text, standard())
     assert back.directory == "/tmp/nexus-downloads"
     assert back.max_concurrent == 3u64
     assert Settings.parse("", standard()).max_concurrent == 3u64
