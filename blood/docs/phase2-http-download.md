@@ -170,6 +170,14 @@ wants, and finishes:
 No test touches the public internet. The server is the test process on the loopback interface, so the
 suite runs in CI without network access beyond `127.0.0.1`.
 
+One detail of the harness is a finding, not a convenience: the server reads the request out of the
+socket before it answers. A socket closed with unread bytes in its receive queue is answered with a
+reset, and a reset discards whatever response is still queued — which is exactly how a 512 KiB body
+arrives truncated while an 11-byte one survives. The harness therefore drains the request first, and
+the `GET` line it drains is also where a reader can see what the client really sent.
+
+
+
 ## 9. Verdict
 
 Run `53119620956` on `ubuntu-latest`, `windows-latest` and `macos-latest`, on Blood 0.0.30:

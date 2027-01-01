@@ -82,12 +82,60 @@ priv fn dl_respond(move peer: std.os.Fd, bytes: [u8])
     std.sys.Net.close_quiet(move peer)
 }
 
+/// Reads the request the client wrote, up to its blank line, and counts it.
+///
+/// Draining is not politeness: a socket closed with unread bytes in its receive queue is answered with a
+/// reset, and a reset can discard the response still queued for the client. Reading the request first is
+/// what lets a close-delimited or large response arrive whole.
+priv fn dl_drain(peer: std.os.Fd)
+    -> u64 needs { std.sys.Net } fails { std.sys.IoError } {
+    let seen: std.bytes.Bytes = std.bytes.Bytes.with_capacity(1024u64)
+    let total: u64 = 0u64
+    let done: bool = false
+    while !done {
+        let arrived: u64 = std.sys.Net.recv_upto(peer, mut seen, 1024u64)?
+        total = total + arrived
+        if arrived == 0u64 {
+            done = true
+        } else {
+            let text: str = std.text.from_utf8_lossy(seen.view_of())
+            if std.text.find_sub_in(text, 0u64, text.len, "\r\n\r\n") != .None {
+                done = true
+            }
+        }
+    }
+    total
+}
+
+/// Reads the request and answers it, spending the peer exactly once on every path.
+priv fn dl_answer(move peer: std.os.Fd, bytes: [u8])
+    -> std.Result<bool, std.sys.IoError> needs { std.sys.Net } {
+    let read: std.Result<u64, std.sys.IoError> = try {
+        let counted: u64 = dl_drain(peer)?
+        std.Result.Ok { value: counted }
+    } catch {
+        err => std.Result.Err { error: err },
+    }
+    match read {
+        .Ok { .. } => try {
+            dl_respond(move peer, bytes)?
+            std.Result.Ok { value: true }
+        } catch {
+            err => std.Result.Err { error: err },
+        },
+        .Err { error } => {
+            std.sys.Net.close_quiet(move peer)
+            std.Result.Err { error: error }
+        }
+    }
+}
+
 /// Serves `bytes` on `listener`: accepts the peer, answers it, and consumes both descriptors.
 priv fn dl_serve(move listener: std.os.Fd, bytes: [u8])
     -> std.Result<bool, std.sys.IoError> needs { std.sys.Net } {
     try {
         let peer: std.os.Fd = dl_accept_and_close(listener)?
-        dl_respond(move peer, bytes)?
+        dl_answer(move peer, bytes)?
         std.Result.Ok { value: true }
     } catch {
         err => std.Result.Err { error: err },
