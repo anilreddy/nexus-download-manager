@@ -334,7 +334,7 @@ pub fn duration_text(seconds: u64) -> str {
 }
 
 /// Appends a number below 100 as two digits.
-priv fn padded_two(out: mut str, value: u64) -> () {
+priv fn padded_two(mut out: str, value: u64) -> () {
     if value < 10u64 {
         out.push("0")
     }
