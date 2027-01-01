@@ -1,0 +1,119 @@
+/// The window and the pane: what the shell draws at a given size, and which screen wins.
+namespace nexus.ui;
+
+test "a narrow window drops the source line first and keeps the file name" {
+    let narrow: Layout = Layout.of(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT)
+    assert narrow.class is .Compact
+    assert !narrow.sidebar_labels
+    assert narrow.sidebar_width == SIDEBAR_RAIL_WIDTH
+    assert !narrow.show_source
+    assert !narrow.show_size
+    assert narrow.row_height == ROW_HEIGHT_COMPACT
+}
+
+test "the ordinary window shows labels, source lines and the full row" {
+    let ordinary: Layout = Layout.of(1000u64, 700u64)
+    assert ordinary.class is .Regular
+    assert ordinary.sidebar_labels
+    assert ordinary.sidebar_width == SIDEBAR_WIDTH
+    assert ordinary.show_source
+    assert ordinary.show_size
+    assert ordinary.row_height == ROW_HEIGHT
+    assert ordinary.content_padding == SPACE_XL
+}
+
+test "a large window gives the content more room rather than more content" {
+    let wide: Layout = Layout.of(1400u64, 900u64)
+    assert wide.class is .Wide
+    assert wide.content_padding == SPACE_2XL
+    assert Layout.content_width(wide) == 1400u64 - SIDEBAR_WIDTH
+    assert wide.visible_rows > Layout.of(1000u64, 700u64).visible_rows
+}
+
+test "a window smaller than the minimum is clamped, not drawn wrong" {
+    let tiny: Layout = Layout.of(10u64, 10u64)
+    assert tiny.width == MIN_WINDOW_WIDTH
+    assert tiny.height == MIN_WINDOW_HEIGHT
+    assert !Layout.is_supported(10u64, 10u64)
+    assert Layout.is_supported(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT)
+    assert Layout.is_supported(1600u64, 1200u64)
+}
+
+test "the smallest window still fits a working list" {
+    let smallest: Layout = Layout.minimum()
+    assert Layout.capacity(smallest) >= 6u64
+    assert smallest.list_height >= ROW_HEIGHT_COMPACT * 6u64
+    assert smallest.search_visible
+}
+
+test "the list always fits at least one row, however short the window" {
+    assert Layout.of(760u64, 520u64).visible_rows >= 1u64
+    assert Layout.of(2000u64, 300u64).visible_rows >= 1u64
+}
+
+test "the shell draws a list where there is content and a placeholder where there is not" {
+    let l: Layout = Layout.of(1200u64, 800u64)
+    let content: Vec<Region> = Layout.regions(l, Screen.Content)
+    assert content.len() == 5u64
+    assert content[0] is .TitleBar
+    assert content[1] is .Sidebar
+    assert content[2] is .Toolbar
+    assert content[3] is .Header
+    assert content[4] is .List
+    let empty: Vec<Region> = Layout.regions(l, Screen.Empty)
+    assert empty.len() == 5u64
+    assert empty[4] is .Placeholder
+}
+
+test "settings replaces the toolbar and the list rather than covering them" {
+    let regions: Vec<Region> = Layout.regions(Layout.of(1200u64, 800u64), Screen.Settings)
+    assert regions.len() == 3u64
+    assert regions[0] is .TitleBar
+    assert regions[1] is .Sidebar
+    assert regions[2] is .Settings
+}
+
+test "a failure is never hidden behind a spinner" {
+    assert Screen.resolve(Section.All, 0u64, 5u64, true, true, false) is .Error
+    assert Screen.resolve(Section.All, 3u64, 5u64, false, true, false) is .Error
+}
+
+test "a list that is still loading does not claim to be empty" {
+    assert Screen.resolve(Section.All, 0u64, 0u64, true, false, false) is .Loading
+    assert Screen.resolve(Section.All, 0u64, 0u64, false, false, false) is .Empty
+}
+
+test "nothing here and nothing matched are different screens" {
+    assert Screen.resolve(Section.Failed, 0u64, 8u64, false, false, true) is .NoResults
+    assert Screen.resolve(Section.Failed, 0u64, 8u64, false, false, false) is .Empty
+    assert Screen.resolve(Section.All, 2u64, 8u64, false, false, true) is .Content
+}
+
+test "settings is its own screen whatever else is true" {
+    assert Screen.resolve(Section.Settings, 0u64, 0u64, true, true, true) is .Settings
+}
+
+test "only the content screen draws the list" {
+    assert Screen.shows_list(Screen.Content)
+    assert !Screen.shows_list(Screen.Empty)
+    assert !Screen.shows_list(Screen.Error)
+    assert !Screen.shows_list(Screen.Settings)
+    assert Screen.is_placeholder(Screen.Loading)
+    assert Screen.is_placeholder(Screen.NoResults)
+    assert !Screen.is_placeholder(Screen.Content)
+}
+
+test "every placeholder says something, and the settings pane says nothing it does not need" {
+    let screens: Vec<Screen> = Vec.new()
+    screens.push(Screen.Loading)
+    screens.push(Screen.Empty)
+    screens.push(Screen.NoResults)
+    screens.push(Screen.Error)
+    for i in 0..screens.len() {
+        assert Screen.title(screens[i], Section.All).len > 0u64
+        assert Screen.body(screens[i], Section.All).len > 0u64
+    }
+    assert Screen.title(Screen.Empty, Section.Failed) == "Nothing has failed"
+    assert Screen.body(Screen.Empty, Section.Paused).len > 0u64
+    assert Screen.body(Screen.Settings, Section.Settings) == ""
+}

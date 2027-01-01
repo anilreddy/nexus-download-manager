@@ -189,6 +189,11 @@ error, or a database.
 - [`blood-known-limitations.md`](blood-known-limitations.md) — the limitations grouped by their
   reason: the 0.0.30 ecosystem, the deliberate scope of the download member, the unwired queue, the
   refusals, the platform differences and the limits of this phase's evidence.
+- [`phase2-desktop-ui.md`](phase2-desktop-ui.md) — Phase 2.41: the desktop UI foundation, and the
+  window that is not there — the capability audit asked of the pinned toolchain in CI (a `ui` package
+  exists, `[ffi]`, and this workspace cannot adopt it), the four options weighed, the design system and
+  interface state model built instead (`nexus.ui`, 79 tests, no capability, no renderer), and the
+  honest absence of screenshots.
 
 ## Invariants this phase keeps
 

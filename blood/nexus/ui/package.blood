@@ -1,0 +1,41 @@
+/// `nexus.ui`: the download manager's interface, as a design system and a state model, with no
+/// window attached.
+///
+/// Phase 2.41. The question this member answers is narrow on purpose: **what can a Blood 0.0.30
+/// program put on a desktop screen today, and what part of that is honest to build here?** The
+/// answer, verified against the pinned toolchain (§1 of `blood/docs/phase2-desktop-ui.md`), is that
+/// the language ships a real native toolkit as a *fetched* package — `ui`, `[ffi]`, "native windows
+/// on macOS, Linux and Windows" — which this workspace cannot adopt: `pkg add` needs a
+/// `package.lock`, the workspace has none and its CI has no fetch step, the package needs
+/// `allow_ffi`, and on the hosted runners there is neither a GPU nor a display to open a window on.
+/// A window that cannot be opened is not built here, and no picture of one is drawn.
+///
+/// What *can* be built honestly is everything a window would be made of before any pixel exists:
+///
+/// - `token.blood` — colour, as an 8-bit triple, and luminance, so a palette can be checked rather
+///   than admired;
+/// - `theme.blood` — one light theme and one dark theme, resolved through a single `Role` enum, so a
+///   component asks for `TextSecondary` instead of a hex string;
+/// - `metric.blood` — spacing, radii, type scale, elevation, motion and the minimum window, as
+///   integers, because a design system that is not numbers is a mood board;
+/// - `navigation.blood` — the seven sections, their counts, the badge rule and keyboard order;
+/// - `row.blood` — one download row as the list needs it, with speed and ETA as `Option<u64>` that
+///   are `None` unless the caller actually has the measurement;
+/// - `query.blood` — search, section filter and sort, as pure functions over a `Vec<Row>`;
+/// - `layout.blood` — what the shell shows at a given window size, including the smallest one it
+///   supports;
+/// - `state.blood` — loading, empty, no-results, error and content, and which one wins.
+///
+/// What is deliberately **not** here: no window, no renderer, no event loop, no FFI, no fetched
+/// dependency, no capability at all (`caps: []`), no download control, no fabricated speed or ETA,
+/// no screenshot. The interface's structure is testable without a display, and is tested: on Linux,
+/// Windows and macOS, by the same `blood test` that runs everything else.
+///
+/// The renderer decision — which toolkit, on which host, with which gaps — is recorded in
+/// `blood/docs/phase2-desktop-ui.md`, together with the sentence this phase must not say: that a
+/// desktop application was launched, when none can be.
+Package {
+    name: "nexus.ui"
+    caps: []
+    test_caps: []
+}

@@ -75,6 +75,18 @@ is a value the code returns rather than a silent failure.
 - **Progress reporting to a caller.** A completed or failed `DownloadResult` carries the accounting;
   there is no live event stream from the download member (the event models live in `nexus.http`).
 
+### The interface (Phase 2.41)
+
+- A design system as values: two palettes, fourteen roles, a type scale, spacing, radii, elevation,
+  motion (including reduced motion), icon sizes and the minimum window — asserted by tests, including
+  the separation floors between text, borders and the surfaces behind them.
+- The interface's state model: the seven sections with counts and badges, keyboard order, the download
+  row with speed and ETA as `Option` (absent unless measured), case-insensitive search, the section
+  filter, four sorts, three window classes with the minimum size, and the loading / empty / no-results
+  / error / content rule with its copy.
+- No window, no renderer, no FFI, no screenshot, and no fabricated statistic. See
+  `phase2-desktop-ui.md`.
+
 ## Unsupported
 
 - **HTTPS.** No TLS stack is available at Blood 0.0.30. Measured in Phase 2.33, stated in every

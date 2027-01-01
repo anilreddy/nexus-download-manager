@@ -1,0 +1,140 @@
+/// Search, filter and order: what the list keeps, and in which order it draws it.
+namespace nexus.ui;
+
+/// Five downloads that differ in every way the list can sort by.
+priv fn shelf() -> Vec<Row> {
+    let rows: Vec<Row> = Vec.new()
+    rows.push(Row {
+        id: 1u64, name: "Report.PDF", source: "example.org", size: .Some(1000u64),
+        status: Status.Completed, written: 1000u64, speed: .None, order: 1u64,
+    })
+    rows.push(Row {
+        id: 2u64, name: "photo.png", source: "example.org", size: .Some(2000u64),
+        status: Status.Downloading, written: 500u64, speed: .Some(50u64), order: 2u64,
+    })
+    rows.push(Row {
+        id: 3u64, name: "archive.zip", source: "example.org", size: .Some(300u64),
+        status: Status.Failed, written: 0u64, speed: .None, order: 3u64,
+    })
+    rows.push(Row {
+        id: 4u64, name: "song.mp3", source: "example.org", size: .Some(5000u64),
+        status: Status.Queued, written: 0u64, speed: .None, order: 4u64,
+    })
+    rows.push(Row {
+        id: 5u64, name: "report-final.pdf", source: "example.org", size: .Some(2000u64),
+        status: Status.Paused, written: 1000u64, speed: .None, order: 5u64,
+    })
+    rows
+}
+
+test "an empty search keeps the whole shelf, newest first" {
+    let visible: Vec<u64> = Query.visible(shelf(), Section.All, Query.empty())
+    assert visible.len() == 5u64
+    assert visible[0] == 4u64
+    assert visible[4] == 0u64
+}
+
+test "search finds a substring and does not care about case" {
+    let asked: Query = Query.searching(Query.empty(), "PDF")
+    let visible: Vec<u64> = Query.visible(shelf(), Section.All, asked)
+    assert visible.len() == 2u64
+    assert visible[0] == 4u64
+    assert visible[1] == 0u64
+    let asked_lower: Query = Query.searching(Query.empty(), "pdf")
+    let lower: Vec<u64> = Query.visible(shelf(), Section.All, asked_lower)
+    assert lower.len() == 2u64
+}
+
+test "search that matches nothing keeps nothing, which is what no-results means" {
+    let asked: Query = Query.searching(Query.empty(), "zip")
+    let visible: Vec<u64> = Query.visible(shelf(), Section.All, asked)
+    assert visible.len() == 1u64
+    assert visible[0] == 2u64
+    let absent: Query = Query.searching(Query.empty(), "nope")
+    let nothing: Vec<u64> = Query.visible(shelf(), Section.All, absent)
+    assert nothing.len() == 0u64
+}
+
+test "the section filter keeps the rows that are in that state" {
+    let shelf_rows: Vec<Row> = shelf()
+    assert Query.visible(shelf_rows, Section.Failed, Query.empty()).len() == 1u64
+    assert Query.visible(shelf_rows, Section.Failed, Query.empty())[0] == 2u64
+    assert Query.visible(shelf_rows, Section.Downloading, Query.empty())[0] == 1u64
+    assert Query.visible(shelf_rows, Section.Completed, Query.empty())[0] == 0u64
+    assert Query.visible(shelf_rows, Section.Paused, Query.empty())[0] == 4u64
+    assert Query.visible(shelf_rows, Section.Queued, Query.empty())[0] == 3u64
+}
+
+test "settings shows no downloads at all, because it is not a download view" {
+    assert Query.visible(shelf(), Section.Settings, Query.empty()).len() == 0u64
+}
+
+test "a section and a search apply together, not one instead of the other" {
+    let asked: Query = Query.searching(Query.empty(), "report")
+    let completed: Vec<u64> = Query.visible(shelf(), Section.Completed, asked)
+    assert completed.len() == 1u64
+    assert completed[0] == 0u64
+    assert Query.visible(shelf(), Section.Failed, asked).len() == 0u64
+}
+
+test "sorting by size puts the largest first and keeps equal sizes in the order they came" {
+    let asked: Query = Query.sorted_by(Query.empty(), Sort.Size)
+    let visible: Vec<u64> = Query.visible(shelf(), Section.All, asked)
+    assert visible[0] == 3u64
+    assert visible[1] == 1u64
+    assert visible[2] == 4u64
+    assert visible[3] == 0u64
+    assert visible[4] == 2u64
+}
+
+test "sorting by progress puts what is least done first" {
+    let asked: Query = Query.sorted_by(Query.empty(), Sort.Progress)
+    let visible: Vec<u64> = Query.visible(shelf(), Section.All, asked)
+    assert visible[0] == 2u64
+    assert visible[1] == 3u64
+    assert visible[2] == 1u64
+    assert visible[3] == 0u64
+    assert visible[4] == 4u64
+}
+
+test "sorting by status puts what needs attention first" {
+    let asked: Query = Query.sorted_by(Query.empty(), Sort.Status)
+    let visible: Vec<u64> = Query.visible(shelf(), Section.All, asked)
+    assert visible[0] == 2u64
+    assert visible[1] == 1u64
+    assert visible[2] == 4u64
+    assert visible[3] == 3u64
+    assert visible[4] == 0u64
+}
+
+test "each sort starts in the direction its own name implies" {
+    assert Sort.starts_descending(Sort.Recent)
+    assert Sort.starts_descending(Sort.Size)
+    assert !Sort.starts_descending(Sort.Progress)
+    assert !Sort.starts_descending(Sort.Status)
+    assert Sort.label(Sort.Recent) == "Newest"
+}
+
+test "the direction can be turned without changing the sort" {
+    let descending: Query = Query.sorted_by(Query.empty(), Sort.Size)
+    let ascending: Query = Query {
+        text: descending.text, sort: descending.sort, descending: false,
+    }
+    let visible: Vec<u64> = Query.visible(shelf(), Section.All, ascending)
+    assert visible[0] == 2u64
+    assert visible[4] == 3u64
+}
+
+test "an empty needle matches and a longer needle cannot" {
+    assert contains_ignore_case("Report.PDF", "")
+    assert contains_ignore_case("Report.PDF", "port")
+    assert !contains_ignore_case("Report.PDF", "Report.PDFX")
+    assert contains_ignore_case("", "")
+    assert !contains_ignore_case("", "x")
+    assert contains_ignore_case("MiXeD", "mixed")
+}
+
+test "the query knows whether a search is in progress" {
+    assert !Query.is_searching(Query.empty())
+    assert Query.is_searching(Query.searching(Query.empty(), "a"))
+}

@@ -80,6 +80,23 @@ The code is written against these, and the three OS jobs of `blood-ci.yml` run t
 - **Sockets.** `Connection`, `Endpoint` and the listener tests use `std.sys.Net` only; Windows has no
   `SO_REUSEADDR`-equivalent dance in this code because listeners are always bound to port 0.
 
+## 6. The interface
+
+- **No window.** Blood 0.0.30's native toolkit is a fetched `[ffi]` package (`ui`), and this workspace
+  has no fetched dependency, no `package.lock`, no FFI grant and no fetch step in CI; the hosted
+  runners have neither a GPU nor a display. `nexus.ui` therefore holds the design system and the state
+  model, and draws nothing (Phase 2.41, `phase2-desktop-ui.md`).
+- **No WCAG claim.** Legibility is checked as Rec. 601 luma separation, not as a contrast ratio: the
+  ratio needs the sRGB curve raised to 2.4, and this workspace has no floating point. The floors are
+  stated in `theme.blood` and the tests assert them; they are not a certification.
+- **No locale-aware sorting.** Search folds ASCII case only, and the four sorts are on numbers (order,
+  size, progress, status). Name collation needs a collation table this toolchain does not supply.
+- **No virtualised list.** The query answers with positions and is O(n²) in the number of matching
+  rows, which is fine for a screen of rows and is not a plan for ten thousand. That needs a measured
+  benchmark before it is claimed.
+- **No tray, no file drop, no Linux notifications.** Phase 1 found none of these in the toolkit, and
+  no phase has closed them; a download manager without a tray is a beta decision.
+
 ## 6. Limits of this phase's evidence
 
 - **No performance numbers.** No benchmark harness exists at 0.0.30, and timing a shared CI runner

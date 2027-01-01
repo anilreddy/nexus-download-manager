@@ -1,0 +1,253 @@
+/// The seven places a person can be, how many downloads are in each, and the order the keyboard
+/// walks them in.
+///
+/// The sidebar is the only navigation this application has, so it has to answer three questions
+/// without ambiguity: which section is showing, how many downloads each section holds, and what the
+/// arrow keys do. All three are values here, which is why none of them is guessed at render time.
+namespace nexus.ui;
+
+/// One section of the sidebar. `Settings` is a section like the others on purpose: it is a place you
+/// can be, so it is a value you can be in, not a modal window laid over the list.
+@derive(std.Eq, Copy, Show)
+pub enum Section {
+    /// Every download, whatever its state.
+    All,
+    /// Downloads that are moving right now.
+    Downloading,
+    /// Downloads waiting for their turn.
+    Queued,
+    /// Downloads that finished and were published.
+    Completed,
+    /// Downloads that stopped and can continue.
+    Paused,
+    /// Downloads that ended in a failure.
+    Failed,
+    /// The application's own preferences.
+    Settings,
+}
+
+/// The sidebar from top to bottom: the six download views, then settings, separated by a rule.
+pub fn Section.sidebar() -> Vec<Section> {
+    let sections: Vec<Section> = Vec.new()
+    sections.push(Section.All)
+    sections.push(Section.Downloading)
+    sections.push(Section.Queued)
+    sections.push(Section.Completed)
+    sections.push(Section.Paused)
+    sections.push(Section.Failed)
+    sections.push(Section.Settings)
+    sections
+}
+
+/// The label a section is shown under. Sentence case, no punctuation: a sidebar is a list of nouns.
+pub fn Section.label(s: Section) -> str {
+    match s {
+        .All => "All Downloads",
+        .Downloading => "Downloading",
+        .Queued => "Queued",
+        .Completed => "Completed",
+        .Paused => "Paused",
+        .Failed => "Failed",
+        .Settings => "Settings",
+    }
+}
+
+/// The name a section is stored and reported under.
+pub fn Section.key(s: Section) -> str {
+    match s {
+        .All => "all",
+        .Downloading => "downloading",
+        .Queued => "queued",
+        .Completed => "completed",
+        .Paused => "paused",
+        .Failed => "failed",
+        .Settings => "settings",
+    }
+}
+
+/// The icon a section draws. These are names, not pictures: the renderer owns the artwork, the design
+/// system owns which artwork a section asks for.
+pub fn Section.icon(s: Section) -> str {
+    match s {
+        .All => "inbox",
+        .Downloading => "arrow-down-circle",
+        .Queued => "clock",
+        .Completed => "check-circle",
+        .Paused => "pause-circle",
+        .Failed => "alert-circle",
+        .Settings => "sliders",
+    }
+}
+
+/// Whether a section shows a list of downloads rather than a settings page.
+pub fn Section.shows_downloads(s: Section) -> bool {
+    if s is .Settings {
+        false
+    } else {
+        true
+    }
+}
+
+/// How many downloads each section holds.
+///
+/// The shell receives this; it never counts anything itself. That is the separation this phase is
+/// required to keep: the interface holds no download state, it is handed a summary of it.
+@derive(std.Eq, Copy, Show)
+pub struct Counts {
+    pub downloading: u64,
+    pub queued: u64,
+    pub completed: u64,
+    pub paused: u64,
+    pub failed: u64,
+}
+
+/// A summary that reports no downloads at all, which is what a first launch has.
+pub fn Counts.none() -> Counts {
+    Counts {
+        downloading: 0u64,
+        queued: 0u64,
+        completed: 0u64,
+        paused: 0u64,
+        failed: 0u64,
+    }
+}
+
+/// How many downloads exist, across every state.
+pub fn Counts.total(c: Counts) -> u64 {
+    c.downloading + c.queued + c.completed + c.paused + c.failed
+}
+
+/// How many downloads the section `s` holds.
+pub fn Counts.of(c: Counts, s: Section) -> u64 {
+    match s {
+        .All => Counts.total(c),
+        .Downloading => c.downloading,
+        .Queued => c.queued,
+        .Completed => c.completed,
+        .Paused => c.paused,
+        .Failed => c.failed,
+        .Settings => 0u64,
+    }
+}
+
+/// The number a badge shows for a count, or `None` when there is nothing to show.
+///
+/// Zero means no badge rather than a badge reading zero: a sidebar of zeros is noise, and a quiet
+/// sidebar is the point of the design.
+pub fn badge_of(count: u64) -> Option<u64> {
+    if count == 0u64 {
+        .None
+    } else {
+        .Some(count)
+    }
+}
+
+/// The text a badge shows, or the empty text when the badge is hidden.
+pub fn badge_text(count: u64) -> str {
+    match badge_of(count) {
+        .None => "",
+        .Some(n) => if n > 999u64 { "999+" } else { count_text(n) },
+    }
+}
+
+/// A count as text, which is one call rather than a formatting library.
+pub fn count_text(n: u64) -> str {
+    let out: str = std.text.with_capacity(4u64)
+    std.text.push_u64(mut out, n)
+    out
+}
+
+/// Where the application is: one section, and the counts that section is shown with.
+@derive(std.Eq, Copy, Show)
+pub struct Navigation {
+    pub section: Section,
+    pub counts: Counts,
+}
+
+/// The application as it opens: every download, with whatever is in the queue.
+pub fn Navigation.open(counts: Counts) -> Navigation {
+    Navigation { section: Section.All, counts: counts }
+}
+
+/// The same position, moved to `s`.
+pub fn Navigation.select(n: Navigation, s: Section) -> Navigation {
+    Navigation { section: s, counts: n.counts }
+}
+
+/// Where `Section.All` sits in the sidebar, which is the start of the keyboard walk.
+fn sidebar_index(s: Section) -> u64 {
+    let order: Vec<Section> = Section.sidebar()
+    for i in 0..order.len() {
+        if order[i] == s {
+            return i
+        }
+    }
+    0u64
+}
+
+/// The section `down` arrow presses from `s`, wrapping at the bottom.
+///
+/// Wrapping rather than stopping is deliberate: a seven-item list is short enough that a key which
+/// does nothing at the end reads as a broken key.
+pub fn Navigation.next(n: Navigation) -> Navigation {
+    let order: Vec<Section> = Section.sidebar()
+    let here: u64 = sidebar_index(n.section)
+    let there: u64 = (here + 1u64) % order.len()
+    Navigation { section: order[there], counts: n.counts }
+}
+
+/// The section `up` arrow presses from `s`, wrapping at the top.
+pub fn Navigation.previous(n: Navigation) -> Navigation {
+    let order: Vec<Section> = Section.sidebar()
+    let here: u64 = sidebar_index(n.section)
+    let there: u64 = if here == 0u64 { order.len() - 1u64 } else { here - 1u64 }
+    Navigation { section: order[there], counts: n.counts }
+}
+
+/// The heading of the content pane: the section's own name, which is the whole of "contextual
+/// navigation" that a one-level application needs.
+pub fn Navigation.title(n: Navigation) -> str {
+    Section.label(n.section)
+}
+
+/// The line under the heading: what the section holds, in the section's own terms.
+pub fn Navigation.summary(n: Navigation) -> str {
+    match n.section {
+        .All => {
+            let out: str = std.text.with_capacity(16u64)
+            std.text.push_u64(mut out, Counts.total(n.counts))
+            out.push(if Counts.total(n.counts) == 1u64 { " download" } else { " downloads" })
+            out
+        }
+        .Downloading => active_summary(n.counts.downloading, n.counts.queued),
+        .Queued => active_summary(n.counts.queued, n.counts.downloading),
+        .Completed => plural_summary(n.counts.completed, " completed"),
+        .Paused => plural_summary(n.counts.paused, " paused"),
+        .Failed => plural_summary(n.counts.failed, " failed"),
+        .Settings => "Preferences for this application",
+    }
+}
+
+/// "n downloading · m queued", for the two sections that are about movement.
+priv fn active_summary(here: u64, waiting: u64) -> str {
+    let out: str = std.text.with_capacity(40u64)
+    std.text.push_u64(mut out, here)
+    out.push(" downloading")
+    out.push(" · ")
+    std.text.push_u64(mut out, waiting)
+    out.push(" queued")
+    out
+}
+
+/// "n completed", with the noun's number agreeing.
+priv fn plural_summary(n: u64, suffix: str) -> str {
+    let out: str = std.text.with_capacity(24u64 + suffix.len)
+    std.text.push_u64(mut out, n)
+    out.push(suffix)
+    out
+}
+
+/// The badge `s` shows for these counts, or `None` when it shows none.
+pub fn Navigation.badge(n: Navigation, s: Section) -> Option<u64> {
+    badge_of(Counts.of(n.counts, s))
+}
