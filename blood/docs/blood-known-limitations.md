@@ -1,0 +1,92 @@
+# Known limitations of the Blood implementation
+
+Limitations grouped by the reason they exist, because the reason is what decides whether a
+limitation is fixable inside this workspace or waits on the language and its standard library.
+
+## 1. Limits of the Blood 0.0.30 ecosystem
+
+- **No TLS.** There is no verified TLS stack this workspace may integrate: dependency models admit
+  only workspace members, the pure-Blood stacks examined in Phase 2.33 showed 21 certificate-path
+  false accepts, and AWS-LC would require unsandboxed native code. Every `https` URL is therefore
+  parsed, reported and refused with `tls_unavailable`. No proxy, no SNI, no ALPN, no certificate
+  validation, no hostname verification exists to audit — because nothing exists to verify.
+- **No fetched packages.** Only workspace members are dependencies
+  (`workspace.blood` declares fifteen), so a third-party HTTP or TLS implementation cannot be
+  pulled in.
+- **`std`'s URL parser is the boundary.** Control-character handling in the path and the treatment
+  of `user:pass@` are the parser's behaviour, not this workspace's, and are not asserted by any test
+  here. A download member that needs to guarantee them must validate the string itself.
+
+## 2. Deliberate scope of the download member
+
+- **One exchange at a time.** `begin`/`finish` and `begin_resume`/`finish_resume` each own one
+  connection and one staging file. There is no lock between two exchanges into the same directory:
+  what prevents corruption is the staging-name rule, the `CreateNew` open, and the overwrite policy.
+- **No redirect following.** A `3xx` is a stated refusal that carries the location, not a follow.
+- **No retry.** A failure is a value. Retrying, backing off and giving up are the caller's policy.
+- **No pause.** An exchange runs to a result. Recovery after an interruption is supported; waiting
+  mid-exchange is not.
+- **No live cancellation handle.** The stream can be closed and the runtime can shut down, but no
+  value represents "cancel this download" that another part of a program can hold.
+- **No checksum.** Lengths are verified end to end; hashes are not computed, so none are claimed.
+  A server that lies about both its length and its validators is not detectable by this layer.
+- **No resume across a process restart, asserted.** The record is durable and is read back by tests,
+  but no test kills a process mid-download and continues it in a second process.
+- **No concurrency, segmentation or multi-source.** Out of scope, and unimplemented rather than
+  half-implemented: there is no partial-range scheduler to mislead a caller.
+
+## 3. Limits of the queue, pipeline and scheduling
+
+- The queue, priority, retry and lifecycle **models** are complete and tested, and the **pipeline**
+  drives them through `nexus.transport.HttpFetch`, which is a mock transport.
+- The **real** engine (`nexus.download`) is not wired to those models: no task id, no progress
+  event, no state transition is produced by a real transfer. Two well-tested halves,
+  an unimplemented join.
+- `nexus.app` is a bootstrap program. It prints what it is and shuts down; it has no download verb.
+
+## 4. Behaviour that is refused rather than supported
+
+| input | answer |
+| --- | --- |
+| `https://…` | `tls_unavailable`, before a socket is opened |
+| `ftp://…`, `file://…`, a relative path | `UnsupportedScheme` / `InvalidUrl` |
+| a URL whose last segment is not a plain leaf, with no destination name given | `UnsafeFilename` |
+| a destination inside the directory (`../x`, `a/b`, `C:`, `CON`) | `NameNotPlain` / `NameEscapes` |
+| port 0, an empty host | `InvalidUrl` |
+| a zero-byte body | `EmptyBody`; no file published |
+| a `3xx` | `RedirectNotFollowed` with the location |
+| a `404` | `NotFound` |
+| a `206` whose `Content-Range` does not answer the request | `RangeMismatch` |
+| a `416` | `RangeNotSatisfiable`; the partial is kept |
+| a changed entity tag on a resumed range | `RecoveryRefused` / `resource_changed` |
+| a record whose `stored` disagrees with the partial file | `RecoveryRefused` / `length_disagrees`, before any dial |
+| a record for a different URL | `RecoveryRefused` / `corrupt` |
+
+## 5. Platform-specific differences
+
+The code is written against these, and the three OS jobs of `blood-ci.yml` run the same tests:
+
+- **Flush.** `fsync` on Linux, `F_FULLFSYNC` on macOS, `FlushFileBuffers` on Windows. The directory
+  entry is not flushed on any of the three, so the rename is durable in the disk layer's sense and
+  no further.
+- **Publish.** `renameat` on POSIX replaces atomically; `MoveFileExW` with
+  `MOVEFILE_REPLACE_EXISTING` does the same on Windows. A destination that is a directory fails
+  and leaves the earlier file untouched.
+- **Names.** The plain-leaf rule is applied per path flavour: Windows refuses reserved device names
+  and drive letters that POSIX accepts. A destination valid on Linux may be refused on Windows,
+  which is a stated refusal rather than a silent difference.
+- **Temporary directories.** Tests ask the host for its temporary directory
+  (`std.sys.temp_dir`) and build their rooms under it; no test hard-codes `/tmp`.
+- **Sockets.** `Connection`, `Endpoint` and the listener tests use `std.sys.Net` only; Windows has no
+  `SO_REUSEADDR`-equivalent dance in this code because listeners are always bound to port 0.
+
+## 6. Limits of this phase's evidence
+
+- **No performance numbers.** No benchmark harness exists at 0.0.30, and timing a shared CI runner
+  would not be reproducible. Throughput, memory and CPU are unmeasured and unclaimed.
+- **No soak run.** Every test runs once per operating system per push. A defect that needs hundreds
+  of iterations to appear would not have appeared.
+- **No descriptor accounting across failures.** Affine types make a missing close a compile error,
+  but the number of open descriptors after a failed exchange is not measured.
+- **No HTTPS server.** There is none to test against, because there is no client to connect to it.
+- **No remote host.** Every server in every test is this process on the loopback interface.

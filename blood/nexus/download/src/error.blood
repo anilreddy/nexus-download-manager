@@ -242,7 +242,7 @@ pub fn FetchError.text(e: FetchError) -> str {
             address_detail(family.clone(), address.clone(), detail.clone())
         }
         .Protocol { family, detail } => address_detail(
-            family.clone(), "the response".clone(), detail.clone(),
+            family.clone(), "the response", detail.clone(),
         ),
         .StatusRejected { status, reason } => {
             let out: str = std.text.with_capacity(48u64 + reason.len)

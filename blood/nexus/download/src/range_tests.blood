@@ -21,22 +21,22 @@ priv fn range_trial(text: str) -> str {
 
 test "an open range keeps asking to the end and a closed one does not" {
     let open: RangeRequest = RangeRequest.from_offset(100u64)
-    assert RangeRequest.header_value(open.clone()) == "bytes=100-"
+    assert RangeRequest.header_value(open) == "bytes=100-"
     assert open.to is .None
-    assert RangeRequest.length(open.clone()) is .None
+    assert RangeRequest.length(open) is .None
     assert RangeRequest.is_possible(open)
 
     let closed: RangeRequest = RangeRequest.between(100u64, 199u64)
-    assert RangeRequest.header_value(closed.clone()) == "bytes=100-199"
+    assert RangeRequest.header_value(closed) == "bytes=100-199"
     assert closed.to == .Some(199u64)
-    assert RangeRequest.length(closed.clone()) == .Some(100u64)
+    assert RangeRequest.length(closed) == .Some(100u64)
     assert RangeRequest.is_possible(closed)
 }
 
 test "a range that ends before it starts asks for nothing" {
     let backwards: RangeRequest = RangeRequest.between(200u64, 100u64)
     assert backwards.to == .Some(100u64)
-    assert RangeRequest.length(backwards.clone()) is .None
+    assert RangeRequest.length(backwards) is .None
     assert !RangeRequest.is_possible(backwards)
 }
 
@@ -51,7 +51,7 @@ test "a content range whose total is unknown is read with no total" {
     assert range_trial("bytes 100-199/*") == "bytes 100-199/*"
     let parsed: ContentRange = ContentRange.parse("bytes 100-199/*")?
     assert parsed.total is .None
-    assert ContentRange.length(parsed.clone()) == 100u64
+    assert ContentRange.length(parsed) == 100u64
     assert ContentRange.ends_at(parsed) == 200u64
 }
 
@@ -80,15 +80,15 @@ test "the first byte of a partial response must be the byte that was asked for" 
     let asked: RangeRequest = RangeRequest.from_offset(100u64)
     let right: ContentRange = ContentRange.parse("bytes 100-999/1000")?
     let other: ContentRange = ContentRange.parse("bytes 50-999/1000")?
-    assert ContentRange.answers(right.clone(), asked.clone(), .None)
-    assert !ContentRange.answers(other, asked.clone(), .None)
+    assert ContentRange.answers(right, asked, .None)
+    assert !ContentRange.answers(other, asked, .None)
     assert ContentRange.answers(right, asked, .Some(1000u64))
 }
 
 test "a partial response must not state a different total than the one known" {
     let asked: RangeRequest = RangeRequest.from_offset(100u64)
     let answer: ContentRange = ContentRange.parse("bytes 100-999/1000")?
-    assert !ContentRange.answers(answer.clone(), asked.clone(), .Some(1200u64))
+    assert !ContentRange.answers(answer, asked, .Some(1200u64))
     let unknown_total: ContentRange = ContentRange.parse("bytes 100-999/*")?
     assert !ContentRange.answers(unknown_total, asked, .Some(1000u64))
 }
@@ -97,7 +97,7 @@ test "a partial response must not run past the last byte that was asked for" {
     let asked: RangeRequest = RangeRequest.between(100u64, 199u64)
     let long: ContentRange = ContentRange.parse("bytes 100-999/1000")?
     let short: ContentRange = ContentRange.parse("bytes 100-199/1000")?
-    assert !ContentRange.answers(long, asked.clone(), .None)
+    assert !ContentRange.answers(long, asked, .None)
     assert ContentRange.answers(short, asked, .None)
 }
 

@@ -399,7 +399,7 @@ fn status_refusal(status: u16, reason: str, location: Option<str>) -> FetchError
 /// The message a storage answer carries, or the empty text when it carries none.
 fn carried(error: Option<nexus.core.EngineError>) -> str {
     match error {
-        .None => "".clone(),
+        .None => "",
         .Some(said) => said.message.clone(),
     }
 }

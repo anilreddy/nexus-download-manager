@@ -96,16 +96,16 @@ test "the request is one GET with a Host, an identity body and one close" {
 
 test "progress is measured in stored bytes, never in bytes that merely arrived" {
     let unknown: Transfer = Transfer.start(.None)
-    assert !Transfer.is_total_known(unknown.clone())
-    assert !Transfer.can_report_progress(unknown.clone())
-    assert Transfer.permille(unknown.clone()) is .None
+    assert !Transfer.is_total_known(unknown)
+    assert !Transfer.can_report_progress(unknown)
+    assert Transfer.permille(unknown) is .None
     assert Transfer.text(unknown) == "stored 0 bytes of an unknown length"
 
     let half: Transfer = Transfer {
         received: 900u64, written: 512u64, expected: .Some(1024u64),
     }
-    assert Transfer.permille(half.clone()) == .Some(500u64)
-    assert !Transfer.is_stored_completely(half.clone())
+    assert Transfer.permille(half) == .Some(500u64)
+    assert !Transfer.is_stored_completely(half)
     assert Transfer.text(half) == "stored 512 bytes of 1024 (500 permille)"
 
     let whole: Transfer = Transfer {
@@ -115,7 +115,7 @@ test "progress is measured in stored bytes, never in bytes that merely arrived" 
     let nothing: Transfer = Transfer {
         received: 0u64, written: 0u64, expected: .Some(0u64),
     }
-    assert Transfer.is_stored_completely(nothing.clone())
+    assert Transfer.is_stored_completely(nothing)
     assert Transfer.permille(nothing) is .None
 }
 

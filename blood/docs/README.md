@@ -179,6 +179,16 @@ error, or a database.
   continues at the right offset or refuses with a reason; a real loopback interruption, a real `206`
   continuation, byte-for-byte verification of the published file, and the list of what it still does
   not prove: no concurrent or segmented download, no checksum that was not computed, no retry.
+- [`blood-beta-readiness.md`](blood-beta-readiness.md) — Phase 2.40: the beta assessment — the
+  implementation audit of Phases 2.1–2.39, the seventeen lifecycle steps with the evidence behind
+  each, the functional matrix (including the cases that are refused by design), the reliability and
+  security audit, the honest absence of performance numbers, the three-platform validation, and the
+  decision: **not ready**, with the seven things beta requires.
+- [`blood-supported-features.md`](blood-supported-features.md) — what works, what is partial, what is
+  unsupported, in the present tense rather than phase by phase.
+- [`blood-known-limitations.md`](blood-known-limitations.md) — the limitations grouped by their
+  reason: the 0.0.30 ecosystem, the deliberate scope of the download member, the unwired queue, the
+  refusals, the platform differences and the limits of this phase's evidence.
 
 ## Invariants this phase keeps
 
