@@ -184,10 +184,10 @@ fn respond(move connection: nexus.net.Connection, plan: Plan)
 /// The response head, and the verdict its status line earns.
 fn with_head(move stream: nexus.wire.ResponseStream, head: nexus.wire.Head, plan: Plan)
     -> DownloadResult needs { std.sys.Net, nexus.storage.StorageSink } {
-    let status: u16 = nexus.wire.Head.status_code(head.clone())
+    let status: u16 = nexus.wire.Head.status_code(head)
     if status < 200u16 || status >= 300u16 {
-        let reason: str = nexus.wire.Head.reason(head.clone())
-        let location: Option<str> = nexus.wire.Head.get(head.clone(), "location")
+        let reason: str = nexus.wire.Head.reason(head)
+        let location: Option<str> = nexus.wire.Head.get(head, "location")
         nexus.wire.ResponseStream.close(move stream)
         let answer: DownloadResult = stopped(plan, status_refusal(status, reason, location))
         answer.head = .Some(head.clone())
@@ -233,7 +233,7 @@ fn stream_body(
     plan: Plan,
     accepted: nexus.storage.StorageResult,
 ) -> DownloadResult needs { std.sys.Net, nexus.storage.StorageSink } {
-    let expected: Option<u64> = nexus.wire.Head.expected(head.clone())
+    let expected: Option<u64> = nexus.wire.Head.expected(head)
     let window: std.bytes.Bytes = std.bytes.Bytes.with_capacity(plan.window)
     let current: nexus.wire.ResponseStream = stream
     let holding: nexus.storage.StorageSession = accepted.session.clone()
@@ -252,12 +252,12 @@ fn stream_body(
                 if !nexus.storage.StorageOutcome.is_success(stored.outcome) {
                     let received: u64 = nexus.wire.ResponseStream.received(next)
                     nexus.wire.ResponseStream.close(move next)
-                    nexus.storage.StorageSink.abort(stored.session.clone())
+                    nexus.storage.StorageSink.abort(stored.session)
                     let answer: DownloadResult = stopped(
                         plan,
                         FetchError.StorageWrite {
                             outcome: nexus.storage.StorageOutcome.as_str(stored.outcome),
-                            detail: carried(stored.error.clone()),
+                            detail: carried(stored.error),
                         },
                     )
                     answer.progress = Transfer {
@@ -309,7 +309,7 @@ fn stream_body(
                         plan,
                         FetchError.StorageFinalize {
                             outcome: nexus.storage.StorageOutcome.as_str(done.outcome),
-                            detail: carried(done.error.clone()),
+                            detail: carried(done.error),
                         },
                     )
                     answer.progress = progress
@@ -401,8 +401,8 @@ fn carried(error: Option<nexus.core.EngineError>) -> str {
 /// An exchange that never dialled: nothing was stored, and the directory is not known.
 fn refused_result(url: str, error: FetchError) -> DownloadResult {
     DownloadResult {
-        outcome: FetchError.outcome(error.clone()),
-        code: FetchOutcome.as_str(FetchError.outcome(error.clone())),
+        outcome: FetchError.outcome(error),
+        code: FetchOutcome.as_str(FetchError.outcome(error)),
         message: FetchError.text(error.clone()),
         url: url.clone(),
         directory: "".clone(),
@@ -418,8 +418,8 @@ fn refused_result(url: str, error: FetchError) -> DownloadResult {
 /// An exchange that stopped after naming its destination.
 fn stopped(plan: Plan, error: FetchError) -> DownloadResult {
     DownloadResult {
-        outcome: FetchError.outcome(error.clone()),
-        code: FetchOutcome.as_str(FetchError.outcome(error.clone())),
+        outcome: FetchError.outcome(error),
+        code: FetchOutcome.as_str(FetchError.outcome(error)),
         message: FetchError.text(error.clone()),
         url: plan.target.url.clone(),
         directory: plan.directory.clone(),
