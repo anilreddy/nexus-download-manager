@@ -39,13 +39,13 @@ priv struct Entry {
 /// no record behind.
 pub service DiskControl {
     /// The bytes accepted for `session`'s destination so far.
-    fn written(session: StorageSession) -> u64
+    fn written(session: nexus.storage.StorageSession) -> u64
 
     /// The length the download promised, when the caller stated one.
-    fn expected(session: StorageSession) -> Option<u64>
+    fn expected(session: nexus.storage.StorageSession) -> Option<u64>
 
     /// Records the length the download promises, answering whether an open destination was found.
-    fn note_expected(session: StorageSession, length: u64) -> bool
+    fn note_expected(session: nexus.storage.StorageSession, length: u64) -> bool
 
     /// How many destinations are open right now.
     fn entries() -> u64
@@ -53,19 +53,20 @@ pub service DiskControl {
 
 /// The port, over the host's own filesystem.
 ///
-/// The four operations are `StorageSink`'s, unchanged: `open` validates and stages, `write` appends a
+/// The four operations are the contract's, unchanged: `open` validates and stages, `write` appends a
 /// chunk and checks the bytes landed, `finalize` verifies the promised length, flushes and publishes,
 /// `abort` removes the staging file. Every one of them asks the contract's reference transition first,
 /// so a session in a state the contract forbids is refused before a path is touched, and reports its
-/// own failures through `StorageSession.fail` so a session that failed can never be finalized.
-pub layer StorageSink.File(): StorageSink, DiskControl needs { std.sys.Fs } {
+/// own failures through the contract's `fail` so a session that failed can never be finalized.
+pub layer nexus.storage.StorageSink.File(): nexus.storage.StorageSink, DiskControl
+    needs { std.sys.Fs } {
     let open_downloads: std.sync.Mutex<Vec<Entry>> =
         std.sync.Mutex.new<Vec<Entry>>(Vec.new<Entry>())
 
-    // --- StorageSink ---
+    // --- nexus.storage.StorageSink ---
 
-    fn open(session: StorageSession) -> StorageResult {
-        let checked: StorageResult = StorageSession.open(session)
+    fn open(session: nexus.storage.StorageSession) -> nexus.storage.StorageResult {
+        let checked = nexus.storage.StorageSession.open(session)
         if !checked.outcome.is_success() {
             return checked
         }
@@ -75,15 +76,16 @@ pub layer StorageSink.File(): StorageSink, DiskControl needs { std.sys.Fs } {
             err => std.Result.Err { error: err }
         }
         match started {
-            .Ok { value } => StorageResult.succeeded(
+            .Ok { value } => nexus.storage.StorageResult.succeeded(
                 checked.session.clone(), opened_message(value),
             ),
             .Err { error } => refused(session, error),
         }
     }
 
-    fn write(session: StorageSession, chunk: nexus.transport.BodyChunk) -> StorageResult {
-        let checked: StorageResult = StorageSession.write(session, chunk.clone())
+    fn write(session: nexus.storage.StorageSession, chunk: nexus.transport.BodyChunk)
+        -> nexus.storage.StorageResult {
+        let checked = nexus.storage.StorageSession.write(session, chunk.clone())
         if !checked.outcome.is_success() {
             return checked
         }
@@ -93,7 +95,7 @@ pub layer StorageSink.File(): StorageSink, DiskControl needs { std.sys.Fs } {
             err => std.Result.Err { error: err }
         }
         match wrote {
-            .Ok { value } => StorageResult.succeeded(
+            .Ok { value } => nexus.storage.StorageResult.succeeded(
                 checked.session.clone(), written_message(session, value),
             ),
             .Err { error } => {
@@ -103,15 +105,15 @@ pub layer StorageSink.File(): StorageSink, DiskControl needs { std.sys.Fs } {
         }
     }
 
-    fn finalize(session: StorageSession) -> StorageResult {
-        let checked: StorageResult = StorageSession.finalize(session)
+    fn finalize(session: nexus.storage.StorageSession) -> nexus.storage.StorageResult {
+        let checked = nexus.storage.StorageSession.finalize(session)
         if !checked.outcome.is_success() {
             return checked
         }
         if checked.session.state is .Finalized {
             // Finishing a finished download is a fact about it, not a second operation: there is
             // nothing staged to publish, and the file that was published is still there.
-            return StorageResult.succeeded(
+            return nexus.storage.StorageResult.succeeded(
                 checked.session.clone(), already_message(session),
             )
         }
@@ -121,7 +123,7 @@ pub layer StorageSink.File(): StorageSink, DiskControl needs { std.sys.Fs } {
             err => std.Result.Err { error: err }
         }
         match done {
-            .Ok { value } => StorageResult.succeeded(
+            .Ok { value } => nexus.storage.StorageResult.succeeded(
                 checked.session.clone(), finalized_message(session, value),
             ),
             .Err { error } => {
@@ -131,29 +133,29 @@ pub layer StorageSink.File(): StorageSink, DiskControl needs { std.sys.Fs } {
         }
     }
 
-    fn abort(session: StorageSession) -> StorageResult {
-        let checked: StorageResult = StorageSession.abort(session)
+    fn abort(session: nexus.storage.StorageSession) -> nexus.storage.StorageResult {
+        let checked = nexus.storage.StorageSession.abort(session)
         discard(open_downloads, session)
         checked
     }
 
     // --- DiskControl ---
 
-    fn written(session: StorageSession) -> u64 {
+    fn written(session: nexus.storage.StorageSession) -> u64 {
         match find_live(open_downloads, key_of(session.target)) {
             .Some(entry) => entry.written,
             .None => 0u64,
         }
     }
 
-    fn expected(session: StorageSession) -> Option<u64> {
+    fn expected(session: nexus.storage.StorageSession) -> Option<u64> {
         match find_live(open_downloads, key_of(session.target)) {
             .Some(entry) => entry.expected,
             .None => .None,
         }
     }
 
-    fn note_expected(session: StorageSession, length: u64) -> bool {
+    fn note_expected(session: nexus.storage.StorageSession, length: u64) -> bool {
         set_expected(open_downloads, key_of(session.target), length)
     }
 
@@ -176,7 +178,7 @@ pub struct DiskRead {
 ///
 /// This is the read side of the phase's "verify the bytes" requirement: the file is opened by its
 /// published name, after the rename, so what comes back is what a later reader would find.
-pub fn read_finalized(session: StorageSession, limit: u64)
+pub fn read_finalized(session: nexus.storage.StorageSession, limit: u64)
     -> DiskRead needs { std.sys.Fs } fails { DiskError } {
     let path: DiskPath = resolve(session.target)?
     let bytes: std.bytes.Bytes = read_bytes(path.final_path.clone(), limit)?
@@ -184,7 +186,7 @@ pub fn read_finalized(session: StorageSession, limit: u64)
 }
 
 /// The published path of a session's destination, resolved without touching the filesystem.
-pub fn destination(session: StorageSession) -> DiskPath fails { DiskError } {
+pub fn destination(session: nexus.storage.StorageSession) -> DiskPath fails { DiskError } {
     resolve(session.target)
 }
 
@@ -204,7 +206,7 @@ pub fn key_of(t: nexus.storage.StorageTarget) -> str {
 }
 
 /// Validates, stages and records `session`'s destination, answering the paths it will use.
-priv fn stage(table: std.sync.Mutex<Vec<Entry>>, session: StorageSession)
+priv fn stage(table: std.sync.Mutex<Vec<Entry>>, session: nexus.storage.StorageSession)
     -> DiskPath needs { std.sys.Fs } fails { DiskError } {
     let path: DiskPath = resolve(session.target)?
     let key: str = key_of(session.target)
@@ -237,7 +239,7 @@ priv fn stage(table: std.sync.Mutex<Vec<Entry>>, session: StorageSession)
 /// with a hole in it.
 priv fn put_chunk(
     table: std.sync.Mutex<Vec<Entry>>,
-    session: StorageSession,
+    session: nexus.storage.StorageSession,
     chunk: nexus.transport.BodyChunk,
 ) -> u64 needs { std.sys.Fs } fails { DiskError } {
     let key: str = key_of(session.target)
@@ -261,7 +263,7 @@ priv fn put_chunk(
 }
 
 /// Verifies, flushes, publishes and retires, answering the published length.
-priv fn publish_staged(table: std.sync.Mutex<Vec<Entry>>, session: StorageSession)
+priv fn publish_staged(table: std.sync.Mutex<Vec<Entry>>, session: nexus.storage.StorageSession)
     -> u64 needs { std.sys.Fs } fails { DiskError } {
     let key: str = key_of(session.target)
     let entry: Entry = match find_live(table, key.clone()) {
@@ -293,7 +295,7 @@ priv fn publish_staged(table: std.sync.Mutex<Vec<Entry>>, session: StorageSessio
 }
 
 /// Removes a destination's staging file and retires its record, leaving the published file alone.
-priv fn discard(table: std.sync.Mutex<Vec<Entry>>, session: StorageSession)
+priv fn discard(table: std.sync.Mutex<Vec<Entry>>, session: nexus.storage.StorageSession)
     needs { std.sys.Fs } {
     let key: str = key_of(session.target)
     match find_live(table, key.clone()) {
@@ -306,17 +308,19 @@ priv fn discard(table: std.sync.Mutex<Vec<Entry>>, session: StorageSession)
 }
 
 /// A refusal that never reached a file: the session is unchanged and the category is `error`'s own.
-priv fn refused(session: StorageSession, error: DiskError) -> StorageResult {
+priv fn refused(session: nexus.storage.StorageSession, error: DiskError)
+    -> nexus.storage.StorageResult {
     let outcome: nexus.storage.StorageOutcome = DiskError.outcome(error.clone())
     let engine: nexus.core.EngineError = DiskError.engine(error)
-    StorageResult.refused(session.clone(), outcome, engine)
+    nexus.storage.StorageResult.refused(session.clone(), outcome, engine)
 }
 
 /// A failure after the attempt began: the session becomes `Failed` and carries the refusal.
-priv fn failed(session: StorageSession, error: DiskError) -> StorageResult {
+priv fn failed(session: nexus.storage.StorageSession, error: DiskError)
+    -> nexus.storage.StorageResult {
     let outcome: nexus.storage.StorageOutcome = DiskError.outcome(error.clone())
     let engine: nexus.core.EngineError = DiskError.engine(error)
-    StorageSession.fail(session.clone(), outcome, engine)
+    nexus.storage.StorageSession.fail(session.clone(), outcome, engine)
 }
 
 /// The line a staged destination reports.
@@ -331,7 +335,7 @@ priv fn opened_message(path: DiskPath) -> str {
 }
 
 /// The line an accepted chunk reports.
-priv fn written_message(session: StorageSession, total: u64) -> str {
+priv fn written_message(session: nexus.storage.StorageSession, total: u64) -> str {
     let out: str = std.text.with_capacity(64u64 + session.target.filename.len)
     std.text.push_u64(mut out, total)
     out.push(" bytes are staged for ")
@@ -340,7 +344,7 @@ priv fn written_message(session: StorageSession, total: u64) -> str {
 }
 
 /// The line a published file reports.
-priv fn finalized_message(session: StorageSession, total: u64) -> str {
+priv fn finalized_message(session: nexus.storage.StorageSession, total: u64) -> str {
     let resolved: std.Result<DiskPath, DiskError> = try {
         std.Result.Ok { value: resolve(session.target)? }
     } catch {
@@ -366,7 +370,7 @@ priv fn published_path(path: DiskPath, total: u64) -> str {
 }
 
 /// The line a repeated finalization reports.
-priv fn already_message(session: StorageSession) -> str {
+priv fn already_message(session: nexus.storage.StorageSession) -> str {
     let out: str = std.text.with_capacity(64u64 + session.target.filename.len)
     out.push("the download for ")
     out.push(session.target.filename.clone())

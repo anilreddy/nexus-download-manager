@@ -8,8 +8,8 @@
 ///
 /// Every variant answers four things: [[DiskError.category]] (a stable snake_case family for logs and
 /// tests), [[DiskError.phase]] (which step of the write it was), [[DiskError.outcome]] (the storage
-/// contract's own category, so this backend reports what `StorageSink` already means) and
-/// [[DiskError.engine]] (the `nexus.core.EngineError` a `StorageResult` carries).
+/// contract's own category, so this backend reports what `nexus.storage.StorageSink` already means) and
+/// [[DiskError.engine]] (the `nexus.core.EngineError` a `nexus.storage.StorageResult` carries).
 namespace nexus.disk;
 
 /// Where in a write a failure happened.
@@ -200,7 +200,7 @@ pub fn DiskError.code(e: DiskError) -> nexus.core.ErrorCode {
     }
 }
 
-/// The `EngineError` value a `StorageResult` carries for this failure.
+/// The `EngineError` value a `nexus.storage.StorageResult` carries for this failure.
 pub fn DiskError.engine(e: DiskError) -> nexus.core.EngineError {
     let code: nexus.core.ErrorCode = DiskError.code(e.clone())
     nexus.core.EngineError.new(code, DiskError.text(e))

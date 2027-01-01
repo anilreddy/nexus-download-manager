@@ -25,7 +25,7 @@
 ///   promised length, flushes, and publishes by rename, `abort` removes the staging file. A finalized
 ///   file is the only thing that ever appears under the destination's name, and a failed download
 ///   leaves nothing behind;
-/// - `read_finalized` / `length_on_disk` — reading a published file back, for verification.
+/// - `read_finalized` / `size_of` — reading a published file back, for verification.
 ///
 /// What is deliberately **not** here: no HTTP, no orchestration, no pause or resume, no range
 /// requests, no torrent storage, no scheduler, no database, no UI, and no simulated write. The only

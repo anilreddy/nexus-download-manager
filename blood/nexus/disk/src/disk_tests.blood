@@ -32,6 +32,29 @@ priv fn disk_session(dir: str, name: str, policy: nexus.storage.OverwritePolicy)
     nexus.storage.StorageSession.initial(disk_target(dir, name, policy))
 }
 
+/// Opens `session` through the disk backend.
+priv fn file_open(session: nexus.storage.StorageSession) -> nexus.storage.StorageResult {
+    nexus.storage.StorageSink.open(session)
+}
+
+/// Offers `chunk` to the disk backend.
+priv fn file_write(
+    session: nexus.storage.StorageSession,
+    chunk: nexus.transport.BodyChunk,
+) -> nexus.storage.StorageResult {
+    nexus.storage.StorageSink.write(session, chunk)
+}
+
+/// Finalizes `session` through the disk backend.
+priv fn file_finalize(session: nexus.storage.StorageSession) -> nexus.storage.StorageResult {
+    nexus.storage.StorageSink.finalize(session)
+}
+
+/// Abandons `session` through the disk backend.
+priv fn file_abort(session: nexus.storage.StorageSession) -> nexus.storage.StorageResult {
+    nexus.storage.StorageSink.abort(session)
+}
+
 /// One chunk at `sequence` carrying exactly `text`.
 priv fn text_chunk(sequence: u64, text: str) -> nexus.transport.BodyChunk {
     let data: std.bytes.Bytes = std.bytes.Bytes.new()
@@ -47,25 +70,25 @@ priv fn byte_chunk(sequence: u64, bytes: [u8]) -> nexus.transport.BodyChunk {
 }
 
 test "a finalized download is a real file holding exactly the bytes written" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, StorageSink.File } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, nexus.storage.StorageSink.File } {
         let root: str = scratch("nexus-disk-publish")?
         defer { let _ = (try std.sys.Fs.remove_tree(root.clone())).ok() }
-        let opened: nexus.storage.StorageResult = StorageSink.open(
+        let opened = file_open(
             disk_session(root.clone(), "payload.bin", .Refuse),
         )
         assert opened.outcome is .Succeeded
         assert opened.session.state is .Opened
         assert DiskControl.entries() == 1u64
-        let wrote: nexus.storage.StorageResult = StorageSink.write(
+        let wrote = file_write(
             opened.session, text_chunk(0u64, "hello, disk"),
         )
         assert wrote.outcome is .Succeeded
         assert wrote.session.state is .Writing
         assert DiskControl.written(wrote.session) == 11u64
-        let done: nexus.storage.StorageResult = StorageSink.finalize(wrote.session)
+        let done = file_finalize(wrote.session)
         assert done.outcome is .Succeeded
         assert done.session.state is .Finalized
-        assert StorageResult.is_coherent(done)
+        assert nexus.storage.StorageResult.is_coherent(done)
         assert DiskControl.entries() == 0u64
 
         let path: DiskPath = destination(done.session)?
@@ -79,7 +102,7 @@ test "a finalized download is a real file holding exactly the bytes written" {
 }
 
 test "binary content is preserved byte for byte" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, StorageSink.File } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, nexus.storage.StorageSink.File } {
         let root: str = scratch("nexus-disk-binary")?
         defer { let _ = (try std.sys.Fs.remove_tree(root.clone())).ok() }
         let payload: std.bytes.Bytes = std.bytes.Bytes.zeroed(256u64)
@@ -88,14 +111,14 @@ test "binary content is preserved byte for byte" {
             payload.set(i, i.to_u8())
             i = i + 1u64
         }
-        let opened: nexus.storage.StorageResult = StorageSink.open(
+        let opened = file_open(
             disk_session(root.clone(), "all-bytes.bin", .Refuse),
         )
         let chunk: nexus.transport.BodyChunk =
             nexus.transport.BodyChunk.of(0u64, payload.clone())
-        let wrote: nexus.storage.StorageResult = StorageSink.write(opened.session, chunk)
+        let wrote = file_write(opened.session, chunk)
         assert wrote.outcome is .Succeeded
-        let done: nexus.storage.StorageResult = StorageSink.finalize(wrote.session)
+        let done = file_finalize(wrote.session)
         assert done.outcome is .Succeeded
         let read: DiskRead = read_finalized(done.session, 4096u64)?
         assert read.length == 256u64
@@ -107,17 +130,17 @@ test "binary content is preserved byte for byte" {
 }
 
 test "sequential chunks accumulate in the order they were offered" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, StorageSink.File } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, nexus.storage.StorageSink.File } {
         let root: str = scratch("nexus-disk-sequential")?
         defer { let _ = (try std.sys.Fs.remove_tree(root.clone())).ok() }
-        let opened: nexus.storage.StorageResult = StorageSink.open(
+        let opened = file_open(
             disk_session(root.clone(), "parts.bin", .Refuse),
         )
         let words: [str; 4] = ["one-", "two-", "three-", "four"]
         let current: nexus.storage.StorageSession = opened.session
         let i: u64 = 0u64
         while i < 4u64 {
-            let wrote: nexus.storage.StorageResult = StorageSink.write(
+            let wrote = file_write(
                 current, text_chunk(i, words[i].clone()),
             )
             assert wrote.outcome is .Succeeded
@@ -125,7 +148,7 @@ test "sequential chunks accumulate in the order they were offered" {
             current = wrote.session
             i = i + 1u64
         }
-        let done: nexus.storage.StorageResult = StorageSink.finalize(current)
+        let done = file_finalize(current)
         assert done.outcome is .Succeeded
         let read: DiskRead = read_finalized(done.session, 4096u64)?
         assert read.length == 18u64
@@ -140,10 +163,10 @@ priv fn total_so_far(index: u64) -> u64 {
 }
 
 test "a large body streams to disk in bounded chunks and reads back intact" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, StorageSink.File } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, nexus.storage.StorageSink.File } {
         let root: str = scratch("nexus-disk-large")?
         defer { let _ = (try std.sys.Fs.remove_tree(root.clone())).ok() }
-        let opened: nexus.storage.StorageResult = StorageSink.open(
+        let opened = file_open(
             disk_session(root.clone(), "large.bin", .Refuse),
         )
         let step: u64 = 8192u64
@@ -154,14 +177,14 @@ test "a large body streams to disk in bounded chunks and reads back intact" {
             let block: std.bytes.Bytes = std.bytes.Bytes.zeroed(step)
             block.set(0u64, i.to_u8())
             block.set(step - 1u64, i.to_u8())
-            let wrote: nexus.storage.StorageResult = StorageSink.write(
+            let wrote = file_write(
                 current, nexus.transport.BodyChunk.of(i, block),
             )
             assert wrote.outcome is .Succeeded
             current = wrote.session
             i = i + 1u64
         }
-        let done: nexus.storage.StorageResult = StorageSink.finalize(current)
+        let done = file_finalize(current)
         assert done.outcome is .Succeeded
         let read: DiskRead = read_finalized(done.session, 1048576u64)?
         assert read.length == step * rounds
@@ -173,17 +196,17 @@ test "a large body streams to disk in bounded chunks and reads back intact" {
 }
 
 test "an abandoned download leaves no file and no record" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, StorageSink.File } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, nexus.storage.StorageSink.File } {
         let root: str = scratch("nexus-disk-abort")?
         defer { let _ = (try std.sys.Fs.remove_tree(root.clone())).ok() }
-        let opened: nexus.storage.StorageResult = StorageSink.open(
+        let opened = file_open(
             disk_session(root.clone(), "abandoned.bin", .Refuse),
         )
-        let wrote: nexus.storage.StorageResult = StorageSink.write(
+        let wrote = file_write(
             opened.session, text_chunk(0u64, "half a file"),
         )
         assert wrote.outcome is .Succeeded
-        let stopped: nexus.storage.StorageResult = StorageSink.abort(wrote.session)
+        let stopped = file_abort(wrote.session)
         assert stopped.outcome is .Succeeded
         assert stopped.session.state is .Aborted
         assert DiskControl.entries() == 0u64
@@ -195,17 +218,17 @@ test "an abandoned download leaves no file and no record" {
 }
 
 test "an existing destination is refused by policy and left exactly as it was" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, StorageSink.File } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, nexus.storage.StorageSink.File } {
         let root: str = scratch("nexus-disk-refuse")?
         defer { let _ = (try std.sys.Fs.remove_tree(root.clone())).ok() }
         let path: DiskPath = resolve(disk_target(root.clone(), "kept.bin", .Refuse))?
         std.sys.Fs.write(path.final_path.clone(), std.bytes.of_str("original"))?
-        let refused: nexus.storage.StorageResult = StorageSink.open(
+        let refused = file_open(
             disk_session(root.clone(), "kept.bin", .Refuse),
         )
         assert refused.outcome is .InvalidDestination
         assert refused.session.state is .NotOpened
-        assert StorageResult.is_coherent(refused)
+        assert nexus.storage.StorageResult.is_coherent(refused)
         let .Some(error) = refused.error else { assert false }
         assert error.code is .Conflict
         assert DiskControl.entries() == 0u64
@@ -215,20 +238,20 @@ test "an existing destination is refused by policy and left exactly as it was" {
 }
 
 test "a replacing policy publishes over an existing file in one rename" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, StorageSink.File } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, nexus.storage.StorageSink.File } {
         let root: str = scratch("nexus-disk-replace")?
         defer { let _ = (try std.sys.Fs.remove_tree(root.clone())).ok() }
         let path: DiskPath = resolve(disk_target(root.clone(), "kept.bin", .Replace))?
         std.sys.Fs.write(path.final_path.clone(), std.bytes.of_str("the old body"))?
-        let opened: nexus.storage.StorageResult = StorageSink.open(
+        let opened = file_open(
             disk_session(root.clone(), "kept.bin", .Replace),
         )
         assert opened.outcome is .Succeeded
         assert std.sys.Fs.read_text(path.final_path.clone())? == "the old body"
-        let wrote: nexus.storage.StorageResult = StorageSink.write(
+        let wrote = file_write(
             opened.session, text_chunk(0u64, "the new body"),
         )
-        let done: nexus.storage.StorageResult = StorageSink.finalize(wrote.session)
+        let done = file_finalize(wrote.session)
         assert done.outcome is .Succeeded
         assert std.sys.Fs.read_text(path.final_path.clone())? == "the new body"
         assert !std.sys.Fs.exists(path.part_path.clone())?
@@ -236,11 +259,11 @@ test "a replacing policy publishes over an existing file in one rename" {
 }
 
 test "a destination directory that does not exist is refused, never created" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, StorageSink.File } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, nexus.storage.StorageSink.File } {
         let root: str = scratch("nexus-disk-missing-parent")?
         defer { let _ = (try std.sys.Fs.remove_tree(root.clone())).ok() }
         let absent: str = std.path.join(root.clone(), "not-created")
-        let refused: nexus.storage.StorageResult = StorageSink.open(
+        let refused = file_open(
             disk_session(absent.clone(), "payload.bin", .Refuse),
         )
         assert refused.outcome is .InvalidDestination
@@ -253,13 +276,13 @@ test "a destination directory that does not exist is refused, never created" {
 }
 
 test "an unsafe remote name is refused and nothing is created" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, StorageSink.File } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, nexus.storage.StorageSink.File } {
         let root: str = scratch("nexus-disk-unsafe-name")?
         defer { let _ = (try std.sys.Fs.remove_tree(root.clone())).ok() }
         let bad: [str; 5] = ["../escape.bin", "sub/escape.bin", "..", "CON", "nul.log"]
         let i: u64 = 0u64
         while i < bad.len() {
-            let refused: nexus.storage.StorageResult = StorageSink.open(
+            let refused = file_open(
                 disk_session(root.clone(), bad[i].clone(), .Refuse),
             )
             assert refused.outcome is .InvalidDestination
@@ -274,21 +297,21 @@ test "an unsafe remote name is refused and nothing is created" {
 }
 
 test "a promised length that did not arrive fails finalization and publishes nothing" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, StorageSink.File } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, nexus.storage.StorageSink.File } {
         let root: str = scratch("nexus-disk-length")?
         defer { let _ = (try std.sys.Fs.remove_tree(root.clone())).ok() }
-        let opened: nexus.storage.StorageResult = StorageSink.open(
+        let opened = file_open(
             disk_session(root.clone(), "promised.bin", .Refuse),
         )
         assert DiskControl.note_expected(opened.session, 100u64)
         assert DiskControl.expected(opened.session) is .Some
-        let wrote: nexus.storage.StorageResult = StorageSink.write(
+        let wrote = file_write(
             opened.session, text_chunk(0u64, "0123456789"),
         )
-        let done: nexus.storage.StorageResult = StorageSink.finalize(wrote.session)
+        let done = file_finalize(wrote.session)
         assert done.outcome is .FinalizeFailed
         assert done.session.state is .Failed
-        assert StorageResult.is_coherent(done)
+        assert nexus.storage.StorageResult.is_coherent(done)
         let .Some(error) = done.error else { assert false }
         assert error.code is .IntegrityMismatch
         assert DiskControl.entries() == 0u64
@@ -299,17 +322,17 @@ test "a promised length that did not arrive fails finalization and publishes not
 }
 
 test "a promised length that did arrive finalizes normally" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, StorageSink.File } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, nexus.storage.StorageSink.File } {
         let root: str = scratch("nexus-disk-length-ok")?
         defer { let _ = (try std.sys.Fs.remove_tree(root.clone())).ok() }
-        let opened: nexus.storage.StorageResult = StorageSink.open(
+        let opened = file_open(
             disk_session(root.clone(), "promised.bin", .Refuse),
         )
         assert DiskControl.note_expected(opened.session, 10u64)
-        let wrote: nexus.storage.StorageResult = StorageSink.write(
+        let wrote = file_write(
             opened.session, text_chunk(0u64, "0123456789"),
         )
-        let done: nexus.storage.StorageResult = StorageSink.finalize(wrote.session)
+        let done = file_finalize(wrote.session)
         assert done.outcome is .Succeeded
         assert DiskControl.expected(wrote.session) is .None
         let read: DiskRead = read_finalized(done.session, 4096u64)?
@@ -318,25 +341,25 @@ test "a promised length that did arrive finalizes normally" {
 }
 
 test "one destination is open once, and the second attempt is refused" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, StorageSink.File } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, nexus.storage.StorageSink.File } {
         let root: str = scratch("nexus-disk-double-open")?
         defer { let _ = (try std.sys.Fs.remove_tree(root.clone())).ok() }
-        let first: nexus.storage.StorageResult = StorageSink.open(
+        let first = file_open(
             disk_session(root.clone(), "once.bin", .Refuse),
         )
         assert first.outcome is .Succeeded
-        let second: nexus.storage.StorageResult = StorageSink.open(
+        let second = file_open(
             disk_session(root.clone(), "once.bin", .Refuse),
         )
         assert second.outcome is .Refused
         let .Some(error) = second.error else { assert false }
         assert error.code is .InvalidState
         assert DiskControl.entries() == 1u64
-        let wrote: nexus.storage.StorageResult = StorageSink.write(
+        let wrote = file_write(
             first.session, text_chunk(0u64, "still mine"),
         )
         assert wrote.outcome is .Succeeded
-        let done: nexus.storage.StorageResult = StorageSink.finalize(wrote.session)
+        let done = file_finalize(wrote.session)
         assert done.outcome is .Succeeded
         let published: DiskPath = destination(done.session)?
         assert std.sys.Fs.read_text(published.final_path.clone())? == "still mine"
@@ -344,20 +367,20 @@ test "one destination is open once, and the second attempt is refused" {
 }
 
 test "a staging file removed behind the backend's back fails the write" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, StorageSink.File } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, nexus.storage.StorageSink.File } {
         let root: str = scratch("nexus-disk-vanished")?
         defer { let _ = (try std.sys.Fs.remove_tree(root.clone())).ok() }
-        let opened: nexus.storage.StorageResult = StorageSink.open(
+        let opened = file_open(
             disk_session(root.clone(), "vanishes.bin", .Refuse),
         )
         let path: DiskPath = destination(opened.session)?
         std.sys.Fs.remove(path.part_path.clone())?
-        let wrote: nexus.storage.StorageResult = StorageSink.write(
+        let wrote = file_write(
             opened.session, text_chunk(0u64, "abc"),
         )
         assert wrote.outcome is .WriteFailed
         assert wrote.session.state is .Failed
-        assert StorageResult.is_coherent(wrote)
+        assert nexus.storage.StorageResult.is_coherent(wrote)
         let .Some(error) = wrote.error else { assert false }
         assert error.code is .NotFound
         assert DiskControl.entries() == 0u64
@@ -366,24 +389,24 @@ test "a staging file removed behind the backend's back fails the write" {
 }
 
 test "a finalized download accepts no further chunk and keeps its file" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, StorageSink.File } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, nexus.storage.StorageSink.File } {
         let root: str = scratch("nexus-disk-sealed")?
         defer { let _ = (try std.sys.Fs.remove_tree(root.clone())).ok() }
-        let opened: nexus.storage.StorageResult = StorageSink.open(
+        let opened = file_open(
             disk_session(root.clone(), "sealed.bin", .Refuse),
         )
-        let wrote: nexus.storage.StorageResult = StorageSink.write(
+        let wrote = file_write(
             opened.session, text_chunk(0u64, "complete"),
         )
-        let done: nexus.storage.StorageResult = StorageSink.finalize(wrote.session)
+        let done = file_finalize(wrote.session)
         assert done.outcome is .Succeeded
-        let late: nexus.storage.StorageResult = StorageSink.write(
+        let late = file_write(
             done.session, text_chunk(1u64, "too late"),
         )
         assert late.outcome is .Refused
         let .Some(error) = late.error else { assert false }
         assert error.code is .InvalidState
-        let again: nexus.storage.StorageResult = StorageSink.finalize(done.session)
+        let again = file_finalize(done.session)
         assert again.outcome is .Succeeded
         assert DiskControl.entries() == 0u64
         let published: DiskPath = destination(again.session)?
@@ -392,18 +415,18 @@ test "a finalized download accepts no further chunk and keeps its file" {
 }
 
 test "an aborted download cannot be finalized and its staging file is gone" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, StorageSink.File } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, nexus.storage.StorageSink.File } {
         let root: str = scratch("nexus-disk-abort-finalize")?
         defer { let _ = (try std.sys.Fs.remove_tree(root.clone())).ok() }
-        let opened: nexus.storage.StorageResult = StorageSink.open(
+        let opened = file_open(
             disk_session(root.clone(), "gone.bin", .Refuse),
         )
-        let wrote: nexus.storage.StorageResult = StorageSink.write(
+        let wrote = file_write(
             opened.session, text_chunk(0u64, "partial"),
         )
-        let stopped: nexus.storage.StorageResult = StorageSink.abort(wrote.session)
+        let stopped = file_abort(wrote.session)
         assert stopped.outcome is .Succeeded
-        let done: nexus.storage.StorageResult = StorageSink.finalize(stopped.session)
+        let done = file_finalize(stopped.session)
         assert done.outcome is .Refused
         let .Some(error) = done.error else { assert false }
         assert error.code is .InvalidState
@@ -414,7 +437,7 @@ test "an aborted download cannot be finalized and its staging file is gone" {
 }
 
 test "reading a destination that was never published is a read failure" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, StorageSink.File } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, nexus.storage.StorageSink.File } {
         let root: str = scratch("nexus-disk-read-missing")?
         defer { let _ = (try std.sys.Fs.remove_tree(root.clone())).ok() }
         let session: nexus.storage.StorageSession = disk_session(
@@ -436,20 +459,20 @@ test "reading a destination that was never published is a read failure" {
 }
 
 test "fifty open, write and abort cycles leave no record and no file behind" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, StorageSink.File } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, nexus.storage.StorageSink.File } {
         let root: str = scratch("nexus-disk-cycle")?
         defer { let _ = (try std.sys.Fs.remove_tree(root.clone())).ok() }
         let i: u64 = 0u64
         while i < 50u64 {
-            let opened: nexus.storage.StorageResult = StorageSink.open(
+            let opened = file_open(
                 disk_session(root.clone(), "cycle.bin", .Replace),
             )
             assert opened.outcome is .Succeeded
-            let wrote: nexus.storage.StorageResult = StorageSink.write(
+            let wrote = file_write(
                 opened.session, text_chunk(0u64, "cycle"),
             )
             assert wrote.outcome is .Succeeded
-            let stopped: nexus.storage.StorageResult = StorageSink.abort(wrote.session)
+            let stopped = file_abort(wrote.session)
             assert stopped.outcome is .Succeeded
             assert DiskControl.entries() == 0u64
             i = i + 1u64
@@ -476,13 +499,13 @@ test "the file layer makes an empty file, flushes it and publishes it" {
 }
 
 test "the storage contract refuses to finalize a download that wrote no bytes" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, StorageSink.File } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, nexus.storage.StorageSink.File } {
         let root: str = scratch("nexus-disk-empty-contract")?
         defer { let _ = (try std.sys.Fs.remove_tree(root.clone())).ok() }
-        let opened: nexus.storage.StorageResult = StorageSink.open(
+        let opened = file_open(
             disk_session(root.clone(), "empty.bin", .Refuse),
         )
-        let empty: nexus.storage.StorageResult = StorageSink.finalize(opened.session)
+        let empty = file_finalize(opened.session)
         assert empty.outcome is .Refused
         assert empty.session.state is .Opened
         let .Some(error) = empty.error else { assert false }
@@ -491,13 +514,13 @@ test "the storage contract refuses to finalize a download that wrote no bytes" {
         let path: DiskPath = destination(opened.session)?
         assert std.sys.Fs.exists(path.part_path.clone())?
         assert !std.sys.Fs.exists(path.final_path.clone())?
-        let stopped: nexus.storage.StorageResult = StorageSink.abort(opened.session)
+        let stopped = file_abort(opened.session)
         assert stopped.outcome is .Succeeded
     }
 }
 
 test "a directory that refuses writes is reported as a permission denial" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, StorageSink.File } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, nexus.storage.StorageSink.File } {
         let root: str = scratch("nexus-disk-denied")?
         defer { let _ = (try std.sys.Fs.remove_tree(root.clone())).ok() }
         if std.os.target_os() == 2u8 {
@@ -507,7 +530,7 @@ test "a directory that refuses writes is reported as a permission denial" {
         }
         let locked: str = std.path.join(root.clone(), "locked")
         std.sys.Fs.create_dir_mode(locked.clone(), 320u32)?
-        let attempt: nexus.storage.StorageResult = StorageSink.open(
+        let attempt = file_open(
             disk_session(locked.clone(), "payload.bin", .Refuse),
         )
         if attempt.outcome is .PermissionDenied {
@@ -520,7 +543,7 @@ test "a directory that refuses writes is reported as a permission denial" {
             // A runner whose account may write anyway (root in a container): the answer must then be
             // a real, coherent success that this test cleans up, never a silent refusal.
             assert attempt.outcome is .Succeeded
-            let stopped: nexus.storage.StorageResult = StorageSink.abort(attempt.session)
+            let stopped = file_abort(attempt.session)
             assert stopped.outcome is .Succeeded
         }
     }
