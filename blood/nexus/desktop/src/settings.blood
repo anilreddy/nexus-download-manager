@@ -335,15 +335,12 @@ pub fn Settings.save(s: Settings, path: str)
 
 /// The settings stored at `path`, on top of `fallback`.
 ///
-/// A missing file, an empty file and a file of nonsense all produce `fallback` rather than an error:
-/// the only thing a caller can do about an unreadable settings file is use the defaults, and saying so
-/// here is better than making every caller write the same `catch`.
-pub fn Settings.load(path: str, fallback: Settings) -> Settings needs { std.sys.Fs } {
-    let bytes: std.bytes.Bytes = try {
-        nexus.disk.read_bytes(path.clone(), 16384u64)?
-    } catch {
-        err => return fallback.clone(),
-    }
+/// An empty file produces `fallback` — there is nothing in it to override anything with. A file that
+/// cannot be read at all is an error the caller decides about: a settings pane can offer the defaults, a
+/// test can fail, and neither is guessed at here.
+pub fn Settings.load(path: str, fallback: Settings) -> Settings
+    needs { std.sys.Fs } fails { nexus.disk.DiskError } {
+    let bytes: std.bytes.Bytes = nexus.disk.read_bytes(path.clone(), 16384u64)?
     let text: str = std.text.from_utf8_lossy(bytes.view_of())
     if text.len == 0u64 {
         return fallback.clone()

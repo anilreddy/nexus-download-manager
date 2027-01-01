@@ -81,7 +81,15 @@ test "settings are persisted through the disk member and read back from the file
             }
         }
         assert saved
-        let loaded: Settings = Settings.load(path.clone(), Settings.defaults("/nowhere"))
+        let loaded: Settings = try {
+            Settings.load(path.clone(), Settings.defaults("/nowhere"))?
+        } catch {
+            err => {
+                let detail: str = nexus.disk.DiskError.text(err)
+                assert detail.len > 0u64
+                Settings.defaults("/nowhere")
+            }
+        }
         assert loaded.directory == "/tmp/nexus-downloads"
         assert loaded.max_concurrent == 3u64
         nexus.disk.remove_quiet(path.clone())
