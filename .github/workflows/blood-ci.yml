@@ -238,7 +238,12 @@ jobs:
           rm -rf "$scratch"; cp -a "$WORKSPACE_DIR" "$scratch"
           cd "$scratch"
           say "probe pkg add ui" "$(timeout 120 blood pkg add ui 2>&1 | tail -25; echo exit=$?)"
-          say "probe lock file" "$(ls -1 *.lock 2>&1; head -c 800 package.lock 2>/dev/null)"
+          cd "$WORKSPACE_DIR/nexus/audit"
+          say "probe add dry" "$(timeout 120 blood pkg add ui --dry-run 2>&1 | head -40; echo exit=$?)"
+          say "probe show ui" "$(blood pkg show ui 2>&1 | head -30)"
+          say "probe show sig a" "$(blood pkg show ui --sig 2>&1 | head -40)"
+          say "probe show sig b" "$(blood pkg show ui --sig 2>&1 | sed -n '41,90p')"
+          say "probe show tokens" "$(blood pkg show ui.tokens 2>&1 | head -16)"
 
       - name: Run the Blood checks
         shell: bash
