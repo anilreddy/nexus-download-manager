@@ -77,7 +77,7 @@ kind. Eight source files, six test files.
   accent, in both appearances — all of it asserted by tests. The metric is Rec. 601 luma, deliberately
   **not** a WCAG contrast ratio: that needs the sRGB transfer function raised to 2.4 and this
   workspace has no floating point, so claiming AA would be a claim no test in this repository makes.
-- **Type.** Five steps (28/20/14/13/11) with line heights held between 1.2 and 1.45 of their size and
+- **Type.** Five steps (28/20/14/13/11) with line heights held between 1.2 and 1.5 of their size and
   weights from 400 to 650 — a test walks the whole scale and fails if a step drifts.
 - **Spacing and shape.** A 4/8/12/16/24/32/48 scale, radii 6/10/14/pill, one hairline, a two-unit
   focus ring. Elevation is three levels with blur, offset and alpha, and even a dialog's shadow is

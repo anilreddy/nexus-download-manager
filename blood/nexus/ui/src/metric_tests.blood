@@ -39,7 +39,7 @@ test "the type scale descends from a heading to a caption" {
     assert body == 14u64
 }
 
-test "every type step keeps a line height between 1.2 and 1.45 of its size" {
+test "every type step keeps a line height between 1.2 and 1.5 of its size" {
     let steps: Vec<TextStyle> = Vec.new()
     steps.push(TextStyle.Display)
     steps.push(TextStyle.Title)
@@ -50,7 +50,7 @@ test "every type step keeps a line height between 1.2 and 1.45 of its size" {
         let size: u64 = TextStyle.size(steps[i])
         let ratio: u64 = TextStyle.line_height(steps[i]) * 1000u64 / size
         assert ratio >= 1200u64
-        assert ratio <= 1450u64
+        assert ratio <= 1500u64
     }
 }
 

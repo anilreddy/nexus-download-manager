@@ -110,7 +110,7 @@ pub fn TextStyle.size(s: TextStyle) -> u64 {
     }
 }
 
-/// The line height of `s`, in points. Every step keeps a ratio between 1.2 and 1.45, which is what
+/// The line height of `s`, in points. Every step keeps a ratio between 1.2 and 1.5, which is what
 /// stops a dense list from looking cramped and a heading from floating.
 pub fn TextStyle.line_height(s: TextStyle) -> u64 {
     match s {

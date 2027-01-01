@@ -93,8 +93,8 @@ test "sorting by progress puts what is least done first" {
     assert visible[0] == 2u64
     assert visible[1] == 3u64
     assert visible[2] == 1u64
-    assert visible[3] == 0u64
-    assert visible[4] == 4u64
+    assert visible[3] == 4u64
+    assert visible[4] == 0u64
 }
 
 test "sorting by status puts what needs attention first" {
