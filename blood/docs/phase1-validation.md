@@ -2,9 +2,11 @@
 
 ## 1. Toolchain
 
-`blood/workspace.blood` pins `toolchain: "0.0.28"`, the release the whole tree is written
-against. The release facts below come from `https://api.github.com/repos/anomalyco/blood/releases/latest`
-(published as release `503697782`):
+`blood/workspace.blood` pinned `toolchain: "0.0.28"` — the release Phase 1 was written and validated
+against — and has since moved to `toolchain: "0.0.30"` (Phase 2.30's toolchain bump, recorded in
+[`phase2-ci.md`](phase2-ci.md) §4a; the workspace passes `load`, `check`, `lint`, `test` and `build` on
+`0.0.30` on all three runners). The release facts below are Phase 1's, read at the time of that phase from
+`https://api.github.com/repos/anomalyco/blood/releases/latest` (published as release `503697782`):
 
 | Release asset (by platform, exactly as published) | Bytes |
 | --- | --- |
@@ -20,11 +22,11 @@ Host requirements from the project README, as they apply to this work: Linux x86
 2.27+, Clang 16+ and a Haswell/Zen-or-newer CPU (`BLOOD_CPU=generic` relaxes the CPU rule);
 macOS needs 15+ on Apple Silicon; Windows 10/11 x86-64 is experimental.
 
-`.github/workflows/blood-ci.yml` downloads `blood-0.0.28-linux-x86_64.tar.gz` and
-`SHA256SUMS.txt` from that release, verifies the archive against the release's own manifest
-(`sha256sum -c --ignore-missing`), installs the binary, and exposes the archive's bundled
-`std-store` through `BLOOD_STD_STORE`. A missing, unverifiable or unextractable toolchain fails the
-job; nothing is `continue-on-error`.
+`.github/workflows/blood-ci.yml` downloads `blood-<version>-linux-x86_64.tar.gz` and `SHA256SUMS.txt`
+from the pinned release (`0.0.28` when this phase ran, `0.0.30` since Phase 2.30), verifies the archive
+against the release's own manifest (`sha256sum -c --ignore-missing`), installs the binary, and exposes the
+archive's bundled `std-store` through `BLOOD_STD_STORE`. A missing, unverifiable or unextractable
+toolchain fails the job; nothing is `continue-on-error`.
 
 ## 2. What was executed, and where
 
@@ -40,7 +42,7 @@ record, and the run referenced in this document is the one this branch carries:
 
 | Step | Command | Result |
 | --- | --- | --- |
-| Toolchain | download, SHA-256 verify, unpack, `blood --version` | the pinned 0.0.28 banner |
+| Toolchain | download, SHA-256 verify, unpack, `blood --version` | the pinned 0.0.28 banner (this phase's run) |
 | Load | `blood load .` | workspace and standard library loaded |
 | Type-check | `blood check` | no refusals |
 | Lint | `blood lint` | no errors (advice only) |

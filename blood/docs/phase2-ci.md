@@ -14,14 +14,14 @@ adds none of them.
 
 | Runner | Platform | Release asset | Archive |
 | --- | --- | --- | --- |
-| `ubuntu-latest` | `linux` | `blood-0.0.28-linux-x86_64.tar.gz` | tar |
-| `windows-latest` | `windows` | `blood-0.0.28-windows-x86_64.zip` | zip |
-| `macos-latest` | `macos` | `blood-0.0.28-macos-arm64.tar.gz` | tar |
+| `ubuntu-latest` | `linux` | `blood-0.0.30-linux-x86_64.tar.gz` | tar |
+| `windows-latest` | `windows` | `blood-0.0.30-windows-x86_64.zip` | zip |
+| `macos-latest` | `macos` | `blood-0.0.30-macos-arm64.tar.gz` | tar |
 
 `fail-fast: false`, so one platform's failure never cancels another's run, and each job is named
 `Blood foundation · <os>` so a red run names the platform in the checks list before any log is opened.
 
-The toolchain is the same pinned version on every runner — `BLOOD_VERSION: "0.0.28"`, the version
+The toolchain is the same pinned version on every runner — `BLOOD_VERSION: "0.0.30"`, the version
 `blood/workspace.blood` declares — and every runner verifies its archive against the release's own
 `SHA256SUMS.txt` before the compiler is used.
 
@@ -99,6 +99,52 @@ What the three jobs reported, read from their own annotations rather than from a
 The three build stamps differ (`#de7e0ab5`, `#905363dd`, `#43475fb3`) because they are per-build
 identifiers of the same `0.0.28` release compiled for three targets; the *store vintage* is identical
 everywhere, which is what makes the precompiled standard library interchangeable across platforms.
+
+The table above is the Phase 2.20 run, on the toolchain that phase pinned. The pin moved to `0.0.30`
+in Phase 2.30 — see §4a.
+
+## 4a. The 0.0.30 toolchain bump (Phase 2.30)
+
+After Phase 2.30 landed, the pinned compiler moved from `0.0.28` to `0.0.30` in one change: the
+`toolchain` field of `blood/workspace.blood`, and `BLOOD_VERSION` plus the three asset names in the
+workflow. Nothing else in the workflow changed — same three runners, same commands, same annotations,
+same checksum verification, and no `continue-on-error` anywhere.
+
+| Fact | Value |
+| --- | --- |
+| Release | `v0.0.30`, published 2027-01-01, target `c28f09053cb2fdabfd3bd6ee6aa8222ad3614309` |
+| Assets used | `blood-0.0.30-{linux-x86_64,macos-arm64}.tar.gz`, `blood-0.0.30-windows-x86_64.zip` (same names and shapes as 0.0.28; `SHA256SUMS.txt` is verified per runner as before) |
+| `api-diff` | 0 removed, 0 changed, 0 added — no `std/` or `pkg/` signature change between 0.0.29 and 0.0.30 |
+| Toolchain floor | `OLDEST_CHECKOUT_PIN` is `0.0.30`, which the bumped workspace pin satisfies |
+
+What the release asked to watch for, and why it did not touch this workspace:
+
+- **Ownership.** 0.0.30 rejects rebinding a lent local while an inline slot borrow derived from it is
+  live, and rejects returning or storing a `view` formed from a lent local (`view_escapes`). The
+  workspace already takes ownership where it keeps a value — Phase 2.30's `PipelineRun.begin` and
+  `carried_failure` were written that way after the 0.0.28 run refused the borrowed forms — so no source
+  changed.
+- **`@sealed` and `impl` visibility (0.0.29).** The workspace declares no `@sealed` item and no `pub
+  impl`, and no `layer` operation carries a visibility modifier, so the stricter rules are satisfied as
+  written.
+- **New lints (0.0.29).** `multi_namespace_file`, `mixed_namespace_dir` and `omitted_default_field` pass
+  unchanged: every source file declares one namespace, every directory holds one namespace, and every
+  struct literal that has a defaulted field states it.
+- **AArch64 Clang floor (0.0.30).** Non-Windows AArch64 targets now need upstream Clang 18+ or Apple
+  Clang 17+. `macos-latest` satisfies it; Linux runs x86_64, which keeps the Clang 16+ floor.
+
+The bump's own run: [`53078928333`](https://github.com/anilreddy/nexus-download-manager/actions/runs/53078928333),
+green on all three jobs, with each job reporting its own compiler banner and test verdict:
+
+| Platform | Compiler | Standard library | Tests |
+| --- | --- | --- | --- |
+| ubuntu-latest | `blood 0.0.30 (#b47e811c)` | store vintage `#0a10e4f8` | `picked=582 executed=582 passed=582 failed=0 skipped=0 refused=0` |
+| windows-latest | `blood 0.0.30 (#29ac5249)` | store vintage `#0a10e4f8` | `picked=582 executed=582 passed=582 failed=0 skipped=0 refused=0` |
+| macos-latest | `blood 0.0.30 (#76630ce8)` | store vintage `#0a10e4f8` | `picked=582 executed=582 passed=582 failed=0 skipped=0 refused=0` |
+
+`load`, `check`, `lint`, `test`, the bootstrap (`provider=none`, `nexus: stopped`), the two
+byte-identical conformance runs and `build nexus.app.main` all passed on every runner, exactly as the
+matrix did on 0.0.28. No source file, no test and no other workflow changed to obtain it.
 
 ## 5a. Platform-specific issues found and fixed
 
