@@ -20,6 +20,13 @@ finalization work and are validated against real sockets and real files; the blo
 | CI | `.github/workflows/blood-ci.yml`: `load`, `check`, `lint`, `test`, `run nexus.app.main`, `run nexus.conformance.main` twice with a determinism diff, `build`, on ubuntu-latest, windows-latest, macos-latest |
 | Rust | untouched: `crates/`, `vendor/` and `Cargo.*` are unchanged by every Blood phase |
 
+**CI verdict on this branch** (`4d05fdc`, three runs of the matrix): `load`, `check`, `lint`,
+`test`, bootstrap, conformance ×2 with the determinism diff, and `build` all pass on
+ubuntu-latest, windows-latest and macos-latest; `blood test` reports
+`listed=0 picked=765 executed=765 passed=765 failed=0 skipped=0 refused=0`, and `blood lint` reports
+no findings above `advice` anywhere in the workspace. Green CI is *not* the decision — §9 explains
+what CI cannot see — but it is the evidence for every "verified" in this document.
+
 Test distribution, counted from the files (`grep -c '^test "'`): http 297, transport 95, core 73,
 disk 52, download 59, storage 42, wire 39, net 23, pipeline 23, runtime 21, session 16, engine 15,
 audit 10. `app` and `conformance` hold programs, not tests.
