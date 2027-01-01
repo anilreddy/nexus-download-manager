@@ -507,7 +507,7 @@ fn stream_range(
                         }
                     }
                 }
-                finalize_resume(plan, stored, written, total, sequence, kept, range)
+                return finalize_resume(plan, stored, written, total, sequence, kept, range)
             }
             .Failed { stream: next, error } => {
                 nexus.wire.ResponseStream.close(move next)
@@ -591,7 +591,7 @@ fn resume_completed(
         filename: .Some(plan.filename.clone()),
         progress: progress,
         chunks: chunks,
-        head: head,
+        head: head.clone(),
         storage: .None,
         error: .None,
         resumed_from: plan.stored,
@@ -688,7 +688,7 @@ fn plan_adopting(plan: ResumePlan, remote: Validators, total: Option<u64>) -> Re
         record_path: plan.record_path.clone(),
         stored: plan.stored,
         total: known,
-        validators: remote,
+        validators: remote.clone(),
         asked: plan.asked,
         restart: plan.restart,
     }

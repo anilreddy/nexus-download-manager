@@ -21,7 +21,15 @@ priv fn rs_listen() -> (std.os.Fd, u16) needs { std.sys.Net } fails { std.sys.Io
     let listener: std.os.Fd = std.sys.Net.listen(
         std.sys.SocketAddr.localhost(0u16), std.sys.ListenOptions { backlog: 8 },
     )?
-    let port: u16 = std.sys.Net.local_port(listener)?
+    let port: u16 = try {
+        let found: u16 = std.sys.Net.local_port(listener)?
+        found
+    } catch {
+        err => {
+            std.sys.Net.close_quiet(move listener)
+            fail err
+        }
+    }
     (listener, port)
 }
 
@@ -165,7 +173,7 @@ priv fn rs_begin(port: u16, path: str, room: str)
 priv fn rs_part(room: str, name: str) -> str fails { nexus.disk.DiskError } {
     let stated: nexus.storage.StorageTarget = nexus.storage.StorageTarget.of(
         nexus.http.Destination { directory: room.clone(), filename: .Some(name.clone()) },
-        name,
+        name.clone(),
         nexus.storage.OverwritePolicy.Refuse,
     )
     let resolved: nexus.disk.DiskPath = nexus.disk.resolve(stated)?
@@ -365,7 +373,10 @@ test "a record whose stored count disagrees with the partial is refused before a
                 assert FetchError.phase(error.clone()) is .Recover
                 assert FetchError.outcome(error) is .RecoveryRefused
             }
-            .Ready { .. } => assert false,
+            .Ready { connection, .. } => {
+                nexus.net.Connection.close(move connection)
+                assert false
+            }
         }
         // Nothing was truncated, nothing appended: the record is still there to look at.
         assert std.sys.Fs.stat(part.clone())?.len == 100u64

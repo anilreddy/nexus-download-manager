@@ -232,7 +232,7 @@ priv fn field_u64(line: str, key: str) -> u64 fails { RecoveryError } {
         .None => fail RecoveryError.Corrupt { detail: "a required field is not stated" },
         .Some(found) => found,
     }
-    digits_of(text)
+    digits_of(text)?
 }
 
 /// A text field that must be stated.
