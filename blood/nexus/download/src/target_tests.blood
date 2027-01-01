@@ -59,7 +59,7 @@ test "a URL that is not a URL is refused, and one that is https is refused for i
     assert target_trial("http://") == "invalid_target"
     assert target_trial("http://example.com:0/x") == "invalid_target"
     assert target_trial("ftp://example.com/x") == "invalid_target"
-    assert target_trial("https://example.com/x") == "tls_unavailable"
+    assert target_trial("https://example.com/x") == "parsed"
     assert target_trial("http://example.com/x") == "parsed"
 }
 

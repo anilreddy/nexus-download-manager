@@ -37,7 +37,7 @@ pub struct Target {
 /// file: the whole of this function is text.
 pub fn Target.parse(url: str) -> Target fails { FetchError } {
     let parsed: std.url.Url = try {
-        std.url.parse(url)?
+        std.url.parse(url.clone())?
     } catch {
         std.Malformed { .. } => fail FetchError.InvalidUrl {
             detail: "the URL is not a well-formed absolute URL",
@@ -85,13 +85,30 @@ pub fn unbracketed(host: str) -> str {
     host[1u64..n - 1u64].clone()
 }
 
+/// Whether `host` is an IPv6 literal, which a header must bracket again once it is not a URL.
+pub fn is_ipv6_literal(host: str) -> bool {
+    std.text.find_sub_in(host, 0u64, host.len, ":") != .None
+}
+
+/// `host` written for a header: bracketed when it is an IPv6 literal.
+pub fn header_host(host: str) -> str {
+    if !is_ipv6_literal(host.clone()) {
+        return host
+    }
+    let out: str = std.text.with_capacity(host.len + 2u64)
+    out.push("[")
+    out.push(host)
+    out.push("]")
+    out
+}
+
 /// The `Host` header this target states: the host, then the port when the URL named one.
 pub fn host_header(t: Target) -> str {
     match t.named_port {
-        .None => t.host.clone(),
+        .None => header_host(t.host.clone()),
         .Some(port) => {
-            let out: str = std.text.with_capacity(t.host.len + 8u64)
-            out.push(t.host)
+            let out: str = std.text.with_capacity(t.host.len + 10u64)
+            out.push(header_host(t.host.clone()))
             out.push(":")
             std.text.push_u64(mut out, port.to_u64())
             out
@@ -137,8 +154,8 @@ pub fn leaf_of(path: str) -> Option<str> {
 
 /// `host:port`, for diagnostics: the address the socket was asked to reach.
 pub fn authority(t: Target) -> str {
-    let out: str = std.text.with_capacity(t.host.len + 8u64)
-    out.push(t.host)
+    let out: str = std.text.with_capacity(t.host.len + 10u64)
+    out.push(header_host(t.host.clone()))
     out.push(":")
     std.text.push_u64(mut out, t.port.to_u64())
     out
