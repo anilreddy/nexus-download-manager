@@ -64,7 +64,7 @@ pub fn RangeRequest.is_possible(r: RangeRequest) -> bool {
 }
 
 /// What a `206` response says it carried: `bytes <from>-<to>/<total|*>`, all inclusive.
-@derive(std.Eq, Show)
+@derive(std.Eq, Copy, Show)
 pub struct ContentRange {
     /// The first byte the response carries.
     pub from: u64,
@@ -325,7 +325,7 @@ pub fn Validators.strong_etag(v: Validators) -> Option<str> {
         .None => .None,
         .Some(tag) => {
             if is_strong_etag(tag.clone()) {
-                .Some(tag)
+                .Some(tag.clone())
             } else {
                 .None
             }

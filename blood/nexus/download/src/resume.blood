@@ -317,7 +317,7 @@ fn resume_head(
                         return range_stopped(plan, failure, head)
                     }
                     .Ok { value } => {
-                        if !ContentRange.answers(value.clone(), plan.asked, plan.total) {
+                        if !ContentRange.answers(value, plan.asked, plan.total) {
                             nexus.wire.ResponseStream.close(move stream)
                             let failure: FetchError = FetchError.RangeRejected {
                                 detail: mismatch_detail(plan.asked, plan.total, value),
@@ -512,7 +512,9 @@ fn stream_range(
             .Failed { stream: next, error } => {
                 nexus.wire.ResponseStream.close(move next)
                 let failure: FetchError = FetchError.from_protocol(error)
-                resume_stopped(plan, failure, written, sequence, total, kept, range)
+                return resume_stopped(
+                    plan, failure, written, sequence, total, kept, range,
+                )
             }
         }
     }
@@ -634,7 +636,7 @@ fn resume_stopped(
             received: written, written: stored, expected: total,
         },
         chunks: chunks,
-        head: head,
+        head: head.clone(),
         storage: .None,
         error: .Some(FetchError.engine(failure)),
         resumed_from: plan.stored,

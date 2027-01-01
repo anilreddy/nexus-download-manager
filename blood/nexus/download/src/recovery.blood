@@ -132,8 +132,8 @@ pub fn RecoveryRecord.begin(
 ) -> RecoveryRecord {
     RecoveryRecord {
         url: url.clone(),
-        directory: directory,
-        filename: filename,
+        directory: directory.clone(),
+        filename: filename.clone(),
         total: total,
         stored: 0u64,
         etag: validators.etag.clone(),
