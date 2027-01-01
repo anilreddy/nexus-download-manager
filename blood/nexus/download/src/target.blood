@@ -93,7 +93,7 @@ pub fn is_ipv6_literal(host: str) -> bool {
 /// `host` written for a header: bracketed when it is an IPv6 literal.
 pub fn header_host(host: str) -> str {
     if !is_ipv6_literal(host.clone()) {
-        return host
+        return host.clone()
     }
     let out: str = std.text.with_capacity(host.len + 2u64)
     out.push("[")

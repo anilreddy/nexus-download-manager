@@ -76,15 +76,16 @@ priv fn dl_read_request(peer: std.os.Fd)
 /// Writes `bytes` to `peer`, half-closes and closes it: the shutdown a close-delimited body needs.
 priv fn dl_respond(move peer: std.os.Fd, bytes: [u8])
     needs { std.sys.Net } fails { std.sys.IoError } {
-    try {
+    let _ = try {
         std.sys.Net.send(peer, bytes)?
+        std.sys.Net.shutdown_write(peer)?
+        true
     } catch {
         err => {
             std.sys.Net.close_quiet(move peer)
             fail err
         }
     }
-    std.sys.Net.shutdown_write(peer)?
     std.sys.Net.close_quiet(move peer)
 }
 

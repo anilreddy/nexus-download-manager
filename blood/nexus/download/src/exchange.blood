@@ -265,7 +265,7 @@ fn stream_body(
                     answer.progress = Transfer {
                         received: received, written: written, expected: expected,
                     }
-                    answer.head = .Some(head)
+                    answer.head = .Some(head.clone())
                     answer.chunks = sequence
                     answer.storage = .Some(stored)
                     return answer
@@ -359,7 +359,7 @@ fn chosen_filename(target: Target, destination: nexus.http.Destination)
             if !nexus.core.is_safe_filename(stated.clone()) {
                 fail FetchError.UnsafeFilename { name: stated.clone() }
             }
-            stated
+            stated.clone()
         }
         .None => {
             match target.leaf {
