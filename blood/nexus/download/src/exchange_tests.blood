@@ -428,7 +428,9 @@ test "a port nothing listens on is a connection failure, not a file" {
 }
 
 test "https is refused before anything is dialled, with the reason stated" {
-    provide { std.sys.Net.Live, std.sys.Dns.Live, nexus.storage.StorageSink.File } {
+    provide {
+        std.sys.SystemFs, std.sys.Net.Live, std.sys.Dns.Live, nexus.storage.StorageSink.File,
+    } {
         let begun = begin(
             "https://example.com/secure.bin",
             nexus.http.Destination { directory: ".", filename: .None },
@@ -447,7 +449,9 @@ test "https is refused before anything is dialled, with the reason stated" {
 }
 
 test "a request that cannot name its file is refused before a socket is opened" {
-    provide { std.sys.Net.Live, std.sys.Dns.Live, nexus.storage.StorageSink.File } {
+    provide {
+        std.sys.SystemFs, std.sys.Net.Live, std.sys.Dns.Live, nexus.storage.StorageSink.File,
+    } {
         let blank = begin(
             "http://127.0.0.1:9/dir/",
             nexus.http.Destination { directory: "".clone(), filename: .None },
