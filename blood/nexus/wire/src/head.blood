@@ -23,6 +23,7 @@
 namespace nexus.wire;
 
 /// The protocol version a response announced. HTTP/0.9 and HTTP/2 are not versions of this layer.
+@derive(Copy)
 pub enum Version {
     Http10,
     Http11,
@@ -94,13 +95,13 @@ pub struct Headers {
 
 /// How many field lines arrived.
 pub fn Headers.len(h: Headers) -> u64 {
-    h.items.len
+    h.items.len()
 }
 
 /// The first value of `name`, matched without regard to ASCII case, or `.None`.
 pub fn Headers.get(h: Headers, name: str) -> Option<str> {
     let i: u64 = 0u64
-    while i < h.items.len {
+    while i < h.items.len() {
         if same_name(h.items[i].name.clone(), name.clone()) {
             return .Some(h.items[i].value.clone())
         }
@@ -113,7 +114,7 @@ pub fn Headers.get(h: Headers, name: str) -> Option<str> {
 pub fn Headers.count(h: Headers, name: str) -> u64 {
     let seen: u64 = 0u64
     let i: u64 = 0u64
-    while i < h.items.len {
+    while i < h.items.len() {
         if same_name(h.items[i].name.clone(), name.clone()) {
             seen = seen + 1u64
         }
@@ -126,7 +127,7 @@ pub fn Headers.count(h: Headers, name: str) -> u64 {
 pub fn Headers.all(h: Headers, name: str) -> Vec<str> {
     let found: Vec<str> = Vec.new<str>()
     let i: u64 = 0u64
-    while i < h.items.len {
+    while i < h.items.len() {
         if same_name(h.items[i].name.clone(), name.clone()) {
             found.push(h.items[i].value.clone())
         }
@@ -136,6 +137,7 @@ pub fn Headers.all(h: Headers, name: str) -> Vec<str> {
 }
 
 /// How the bytes after the head end. Decided once, when the head is parsed.
+@derive(Copy)
 pub enum Framing {
     /// No body at all: `1xx`, `204` and `304` never carry one.
     Empty,
@@ -273,8 +275,8 @@ pub fn parse_head(section: [u8], limits: Limits) -> Head fails { WireError } {
             detail: "head bytes, header count and chunk line must each be at least one",
         }
     }
-    if section.len > limits.max_head_bytes {
-        fail WireError.HeadTooLarge { limit: limits.max_head_bytes, seen: section.len }
+    if section.len() > limits.max_head_bytes {
+        fail WireError.HeadTooLarge { limit: limits.max_head_bytes, seen: section.len() }
     }
     let text: str = try {
         std.text.from_utf8_slice(section)?
@@ -282,7 +284,7 @@ pub fn parse_head(section: [u8], limits: Limits) -> Head fails { WireError } {
         err => fail WireError.Malformed { phase: .Head, detail: "the head is not valid UTF-8" },
     }
     let lines: Vec<str> = std.text.split(text, "\r\n")
-    if lines.len < 3u64 {
+    if lines.len() < 3u64 {
         fail WireError.Malformed {
             phase: .Head,
             detail: "the head has no status line and blank line",
@@ -311,7 +313,7 @@ struct StatusLine {
 /// `HTTP/1.1 200 OK` → the version, the code and the phrase, or one refusal.
 fn parse_status_line(line: str) -> StatusLine fails { WireError } {
     let parts: Vec<str> = std.text.splitn(line, " ", 3u64)
-    if parts.len < 2u64 {
+    if parts.len() < 2u64 {
         fail WireError.Malformed {
             phase: .StatusLine,
             detail: "the status line has no version, code and phrase separated by spaces",
@@ -334,7 +336,7 @@ fn parse_status_line(line: str) -> StatusLine fails { WireError } {
     if code < 100u16 {
         fail WireError.Malformed { phase: .StatusLine, detail: "the status code is below 100" }
     }
-    let reason: str = if parts.len == 3u64 { parts[2u64].clone() } else { "" }
+    let reason: str = if parts.len() == 3u64 { parts[2u64].clone() } else { "" }
     StatusLine { version: version, status: Status { code: code, reason: reason } }
 }
 
@@ -371,13 +373,16 @@ fn status_code_of(digits: str) -> u16 fails { WireError } {
 fn parse_fields(lines: Vec<str>, limits: Limits) -> Headers fails { WireError } {
     let items: Vec<Header> = Vec.new<Header>()
     let i: u64 = 1u64
-    while i < lines.len {
+    while i < lines.len() {
         let line: str = lines[i].clone()
         if line.len == 0u64 {
             return Headers { items: items }
         }
-        if items.len >= limits.max_headers {
-            fail WireError.TooManyHeaders { limit: limits.max_headers, seen: items.len + 1u64 }
+        if items.len() >= limits.max_headers {
+            fail WireError.TooManyHeaders {
+                limit: limits.max_headers,
+                seen: items.len() + 1u64,
+            }
         }
         items.push(parse_field_line(line.clone())?)
         i = i + 1u64
@@ -440,7 +445,7 @@ fn is_token_byte(b: u8) -> bool {
         return true
     }
     let at: u64 = 0u64
-    while at < TCHAR.len {
+    while at < TCHAR.len() {
         if TCHAR[at] == b {
             return true
         }
@@ -469,7 +474,7 @@ fn same_name(a: str, b: str) -> bool {
 fn content_length_of(headers: Headers) -> Option<u64> fails { WireError } {
     let seen: Option<u64> = .None
     let i: u64 = 0u64
-    while i < headers.items.len {
+    while i < headers.items.len() {
         if same_name(headers.items[i].name.clone(), "content-length") {
             let text: str = std.text.trim_matches(headers.items[i].value.clone(), " \t")
             let .Some(length) = decimal_of(text.clone()) else {
@@ -518,12 +523,12 @@ fn transfer_encoding_of(headers: Headers) -> Option<str> fails { WireError } {
     let joined: str = std.text.with_capacity(32u64)
     let any: bool = false
     let i: u64 = 0u64
-    while i < headers.items.len {
+    while i < headers.items.len() {
         if same_name(headers.items[i].name.clone(), "transfer-encoding") {
             let value: str = headers.items[i].value.clone()
             let tokens: Vec<str> = std.text.split(value, ",")
             let t: u64 = 0u64
-            while t < tokens.len {
+            while t < tokens.len() {
                 let token: str = std.text.ascii_lower_str(
                     std.text.trim_matches(tokens[t].clone(), " \t"),
                 )
@@ -551,22 +556,24 @@ fn decide_framing(status: Status, length: Option<u64>, coding: Option<str>)
     if Status.body_forbidden(status) {
         return Framing.Empty
     }
-    match coding {
-        .Some(tokens) => {
-            if tokens != "chunked" {
-                fail WireError.UnsupportedTransferEncoding { value: tokens }
-            }
-            let .None = length else {
-                fail WireError.ConflictingFraming {
-                    detail: "Transfer-Encoding and Content-Length arrived together",
-                }
-            }
-            Framing.Chunked
+    let tokens: str = match coding {
+        .Some(view) => view.to_owned(),
+        .None => "",
+    }
+    if tokens.len > 0u64 {
+        if tokens != "chunked" {
+            fail WireError.UnsupportedTransferEncoding { value: tokens }
         }
-        .None => match length {
-            .Some(bytes) => Framing.Length { length: bytes },
-            .None => Framing.CloseDelimited,
-        },
+        let .None = length else {
+            fail WireError.ConflictingFraming {
+                detail: "Transfer-Encoding and Content-Length arrived together",
+            }
+        }
+        return Framing.Chunked
+    }
+    match length {
+        .Some(bytes) => Framing.Length { length: bytes },
+        .None => Framing.CloseDelimited,
     }
 }
 

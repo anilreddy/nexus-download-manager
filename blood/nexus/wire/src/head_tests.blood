@@ -98,7 +98,7 @@ test "a repeated field keeps every value in the order it arrived" {
         nexus.wire.Limits.standard(),
     )?
     let values: Vec<str> = nexus.wire.Head.all(head, "cache-control")
-    assert values.len == 2u64
+    assert values.len() == 2u64
     assert values[0u64].clone() == "no-store"
     assert values[1u64].clone() == "max-age=0"
     assert value_of(head, "cache-control") == "no-store"
