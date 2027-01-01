@@ -27,7 +27,7 @@ pub fn Endpoint.parse(host: str, port: u16) -> Endpoint fails { nexus.net.NetErr
         fail nexus.net.NetError.InvalidEndpoint {
             host: host.clone(),
             port,
-            reason: "port 0 is not a destination".clone(),
+            reason: "port 0 is not a destination",
         }
     }
     // The rejection is carried as a value, so the arm that raises it is the only one that needs the

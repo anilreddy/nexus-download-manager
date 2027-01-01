@@ -53,7 +53,7 @@ test "every mapped failure keeps the operating system's own name and text" {
 
 test "a peer that closed is a category of its own, with no OS text to give" {
     let closed: nexus.net.NetError =
-        nexus.net.NetError.PeerClosed { address: "host:80".clone() }
+        nexus.net.NetError.PeerClosed { address: "host:80" }
     assert nexus.net.NetError.category(closed) == "closed"
     assert nexus.net.NetError.detail(closed) == ""
     assert nexus.net.NetError.text(closed) == "closed: host:80"
@@ -61,16 +61,16 @@ test "a peer that closed is a category of its own, with no OS text to give" {
 
 test "the resolver's answers map to a missing name or an invalid one" {
     let missing: nexus.net.NetError = nexus.net.NetError.from_dns(
-        "nexus.invalid", 80u16, .NotFound { host: "nexus.invalid".clone() },
+        "nexus.invalid", 80u16, .NotFound { host: "nexus.invalid" },
     )
     assert nexus.net.NetError.category(missing) == "dns"
     assert nexus.net.NetError.detail(missing) == "host not found"
     let invalid: nexus.net.NetError = nexus.net.NetError.from_dns(
-        "bad name", 80u16, .InvalidHost { host: "bad name".clone() },
+        "bad name", 80u16, .InvalidHost { host: "bad name" },
     )
     assert nexus.net.NetError.category(invalid) == "invalid_endpoint"
     let platform: nexus.net.NetError = nexus.net.NetError.from_dns(
-        "nexus.test", 80u16, .Platform { host: "nexus.test".clone(), code: -2i32 },
+        "nexus.test", 80u16, .Platform { host: "nexus.test", code: -2i32 },
     )
     assert nexus.net.NetError.category(platform) == "dns"
     assert nexus.net.NetError.detail(platform).len > 0u64

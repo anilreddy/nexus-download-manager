@@ -19,9 +19,9 @@ pub enum FailurePhase {
 /// Stable snake_case text for `phase`: `connect`, `send` or `receive`.
 pub fn FailurePhase.as_str(phase: FailurePhase) -> str {
     match phase {
-        .Connect => "connect".clone(),
-        .Send => "send".clone(),
-        .Receive => "receive".clone(),
+        .Connect => "connect",
+        .Send => "send",
+        .Receive => "receive",
     }
 }
 
@@ -63,16 +63,16 @@ pub enum NetError {
 /// A stable snake_case category for logs, metrics and tests: one word per failure family.
 pub fn NetError.category(e: NetError) -> str {
     match e {
-        .InvalidEndpoint { .. } => "invalid_endpoint".clone(),
-        .DnsFailed { .. } => "dns".clone(),
-        .Refused { .. } => "refused".clone(),
-        .Timeout { .. } => "timeout".clone(),
-        .Reset { .. } => "reset".clone(),
-        .Unreachable { .. } => "unreachable".clone(),
-        .SendFailed { .. } => "send".clone(),
-        .ReceiveFailed { .. } => "receive".clone(),
-        .PeerClosed { .. } => "closed".clone(),
-        .Unknown { .. } => "unknown".clone(),
+        .InvalidEndpoint { .. } => "invalid_endpoint",
+        .DnsFailed { .. } => "dns",
+        .Refused { .. } => "refused",
+        .Timeout { .. } => "timeout",
+        .Reset { .. } => "reset",
+        .Unreachable { .. } => "unreachable",
+        .SendFailed { .. } => "send",
+        .ReceiveFailed { .. } => "receive",
+        .PeerClosed { .. } => "closed",
+        .Unknown { .. } => "unknown",
     }
 }
 
@@ -104,7 +104,7 @@ pub fn NetError.detail(e: NetError) -> str {
         .Unreachable { detail, .. } => detail.clone(),
         .SendFailed { detail, .. } => detail.clone(),
         .ReceiveFailed { detail, .. } => detail.clone(),
-        .PeerClosed { .. } => "".clone(),
+        .PeerClosed { .. } => "",
         .Unknown { detail, .. } => detail.clone(),
     }
 }
@@ -145,7 +145,7 @@ pub fn NetError.errno_text(err: std.sys.IoError) -> str {
         .NotDir => errno_label(std.os.ENOTDIR),
         .IsDir => errno_label(std.os.EISDIR),
         .NotEmpty => errno_label(std.os.ENOTEMPTY),
-        .UnexpectedEof => "UnexpectedEof".clone(),
+        .UnexpectedEof => "UnexpectedEof",
     }
 }
 
@@ -189,23 +189,23 @@ pub fn NetError.from_dns(host: str, port: u16, err: std.sys.DnsError) -> NetErro
         .InvalidHost { .. } => NetError.InvalidEndpoint {
             host: host.clone(),
             port,
-            reason: "the resolver rejected the host name".clone(),
+            reason: "the resolver rejected the host name",
         },
         .NotFound { .. } => NetError.DnsFailed {
             host: host.clone(),
-            reason: "host not found".clone(),
+            reason: "host not found",
         },
         .TemporaryFailure { .. } => NetError.DnsFailed {
             host: host.clone(),
-            reason: "resolver temporary failure".clone(),
+            reason: "resolver temporary failure",
         },
         .ServerFailure { .. } => NetError.DnsFailed {
             host: host.clone(),
-            reason: "resolver server failure".clone(),
+            reason: "resolver server failure",
         },
         .OutOfMemory { .. } => NetError.DnsFailed {
             host: host.clone(),
-            reason: "resolver out of memory".clone(),
+            reason: "resolver out of memory",
         },
         .Platform { code, .. } => NetError.DnsFailed {
             host: host.clone(),
@@ -251,7 +251,7 @@ pub fn errno_label(code: i32) -> str {
 
 /// `resolver error <code>`: the raw `EAI_*`/Winsock number the platform reported.
 pub fn resolver_code_text(code: i32) -> str {
-    let out: str = "resolver error ".clone()
+    let out: str = "resolver error "
     out.push_i64(code.to_i64())
     out
 }

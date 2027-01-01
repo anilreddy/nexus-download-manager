@@ -84,7 +84,7 @@ pub fn Connection.recv_some(c: Connection, mut into: std.bytes.Bytes, max_bytes:
     if max_bytes == 0u64 {
         fail nexus.net.NetError.ReceiveFailed {
             address: c.address.clone(),
-            detail: "a read capped at zero bytes cannot report progress".clone(),
+            detail: "a read capped at zero bytes cannot report progress",
         }
     }
     let landed: u64 = try {
@@ -130,7 +130,7 @@ priv fn connect_to(host: str, port: u16, deadline: std.Option<std.os.Timespec>) 
     if addrs.len() == 0u64 {
         fail nexus.net.NetError.DnsFailed {
             host: host.clone(),
-            reason: "the resolver answered with no address".clone(),
+            reason: "the resolver answered with no address",
         }
     }
     let at: u64 = 0u64
@@ -147,7 +147,7 @@ priv fn connect_to(host: str, port: u16, deadline: std.Option<std.os.Timespec>) 
     let .Some(err) = last else {
         fail nexus.net.NetError.Unknown {
             address: text,
-            detail: "no address was attempted".clone(),
+            detail: "no address was attempted",
         }
     }
     fail err
@@ -203,7 +203,7 @@ priv fn resolve_name(host: str, port: u16) -> std.Vec<std.sys.SocketAddr>
     let .Ok { value } = addresses else {
         fail nexus.net.NetError.DnsFailed {
             host: host.clone(),
-            reason: "the resolver answered with a value that is not an address".clone(),
+            reason: "the resolver answered with a value that is not an address",
         }
     }
     value

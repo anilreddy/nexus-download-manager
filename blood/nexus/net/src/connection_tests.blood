@@ -19,7 +19,7 @@ priv fn open_category(host: str, port: u16) -> str
         let endpoint: nexus.net.Endpoint = nexus.net.Endpoint.parse(host, port)?
         let c: nexus.net.Connection = nexus.net.Connection.open(endpoint)?
         nexus.net.Connection.close(move c)
-        "accepted".clone()
+        "accepted"
     } catch {
         err => nexus.net.NetError.category(err)
     }

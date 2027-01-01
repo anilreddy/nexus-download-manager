@@ -19,7 +19,7 @@ priv fn repeat(ch: str, n: u64) -> str {
 priv fn parse_category(host: str, port: u16) -> str {
     try {
         let _ = nexus.net.Endpoint.parse(host, port)?
-        "accepted".clone()
+        "accepted"
     } catch {
         err => nexus.net.NetError.category(err)
     }
