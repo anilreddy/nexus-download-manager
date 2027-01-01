@@ -8,7 +8,7 @@
 /// `target_tests.blood`, where no socket is needed to see them.
 ///
 /// Nothing here touches the public internet: the server is this process, on the loopback interface.
-namespace nexus.zzdownload;
+namespace nexus.download;
 
 /// The directory a test stores into: `<host temp>/<name>`, empty, removed when the test ends.
 priv fn dl_room(name: str) -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {

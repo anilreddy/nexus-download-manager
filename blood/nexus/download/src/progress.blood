@@ -1,5 +1,5 @@
 /// What a transfer has stored, which is the only progress a download manager may report.
-namespace nexus.zzdownload;
+namespace nexus.download;
 
 /// The accounting of one exchange, kept as three numbers that cannot disagree.
 ///

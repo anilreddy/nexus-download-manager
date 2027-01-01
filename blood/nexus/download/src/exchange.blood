@@ -1,5 +1,5 @@
 /// One exchange: the request written, the response read, the body stored, the file published.
-namespace nexus.zzdownload;
+namespace nexus.download;
 
 /// Everything a begun exchange still needs when its response arrives.
 ///
@@ -215,7 +215,7 @@ fn open_and_stream(
         let answer: DownloadResult = stopped(
             plan,
             FetchError.StorageOpen {
-                outcome: nexus.storage.StorageOutcome.as_str(accepted.outcome.clone()),
+                outcome: nexus.storage.StorageOutcome.as_str(accepted.outcome),
                 detail: carried(accepted.error.clone()),
             },
         )
@@ -256,9 +256,7 @@ fn stream_body(
                     let answer: DownloadResult = stopped(
                         plan,
                         FetchError.StorageWrite {
-                            outcome: nexus.storage.StorageOutcome.as_str(
-                                stored.outcome.clone(),
-                            ),
+                            outcome: nexus.storage.StorageOutcome.as_str(stored.outcome),
                             detail: carried(stored.error.clone()),
                         },
                     )
@@ -310,7 +308,7 @@ fn stream_body(
                     let answer: DownloadResult = stopped(
                         plan,
                         FetchError.StorageFinalize {
-                            outcome: nexus.storage.StorageOutcome.as_str(done.outcome.clone()),
+                            outcome: nexus.storage.StorageOutcome.as_str(done.outcome),
                             detail: carried(done.error.clone()),
                         },
                     )

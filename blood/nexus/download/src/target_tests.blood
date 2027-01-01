@@ -2,7 +2,7 @@
 ///
 /// Every assertion here is text or arithmetic, so it holds identically on Linux, Windows and macOS. The
 /// exchange's own behaviour is in `exchange_tests.blood`, against a real loopback server.
-namespace nexus.zzdownload;
+namespace nexus.download;
 
 /// What `Target.parse` answers for `url`: the code it reports, or `"parsed"`.
 priv fn target_trial(url: str) -> str {
