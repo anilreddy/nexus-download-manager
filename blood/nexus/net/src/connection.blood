@@ -34,7 +34,7 @@ pub linear struct Connection {
 /// timeout allows. [[Connection.open_with_timeout]] is the same operation with a bound.
 pub fn Connection.open(endpoint: Endpoint) -> Connection
     needs { std.sys.Dns, std.sys.Net } fails { nexus.net.NetError } {
-    connect_to(endpoint.host, endpoint.port, std.Option.None)
+    connect_to(endpoint.host, endpoint.port, std.Option.None)?
 }
 
 /// Resolves `endpoint` and dials it under a deadline.
@@ -45,7 +45,7 @@ pub fn Connection.open(endpoint: Endpoint) -> Connection
 /// deadline for a *transfer* is a policy for the download, not for a socket.
 pub fn Connection.open_with_timeout(endpoint: Endpoint, timeout: std.os.Timespec) -> Connection
     needs { std.sys.Dns, std.sys.Net } fails { nexus.net.NetError } {
-    connect_to(endpoint.host, endpoint.port, std.Option.Some(timeout))
+    connect_to(endpoint.host, endpoint.port, std.Option.Some(timeout))?
 }
 
 /// The destination this connection reached, as `host:port` text.
@@ -140,7 +140,7 @@ priv fn connect_to(host: str, port: u16, deadline: std.Option<std.os.Timespec>) 
             try_connect(addrs[at], deadline, text)
         match outcome {
             .Ok { value } => return nexus.net.Connection { address: text.clone(), fd: value },
-            .Err { value } => last = std.Option.Some(value),
+            .Err { error } => last = std.Option.Some(error),
         }
         at = at + 1u64
     }
@@ -161,7 +161,7 @@ priv fn try_connect(
         std.Result.Ok { value: std.sys.Net.connect(address, deadline)? }
     } catch {
         err => std.Result.Err {
-            value: nexus.net.NetError.from_io(nexus.net.FailurePhase.Connect, text, err),
+            error: nexus.net.NetError.from_io(nexus.net.FailurePhase.Connect, text, err),
         },
     }
 }
@@ -176,10 +176,11 @@ priv fn resolve(host: str, port: u16) -> std.Vec<std.sys.SocketAddr>
     let literal: std.Result<std.sys.SocketAddr, std.Malformed> = try {
         std.Result.Ok { value: std.sys.SocketAddr.parse_ip(host, port)? }
     } catch {
-        err => std.Result.Err { value: err },
+        err => std.Result.Err { error: err },
     }
     let .Ok { value } = literal else {
-        return resolve_name(host, port)
+        let named: std.Vec<std.sys.SocketAddr> = resolve_name(host, port)?
+        return named
     }
     let single: std.Vec<std.sys.SocketAddr> = Vec.with_capacity(1u64)
     single.push(value)
@@ -197,7 +198,7 @@ priv fn resolve_name(host: str, port: u16) -> std.Vec<std.sys.SocketAddr>
     let addresses: std.Result<std.Vec<std.sys.SocketAddr>, std.Malformed> = try {
         std.Result.Ok { value: std.sys.SocketAddr.from_dns(names, port)? }
     } catch {
-        err => std.Result.Err { value: err },
+        err => std.Result.Err { error: err },
     }
     let .Ok { value } = addresses else {
         fail nexus.net.NetError.DnsFailed {
