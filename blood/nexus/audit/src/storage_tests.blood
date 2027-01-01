@@ -49,11 +49,15 @@ test "a streamed part file is closed, then renamed into its final name" {
         let part: str = std.path.join(root, "payload.part")
         let final: str = std.path.join(root, "payload.bin")
 
-        // A download writes into `.part` as chunks arrive, without staging the whole body.
+        // A download writes into `.part` as chunks arrive, without staging the whole body. The
+        // descriptor is linear, so a failed write closes it on the way out instead of leaking it.
         let fd: std.os.Fd = std.sys.Fs.open(part, std.sys.OpenHow.ReadWriteCreate)?
-        std.sys.Fs.write_all(fd, b"PART-A")?
-        std.sys.Fs.write_all(fd, b"PART-B")?
-        let written: u64 = std.sys.Fs.size(fd)?
+        let written: u64 = {
+            errdefer std.sys.Fs.close_quiet(move fd)
+            std.sys.Fs.write_all(fd, b"PART-A")?
+            std.sys.Fs.write_all(fd, b"PART-B")?
+            std.sys.Fs.size(fd)?
+        }
         std.sys.Fs.close(move fd)?
         assert written == 12u64
 
