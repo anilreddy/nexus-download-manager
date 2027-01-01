@@ -1,5 +1,6 @@
 namespace nexus.tls;
 
-test "a local path dependency is reachable" {
-    assert tls.probe_answer() == 42u64
+test "the vendored TLS package is reachable from a member dependency" {
+    let store: tls.TrustStore = tls.TrustStore.new()
+    assert store.len() == 0u64
 }

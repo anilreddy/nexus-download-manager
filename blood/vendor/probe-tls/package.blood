@@ -1,5 +1,0 @@
-/// Throwaway probe: does a local `.Path` dependency avoid the `blood pkg lock` gate?
-Package {
-    name: "tls"
-    caps: []
-}

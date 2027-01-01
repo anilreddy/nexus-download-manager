@@ -1,4 +1,0 @@
-/// Throwaway probe surface.
-namespace tls;
-
-pub fn probe_answer() -> u64 { 42u64 }

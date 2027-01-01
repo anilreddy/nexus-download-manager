@@ -52,7 +52,7 @@ Workspace {
         "nexus/audit",
         "nexus/net",
         "nexus/tls",
-        "vendor/probe-tls",
+        "vendor/blood-tls",
     ]
     toolchain: "0.0.30"
 }
