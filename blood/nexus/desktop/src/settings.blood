@@ -343,7 +343,7 @@ pub fn Settings.load(path: str, fallback: Settings) -> Settings
     let bytes: std.bytes.Bytes = nexus.disk.read_bytes(path.clone(), 16384u64)?
     let text: str = std.text.from_utf8_lossy(bytes.view_of())
     if text.len == 0u64 {
-        return fallback
+        return fallback.clone()
     }
     Settings.parse(text, fallback)
 }
