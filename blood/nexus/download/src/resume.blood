@@ -112,6 +112,23 @@ fn dial_resume(
     let part_path: str = resolved.part_path.clone()
     let final_path: str = resolved.final_path.clone()
     let record_path: str = std.path.join(directory.clone(), record_name(filename.clone()))
+    if policy is .Refuse {
+        // The policy is enforced here because the publish step is a rename, and a rename over a
+        // file the caller told us to refuse would replace it without saying so.
+        let standing: bool = try {
+            let found: bool = nexus.disk.exists(final_path.clone())?
+            found
+        } catch {
+            err => fail FetchError.StorageOpen {
+                outcome: "disk_refused", detail: nexus.disk.DiskError.text(err),
+            },
+        }
+        if standing {
+            fail FetchError.InvalidDestination {
+                detail: "the destination holds a file the policy refuses to replace",
+            }
+        }
+    }
     let on_disk: Option<u64> = try {
         let found: Option<u64> = partial_size(part_path.clone())?
         found
@@ -139,6 +156,12 @@ fn dial_resume(
             }
         }
         .Some(record) => {
+            if record.url != target.url {
+                let problem: RecoveryError = RecoveryError.Corrupt {
+                    detail: "the record belongs to a different URL than the one asked for",
+                }
+                fail recovery_failure(problem)
+            }
             let record_file: str = record.filename.clone()
             if record_file != filename {
                 let problem: RecoveryError = RecoveryError.Corrupt {
@@ -301,6 +324,18 @@ fn resume_head(
                             }
                             return range_stopped(plan, failure, head)
                         }
+                        let remote: Validators = validators_of(head.clone())
+                        let verdict: Identity = Validators.compare(
+                            plan.validators.clone(), remote.clone(),
+                        )
+                        if verdict is .Changed {
+                            nexus.wire.ResponseStream.close(move stream)
+                            let failure: FetchError = FetchError.Recovery {
+                                code: "resource_changed",
+                                detail: changed_detail(plan.validators.clone(), remote),
+                            }
+                            return range_stopped(plan, failure, head)
+                        }
                         let total: Option<u64> = value.total
                         stream_range(move stream, head, plan, total, .Some(value))
                     }
@@ -339,20 +374,7 @@ fn begin_from_zero(
     head: nexus.wire.Head,
     plan: ResumePlan,
 ) -> DownloadResult needs { std.sys.Fs, std.sys.Net } {
-    let cleared: bool = try {
-        nexus.disk.create_empty(plan.part_path.clone())?
-        discard(plan.record_path.clone())
-        true
-    } catch {
-        err => false,
-    }
-    if !cleared {
-        nexus.wire.ResponseStream.close(move stream)
-        let failure: FetchError = FetchError.StorageOpen {
-            outcome: "disk_refused", detail: "the partial file could not be cleared",
-        }
-        return resume_stopped(plan, failure, 0u64, 0u64, .None, .Some(head), .None)
-    }
+    discard(plan.record_path.clone())
     let expected: Option<u64> = nexus.wire.Head.expected(head)
     let restarting: ResumePlan = restarting_plan(plan)
     stream_range(move stream, head, restarting, expected, .None)
@@ -390,12 +412,37 @@ fn stream_range(
     total: Option<u64>,
     range: Option<ContentRange>,
 ) -> DownloadResult needs { std.sys.Fs, std.sys.Net } {
+    let plan: ResumePlan = plan_adopting(plan, validators_of(head.clone()), total)
     let from: u64 = plan.stored
     let window: std.bytes.Bytes = std.bytes.Bytes.with_capacity(plan.window)
     let current: nexus.wire.ResponseStream = stream
     let kept: Option<nexus.wire.Head> = .Some(head)
     let written: u64 = 0u64
     let sequence: u64 = 0u64
+    if from == 0u64 {
+        // A body written from zero starts a new file: whatever partial was there described a
+        // resource this response is not, so it is removed rather than appended to.
+        let prepared: std.Result<bool, nexus.disk.DiskError> = try {
+            let present: bool = nexus.disk.exists(plan.part_path.clone())?
+            if present {
+                nexus.disk.remove_quiet(plan.part_path.clone())
+            }
+            nexus.disk.create_empty(plan.part_path.clone())?
+            std.Result.Ok { value: true }
+        } catch {
+            err => std.Result.Err { error: err },
+        }
+        match prepared {
+            .Ok { .. } => (),
+            .Err { error } => {
+                nexus.wire.ResponseStream.close(move current)
+                let failure: FetchError = FetchError.StorageOpen {
+                    outcome: "disk_refused", detail: nexus.disk.DiskError.text(error),
+                }
+                return resume_stopped(plan, failure, 0u64, 0u64, .None, kept, .None)
+            }
+        }
+    }
     loop {
         window.clear()
         match nexus.wire.ResponseStream.next(move current, mut window, plan.window) {
@@ -609,6 +656,59 @@ fn resumed_message(name: str, progress: Transfer, from: u64) -> str {
     std.text.push_u64(mut out, progress.written)
     out.push(" bytes in ")
     out.push(name)
+    out
+}
+
+/// The validators a response head states, exactly as sent.
+fn validators_of(head: nexus.wire.Head) -> Validators {
+    Validators {
+        etag: nexus.wire.Head.get(head.clone(), "etag"),
+        last_modified: nexus.wire.Head.get(head, "last-modified"),
+    }
+}
+
+/// The plan as the response forces it to be: the validators and the total the head just stated.
+///
+/// The record keeps these, not the values an earlier exchange wrote, because they are the ones a later
+/// `If-Range` must carry for the bytes on disk to be provably the same resource's.
+fn plan_adopting(plan: ResumePlan, remote: Validators, total: Option<u64>) -> ResumePlan {
+    let known: Option<u64> = match total {
+        .None => plan.total,
+        .Some(stated) => .Some(stated),
+    }
+    ResumePlan {
+        target: plan.target.clone(),
+        directory: plan.directory.clone(),
+        filename: plan.filename.clone(),
+        policy: plan.policy,
+        limits: plan.limits,
+        window: plan.window,
+        part_path: plan.part_path.clone(),
+        final_path: plan.final_path.clone(),
+        record_path: plan.record_path.clone(),
+        stored: plan.stored,
+        total: known,
+        validators: remote,
+        asked: plan.asked,
+        restart: plan.restart,
+    }
+}
+
+/// Why appending would splice two versions of a file together.
+fn changed_detail(stored: Validators, remote: Validators) -> str {
+    let out: str = std.text.with_capacity(160u64)
+    match stored.etag {
+        .None => out.push("the modification date changed: "),
+        .Some(tag) => {
+            out.push("the entity tag changed from ")
+            out.push(tag)
+            out.push(" to ")
+        }
+    }
+    match remote.etag {
+        .None => out.push("none"),
+        .Some(tag) => out.push(tag),
+    }
     out
 }
 

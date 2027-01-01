@@ -403,6 +403,8 @@ pub fn store(r: RecoveryRecord, path: str)
     let text: str = RecoveryRecord.encode(r)
     let bytes: std.bytes.Bytes = std.bytes.Bytes.from_vec(std.bytes.of_str(text))
     try {
+        // `create_empty` is `CreateNew`: a record left by an earlier exchange is replaced.
+        nexus.disk.remove_quiet(path.clone())
         nexus.disk.create_empty(path.clone())?
         let _ = nexus.disk.append_bytes(path.clone(), bytes.view_of())?
     } catch {

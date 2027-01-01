@@ -89,6 +89,17 @@ pub enum RangeError {
     AfterTotal { from: u64, total: u64 },
 }
 
+/// A stable snake_case name for the failure, for logs and tests.
+pub fn RangeError.code(e: RangeError) -> str {
+    match e {
+        .Missing => "missing",
+        .NotBytes { .. } => "not_bytes",
+        .Malformed { .. } => "malformed",
+        .PastTotal { .. } => "past_total",
+        .AfterTotal { .. } => "after_total",
+    }
+}
+
 /// One line for a caller's log, rendered from the failure.
 pub fn RangeError.text(e: RangeError) -> str {
     match e {
@@ -192,6 +203,21 @@ pub fn ContentRange.parse(text: str) -> ContentRange fails { RangeError } {
         }
     }
     ContentRange { from: from, to: to, total: total }
+}
+
+/// The header value a range like `c` is written as: `bytes <from>-<to>/<total|*>`.
+pub fn ContentRange.text(c: ContentRange) -> str {
+    let out: str = std.text.with_capacity(48u64)
+    out.push("bytes ")
+    std.text.push_u64(mut out, c.from)
+    out.push("-")
+    std.text.push_u64(mut out, c.to)
+    out.push("/")
+    match c.total {
+        .None => out.push("*"),
+        .Some(total) => std.text.push_u64(mut out, total),
+    }
+    out
 }
 
 /// How many bytes the range carries.
