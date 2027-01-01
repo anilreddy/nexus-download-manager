@@ -10,7 +10,7 @@ top: a `Range` request for the bytes that are missing, a `Content-Range` respons
 offset that was asked for, an `If-Range` guard that makes the server itself refuse to splice two versions
 of a resource, and a small text record beside the partial file that says which resource those bytes came
 from. Three files are added to `nexus.download` — `range.blood`, `recovery.blood` and `resume.blood` —
-and three test files, for 40 tests of which 7 interrupt a real loopback download and continue it.
+and three test files, for 33 tests of which 7 interrupt a real loopback download and continue it.
 
 ## 1. What was already there, and what it could not do
 
