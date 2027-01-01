@@ -143,6 +143,10 @@ error, or a database.
   API, the lifecycle it inherits unchanged, byte accounting, overwrite policy, and what memory cannot be.
 - [`phase2-pipeline.md`](phase2-pipeline.md) — Phase 2.30: the simulated download pipeline — its flow, its
   eleven categories, the failure handling, the finalize/abort guarantees, its 23 tests and its limits.
+- [`blood-capability-audit.md`](blood-capability-audit.md) — Phase 2.31: what Blood 0.0.30 can actually
+  do — ten proofs of sockets, DNS, chunked reads, files, paths, threads and deadlines, green on all three
+  platforms; the HTTP/TLS capability that stays partial, the blockers for real HTTPS, and the sequence
+  the next phase may build on.
 
 ## Invariants this phase keeps
 
