@@ -361,7 +361,8 @@ fn chosen_filename(target: Target, destination: nexus.http.Destination)
             stated.clone()
         }
         .None => {
-            match target.leaf {
+            let leaf: Option<str> = target.leaf.clone()
+            match leaf {
                 .None => fail FetchError.InvalidDestination {
                     detail: "the URL suggests no file name and the request states none",
                 },
