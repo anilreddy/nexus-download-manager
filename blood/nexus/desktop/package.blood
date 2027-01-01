@@ -35,6 +35,6 @@ Package {
         Dep { name: "nexus.http", caps: [] },
         Dep { name: "nexus.storage", caps: [] },
         Dep { name: "nexus.ui", caps: [] },
-        Dep { name: "nexus.wire", caps: [] },
+        Dep { name: "nexus.wire", caps: [.Net] },
     ]
 }
