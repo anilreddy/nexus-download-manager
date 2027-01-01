@@ -150,6 +150,11 @@ error, or a database.
 - [`phase2-tcp-networking.md`](phase2-tcp-networking.md) — Phase 2.32: the first real networking — a
   linear TCP connection, its validated destination, its failure vocabulary and its 23 tests, green on
   Linux, Windows and macOS, with no HTTP, no TLS and no simulated socket.
+- [`phase2-tls-foundation.md`](phase2-tls-foundation.md) — Phase 2.33: TLS and HTTPS measured, five
+  probes on three runners, and the finding that 0.0.30 cannot supply a TLS implementation this project
+  may safely integrate — the dependency model admits only workspace members, the pure-Blood stack
+  carries 21 known certificate-path false accepts, and the AWS-LC backend needs unsandboxed native code
+  and third-party prebuilt binaries; no TLS shipped, no placeholder, and the next step named.
 
 ## Invariants this phase keeps
 
