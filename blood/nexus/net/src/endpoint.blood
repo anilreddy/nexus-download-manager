@@ -30,10 +30,17 @@ pub fn Endpoint.parse(host: str, port: u16) -> Endpoint fails { nexus.net.NetErr
             reason: "port 0 is not a destination".clone(),
         }
     }
-    try {
+    // The rejection is carried as a value, so the arm that raises it is the only one that needs the
+    // resolver's own error type; `err` is inferred from the one call that can fail here.
+    let rejection: std.Option<std.sys.DnsError> = try {
         std.sys.dns_validate_host(host)?
+        std.Option.None
     } catch {
-        err: std.sys.DnsError => fail nexus.net.NetError.from_dns(host, port, err),
+        err => std.Option.Some(err),
+    }
+    match rejection {
+        .None => (),
+        .Some { value } => fail nexus.net.NetError.from_dns(host, port, value),
     }
     nexus.net.Endpoint { host: host.clone(), port }
 }

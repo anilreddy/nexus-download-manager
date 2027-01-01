@@ -65,9 +65,7 @@ pub fn Connection.send_all(c: Connection, bytes: [u8])
     try {
         std.sys.Net.send(c.fd, bytes)?
     } catch {
-        err: std.sys.IoError => fail nexus.net.NetError.from_io(
-            nexus.net.FailurePhase.Send, c.address, err,
-        ),
+        err => fail nexus.net.NetError.from_io(nexus.net.FailurePhase.Send, c.address, err),
     }
 }
 
@@ -92,9 +90,7 @@ pub fn Connection.recv_some(c: Connection, mut into: std.bytes.Bytes, max_bytes:
     let landed: u64 = try {
         std.sys.Net.recv_upto(c.fd, mut into, max_bytes)?
     } catch {
-        err: std.sys.IoError => fail nexus.net.NetError.from_io(
-            nexus.net.FailurePhase.Receive, c.address, err,
-        ),
+        err => fail nexus.net.NetError.from_io(nexus.net.FailurePhase.Receive, c.address, err),
     }
     if landed == 0u64 {
         fail nexus.net.NetError.PeerClosed { address: c.address.clone() }
@@ -111,9 +107,7 @@ pub fn Connection.shutdown_write(c: Connection)
     try {
         std.sys.Net.shutdown_write(c.fd)?
     } catch {
-        err: std.sys.IoError => fail nexus.net.NetError.from_io(
-            nexus.net.FailurePhase.Send, c.address, err,
-        ),
+        err => fail nexus.net.NetError.from_io(nexus.net.FailurePhase.Send, c.address, err),
     }
 }
 
@@ -166,7 +160,7 @@ priv fn try_connect(
     try {
         std.Result.Ok { value: std.sys.Net.connect(address, deadline)? }
     } catch {
-        err: std.sys.IoError => std.Result.Err {
+        err => std.Result.Err {
             value: nexus.net.NetError.from_io(nexus.net.FailurePhase.Connect, text, err),
         },
     }
@@ -179,16 +173,16 @@ priv fn try_connect(
 /// through `std.sys.Dns`, whose refusal is mapped by [[NetError.from_dns]].
 priv fn resolve(host: str, port: u16) -> std.Vec<std.sys.SocketAddr>
     needs { std.sys.Dns } fails { nexus.net.NetError } {
-    let literal: std.Option<std.sys.SocketAddr> = try {
-        std.Option.Some(std.sys.SocketAddr.parse_ip(host, port)?)
+    let literal: std.Result<std.sys.SocketAddr, std.Malformed> = try {
+        std.Result.Ok { value: std.sys.SocketAddr.parse_ip(host, port)? }
     } catch {
-        err: std.Malformed => std.Option<std.sys.SocketAddr>.None,
+        err => std.Result.Err { value: err },
     }
-    let .Some(one) = literal else {
+    let .Ok { value } = literal else {
         return resolve_name(host, port)
     }
     let single: std.Vec<std.sys.SocketAddr> = Vec.with_capacity(1u64)
-    single.push(one)
+    single.push(value)
     single
 }
 
@@ -198,14 +192,18 @@ priv fn resolve_name(host: str, port: u16) -> std.Vec<std.sys.SocketAddr>
     let names: Vec<str> = try {
         std.sys.Dns.resolve(host)?
     } catch {
-        err: std.sys.DnsError => fail nexus.net.NetError.from_dns(host, port, err),
+        err => fail nexus.net.NetError.from_dns(host, port, err),
     }
-    try {
-        std.sys.SocketAddr.from_dns(names, port)?
+    let addresses: std.Result<std.Vec<std.sys.SocketAddr>, std.Malformed> = try {
+        std.Result.Ok { value: std.sys.SocketAddr.from_dns(names, port)? }
     } catch {
-        err: std.Malformed => fail nexus.net.NetError.DnsFailed {
+        err => std.Result.Err { value: err },
+    }
+    let .Ok { value } = addresses else {
+        fail nexus.net.NetError.DnsFailed {
             host: host.clone(),
             reason: "the resolver answered with a value that is not an address".clone(),
-        },
+        }
     }
+    value
 }
