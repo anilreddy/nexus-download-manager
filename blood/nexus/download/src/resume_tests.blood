@@ -189,6 +189,7 @@ priv fn rs_text(path: str) -> str needs { std.sys.Fs } {
         found
     } catch {
         std.sys.IoError { .. } => "",
+        std.Malformed { .. } => "",
     }
     answer
 }
