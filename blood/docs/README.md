@@ -166,6 +166,12 @@ error, or a database.
   own outcomes, the file as the counter of record, and 52 tests (48 of them against the host's
   filesystem) green on Linux, Windows and macOS, plus an explicit list of what is still unsupported:
   no resume, no ranges, no free-space precheck, no directory sync, no cross-process lock.
+- [`phase2-http-download.md`](phase2-http-download.md) — Phase 2.36: the first real end-to-end
+  download — a URL and a destination in, a validated and published file out, through a real TCP
+  connection, the 2.34 response stream and the 2.35 disk backend; the twelve-step pipeline, the status
+  and redirect rules, progress counted in stored bytes, fourteen outcomes, twenty-six tests (fourteen
+  of them against a loopback server) green on Linux, Windows and macOS, and an explicit list of what it
+  does not prove: no TLS, no redirect following, no resume, no ranges, no remote host measured.
 
 ## Invariants this phase keeps
 

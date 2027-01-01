@@ -1,10 +1,11 @@
 /// Real exchanges: a loopback server, a real socket, a real file on the host's own filesystem.
 ///
 /// Every test here binds a listener on `127.0.0.1` at an ephemeral port, calls `begin` — which dials and
-/// writes the request — accepts the peer, reads the request the client actually wrote, answers with the
-/// response the test wants, and only then calls `finish`. That order is the only order one blocking
-/// thread can play both parts in, and it is also what makes the assertions honest: the request bytes are
-/// checked as they arrived, and the file is read back from disk afterwards.
+/// writes the request — accepts the peer, answers with the response the test wants, and only then calls
+/// `finish`. That order is the only order one blocking thread can play both parts in, and it is what
+/// makes the assertions honest: the response really crosses a socket, and the file is read back from
+/// disk afterwards. The request bytes themselves are asserted against a golden text in
+/// `target_tests.blood`, where no socket is needed to see them.
 ///
 /// Nothing here touches the public internet: the server is this process, on the loopback interface.
 namespace nexus.download;
@@ -15,11 +16,6 @@ priv fn dl_room(name: str) -> str needs { std.sys.Env, std.sys.Fs } fails { std.
     std.sys.Fs.remove_tree(room)?
     std.sys.Fs.make_dir_all(room)?
     room
-}
-
-/// Whether `needle` appears in `haystack`, all of `haystack` searched.
-priv fn dl_contains(haystack: str, needle: str) -> bool {
-    std.text.find_sub_in(haystack, 0u64, haystack.len, needle) != .None
 }
 
 /// A loopback listener at an ephemeral port: its descriptor and its port.
@@ -70,32 +66,6 @@ priv fn dl_url(port: u16, path: str) -> str {
     out
 }
 
-/// Reads the request the client wrote, up to its blank line, as text.
-///
-/// It cannot fail: the request is evidence for a test, not part of the download, and a socket that
-/// stops answering here leaves the whole text read so far — which is what the assertions then judge.
-priv fn dl_read_request(peer: std.os.Fd) -> str needs { std.sys.Net } {
-    let got: std.bytes.Bytes = std.bytes.Bytes.with_capacity(512u64)
-    let done: bool = false
-    while !done {
-        let arrived: u64 = try {
-            let n: u64 = std.sys.Net.recv_upto(peer, mut got, 512u64)?
-            n
-        } catch {
-            _ => 0u64,
-        }
-        if arrived == 0u64 {
-            done = true
-        } else {
-            let text: str = std.text.from_utf8_lossy(got.view_of())
-            if dl_contains(text, "\r\n\r\n") {
-                done = true
-            }
-        }
-    }
-    std.text.from_utf8_lossy(got.view_of())
-}
-
 /// Writes `bytes` to `peer`, half-closes and closes it: the shutdown a close-delimited body needs.
 priv fn dl_respond(move peer: std.os.Fd, bytes: [u8])
     needs { std.sys.Net } fails { std.sys.IoError } {
@@ -112,33 +82,32 @@ priv fn dl_respond(move peer: std.os.Fd, bytes: [u8])
     std.sys.Net.close_quiet(move peer)
 }
 
-/// Serves `bytes` on `listener` and gives back the request the client wrote.
+/// Serves `bytes` on `listener`: accepts the peer, answers it, and consumes both descriptors.
 priv fn dl_serve(move listener: std.os.Fd, bytes: [u8])
-    -> std.Result<str, std.sys.IoError> needs { std.sys.Net } {
+    -> std.Result<bool, std.sys.IoError> needs { std.sys.Net } {
     try {
         let peer: std.os.Fd = dl_accept_and_close(listener)?
-        let asked: str = dl_read_request(peer)
         dl_respond(move peer, bytes)?
-        std.Result.Ok { value: asked }
+        std.Result.Ok { value: true }
     } catch {
         err => std.Result.Err { error: err },
     }
 }
 
-/// The request the client wrote, or `""` when the server side itself failed — a case the download's own
-/// result reports, so a test never needs a second assertion to see it.
-priv fn dl_kept(move listener: std.os.Fd, bytes: [u8]) -> str needs { std.sys.Net } {
+/// Whether the server half of a test did its part; a false answer shows up as the download failing the
+/// assertion that follows, which is the failure a reader wants to see.
+priv fn dl_served(move listener: std.os.Fd, bytes: [u8]) -> bool needs { std.sys.Net } {
     match dl_serve(listener, bytes) {
-        .Ok { value } => value,
-        .Err { .. } => "".clone(),
+        .Ok { .. } => true,
+        .Err { .. } => false,
     }
 }
 
-/// [[dl_kept]] for a response written as text.
-priv fn dl_kept_text(move listener: std.os.Fd, response: str) -> str
+/// [[dl_served]] for a response written as text.
+priv fn dl_served_text(move listener: std.os.Fd, response: str) -> bool
     needs { std.sys.Net } {
-    let bytes: std.bytes.Bytes = std.bytes.Bytes.from_vec(std.bytes.of_str(response.clone()))
-    dl_kept(listener, bytes.view_of())
+    let bytes: std.bytes.Bytes = std.bytes.Bytes.from_vec(std.bytes.of_str(response))
+    dl_served(listener, bytes.view_of())
 }
 
 /// Begins a download of `path` into `room`, and answers the begun exchange.
@@ -163,7 +132,7 @@ priv fn dl_body_response(body: str) -> str {
     out
 }
 
-test "a small download lands as a real file, and the request is the one this phase writes" {
+test "a small download lands as a real file with the bytes the server sent" {
     provide {
         std.sys.SystemFs, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Dns.Live,
         nexus.storage.StorageSink.File,
@@ -172,16 +141,7 @@ test "a small download lands as a real file, and the request is the one this pha
         defer { let _ = (try std.sys.Fs.remove_tree(room.clone())).ok() }
         let (listener, port) = dl_listen()?
         let begun = dl_begin(port, "/payload.bin", room.clone())
-        let asked: str = dl_kept_text(listener, dl_body_response("hello, disk"))
-
-        assert dl_contains(asked, "GET /payload.bin HTTP/1.1\r\n")
-        assert dl_contains(asked, "\r\nConnection: close\r\n")
-        assert dl_contains(asked, "\r\nUser-Agent: nexus/0.0.30\r\n")
-        assert dl_contains(asked, "\r\nAccept-Encoding: identity\r\n")
-        let host_line: str = std.text.with_capacity(32u64)
-        host_line.push("Host: 127.0.0.1:")
-        std.text.push_u64(mut host_line, port.to_u64())
-        assert dl_contains(asked, host_line)
+        assert dl_served_text(listener, dl_body_response("hello, disk"))
 
         let done: DownloadResult = finish(begun)
         assert done.outcome is .Completed
@@ -217,7 +177,7 @@ test "binary content reaches the file byte for byte" {
         std.bytes.Bytes.push_bytes(mut wire_bytes, payload.view_of())
         let (listener, port) = dl_listen()?
         let begun = dl_begin(port, "/all-bytes.bin", room.clone())
-        let _ = dl_kept(listener, wire_bytes.view_of())
+        assert dl_served(listener, wire_bytes.view_of())
 
         let done: DownloadResult = finish(begun)
         assert done.outcome is .Completed
@@ -258,7 +218,7 @@ test "a large body streams in many pieces and the file is the whole of it" {
         }
         let (listener, port) = dl_listen()?
         let begun = dl_begin(port, "/large.bin", room.clone())
-        let _ = dl_kept_text(listener, dl_body_response(body))
+        assert dl_served_text(listener, dl_body_response(body))
 
         let done: DownloadResult = finish(begun)
         assert done.outcome is .Completed
@@ -282,7 +242,7 @@ test "a chunked response is decoded by the wire and stored by the disk" {
         response.push("5\r\nhello\r\n6\r\n, disk\r\n0\r\n\r\n")
         let (listener, port) = dl_listen()?
         let begun = dl_begin(port, "/chunked.bin", room.clone())
-        let _ = dl_kept_text(listener, response)
+        assert dl_served_text(listener, response)
 
         let done: DownloadResult = finish(begun)
         assert done.outcome is .Completed
@@ -303,7 +263,7 @@ test "a body of unknown length is stored until the peer closes" {
         let response: str = "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nno promise here"
         let (listener, port) = dl_listen()?
         let begun = dl_begin(port, "/stream.bin", room.clone())
-        let _ = dl_kept_text(listener, response)
+        assert dl_served_text(listener, response)
 
         let done: DownloadResult = finish(begun)
         assert done.outcome is .Completed
@@ -325,7 +285,7 @@ test "a zero-byte body is reported as empty, and no file is claimed" {
         let response: str = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"
         let (listener, port) = dl_listen()?
         let begun = dl_begin(port, "/empty.bin", room.clone())
-        let _ = dl_kept_text(listener, response)
+        assert dl_served_text(listener, response)
 
         let done: DownloadResult = finish(begun)
         assert done.outcome is .EmptyBody
@@ -347,7 +307,7 @@ test "an unsuccessful status is a rejection, never a completed download" {
         let response: str = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n"
         let (listener, port) = dl_listen()?
         let begun = dl_begin(port, "/absent.bin", room.clone())
-        let _ = dl_kept_text(listener, response)
+        assert dl_served_text(listener, response)
 
         let done: DownloadResult = finish(begun)
         assert done.outcome is .StatusRejected
@@ -371,7 +331,7 @@ test "a redirect is refused explicitly rather than followed" {
         response.push("Location: http://example.com/elsewhere\r\nContent-Length: 0\r\n\r\n")
         let (listener, port) = dl_listen()?
         let begun = dl_begin(port, "/moved.bin", room.clone())
-        let _ = dl_kept_text(listener, response)
+        assert dl_served_text(listener, response)
 
         let done: DownloadResult = finish(begun)
         assert done.outcome is .RedirectNotFollowed
@@ -391,7 +351,7 @@ test "a peer that closes before the promised length is an incomplete body, not a
         let response: str = "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n0123456789"
         let (listener, port) = dl_listen()?
         let begun = dl_begin(port, "/cut.bin", room.clone())
-        let _ = dl_kept_text(listener, response)
+        assert dl_served_text(listener, response)
 
         let done: DownloadResult = finish(begun)
         assert done.outcome is .ResponseFailed
@@ -413,7 +373,7 @@ test "a destination that cannot be opened is refused before a byte is stored" {
         let absent: str = std.path.join(room.clone(), "not-created")
         let (listener, port) = dl_listen()?
         let begun = dl_begin(port, "/payload.bin", absent.clone())
-        let _ = dl_kept_text(listener, dl_body_response("hello"))
+        assert dl_served_text(listener, dl_body_response("hello"))
 
         let done: DownloadResult = finish(begun)
         assert done.outcome is .StorageOpenFailed
@@ -501,7 +461,7 @@ test "the declared length wins over bytes the server sends after it" {
         let response: str = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nexacttrailing noise"
         let (listener, port) = dl_listen()?
         let begun = dl_begin(port, "/declared.bin", room.clone())
-        let _ = dl_kept_text(listener, response)
+        assert dl_served_text(listener, response)
 
         let done: DownloadResult = finish(begun)
         assert done.outcome is .Completed
