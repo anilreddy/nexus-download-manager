@@ -155,20 +155,24 @@ test "closing a connection finishes the peer's read, and many cycles leak no des
         let round: u64 = 0u64
         while round < 32u64 {
             let endpoint: nexus.net.Endpoint = nexus.net.Endpoint.parse("127.0.0.1", port)?
-            let client: nexus.net.Connection = nexus.net.Connection.open(endpoint)?
-            errdefer nexus.net.Connection.close(move client)
-            let peer: std.os.Fd = std.sys.Net.accept(listener)?
-            errdefer std.sys.Net.close_quiet(move peer)
-            nexus.net.Connection.send_all(client, b"x")?
-            nexus.net.Connection.close(move client)
+
+            // The client is opened, written to and closed inside this block, so the FIN is on the wire
+            // before the peer below is read. The `defer` is what consumes the connection on a path that
+            // fails after opening it: a `?` cannot strand the descriptor.
+            let peer: std.os.Fd = {
+                let client: nexus.net.Connection = nexus.net.Connection.open(endpoint)?
+                defer nexus.net.Connection.close(move client)
+                nexus.net.Connection.send_all(client, b"x")?
+                std.sys.Net.accept(listener)?
+            }
+            defer std.sys.Net.close_quiet(move peer)
 
             // The peer reads what was sent and then a clean end-of-file: the close released the
-            // descriptor and put a FIN on the wire, rather than leaking the socket.
+            // descriptor and finished the stream, rather than leaking the socket.
             let body: std.bytes.Bytes = std.bytes.Bytes.new()
             assert std.sys.Net.recv_upto(peer, mut body, 8u64)? == 1u64
             assert body.view_of().eq(b"x")
             assert std.sys.Net.recv_upto(peer, mut body, 8u64)? == 0u64
-            std.sys.Net.close_quiet(move peer)
             round = round + 1u64
         }
     }
