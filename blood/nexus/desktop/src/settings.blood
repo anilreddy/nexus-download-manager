@@ -265,7 +265,7 @@ pub fn value_of(found: Vec<Line>, key: str, fallback: str) -> str {
 pub fn number_of(found: Vec<Line>, key: str, fallback: u64) -> u64 {
     let text: str = value_of(found, key, "")
     if text.len == 0u64 {
-        return fallback
+        return fallback.clone()
     }
     let parsed: std.Result<u64, str> = try {
         let value: u64 = std.num.parse_u64(text.clone())?
@@ -335,11 +335,11 @@ pub fn Settings.load(path: str, fallback: Settings) -> Settings needs { std.sys.
     let bytes: std.bytes.Bytes = try {
         nexus.disk.read_bytes(path.clone(), 16384u64)?
     } catch {
-        err => return fallback,
+        err => return fallback.clone(),
     }
     let text: str = std.text.from_utf8_lossy(bytes.view_of())
     if text.len == 0u64 {
-        return fallback
+        return fallback.clone()
     }
     Settings.parse(text, fallback)
 }
