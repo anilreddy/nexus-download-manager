@@ -255,10 +255,17 @@ pub fn Settings.parse(text: str, fallback: Settings) -> Settings {
 pub fn value_of(found: Vec<Line>, key: str, fallback: str) -> str {
     for i in 0..found.len() {
         if found[i].key == key {
-            return found[i].value.clone()
+            return value_at(found, i)
         }
     }
     fallback.clone()
+}
+
+/// The value of the line at `i`, as an owned copy.
+///
+/// A separate function so the copy is inside a call rather than inside the caller's loop.
+priv fn value_at(found: Vec<Line>, i: u64) -> str {
+    found[i].value.clone()
 }
 
 /// The number `key` has in `found`, or `fallback` when it is absent or not a number.

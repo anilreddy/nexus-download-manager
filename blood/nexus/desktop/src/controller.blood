@@ -226,6 +226,30 @@ pub fn Controller.add(c: Controller, url: str) -> Added {
     Added.Queued { id: id, controller: next }
 }
 
+/// `e` with a different status, copied field by field.
+///
+/// A separate function on purpose: the copy happens once per call, not once per field inside whatever
+/// loop the caller is running, which is the difference between a list that redraws and a list that
+/// allocates its way through a redraw.
+priv fn with_status(e: Entry, status: nexus.ui.Status) -> Entry {
+    Entry {
+        id: e.id,
+        url: e.url.clone(),
+        directory: e.directory.clone(),
+        filename: e.filename.clone(),
+        status: status,
+        written: e.written,
+        expected: e.expected,
+        error: e.error,
+        order: e.order,
+    }
+}
+
+/// The staging path of `e`, built once per call rather than inside a loop.
+priv fn partial_of(e: Entry) -> str {
+    partial_path(e.directory.clone(), e.filename.clone())
+}
+
 /// The index of `id` in the queue, or the queue's length when it is not there.
 priv fn index_of(c: Controller, id: u64) -> u64 {
     for i in 0..c.entries.len() {
@@ -487,17 +511,7 @@ pub fn Controller.stop_all(c: Controller) -> ShutDown {
         let entry: Entry = copy_of(c.entries[i])
         if entry.status is .Downloading {
             stopped = stopped + 1u64
-            rebuilt.push(Entry {
-                id: entry.id,
-                url: entry.url.clone(),
-                directory: entry.directory.clone(),
-                filename: entry.filename.clone(),
-                status: nexus.ui.Status.Paused,
-                written: entry.written,
-                expected: entry.expected,
-                error: entry.error,
-                order: entry.order,
-            })
+            rebuilt.push(with_status(entry, nexus.ui.Status.Paused))
         } else {
             rebuilt.push(entry)
         }
@@ -523,20 +537,9 @@ pub fn Controller.shutdown(c: Controller, policy: ShutdownPolicy) -> ShutDown
         if entry.status is .Downloading {
             stopped = stopped + 1u64
             if policy is .DiscardPartials {
-                let part: str = partial_path(entry.directory.clone(), entry.filename.clone())
-                nexus.disk.remove_quiet(part)
+                nexus.disk.remove_quiet(partial_of(entry))
             }
-            rebuilt.push(Entry {
-                id: entry.id,
-                url: entry.url.clone(),
-                directory: entry.directory.clone(),
-                filename: entry.filename.clone(),
-                status: nexus.ui.Status.Paused,
-                written: entry.written,
-                expected: entry.expected,
-                error: entry.error,
-                order: entry.order,
-            })
+            rebuilt.push(with_status(entry, nexus.ui.Status.Paused))
         } else {
             rebuilt.push(entry)
         }
