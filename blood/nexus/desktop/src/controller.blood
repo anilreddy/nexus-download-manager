@@ -56,7 +56,7 @@ pub enum Added {
 /// A controller with nothing in it, running under `settings`.
 pub fn Controller.open(settings: Settings) -> Controller {
     let empty: Vec<Entry> = Vec.new()
-    Controller { settings: settings, entries: empty, next_id: 1u64 }
+    Controller { settings: settings.clone(), entries: empty, next_id: 1u64 }
 }
 
 /// How many downloads are running right now.
@@ -316,7 +316,7 @@ pub fn Controller.complete(c: Controller, id: u64, move begun: nexus.download.Be
     let result: nexus.download.DownloadResult = nexus.download.finish(move begun)
     let at: u64 = index_of(c, id)
     if at >= c.entries.len() {
-        return Finished { controller: c, result: result }
+        return Finished { controller: c.clone(), result: result }
     }
     let entry: Entry = copy_of(c.entries[at])
     let done: bool = result.is_completed()
@@ -342,10 +342,10 @@ pub fn Controller.complete(c: Controller, id: u64, move begun: nexus.download.Be
 pub fn Controller.pause(c: Controller, id: u64) -> Controller {
     let at: u64 = index_of(c, id)
     if at >= c.entries.len() {
-        return c
+        return c.clone()
     }
     if !(c.entries[at].status is .Queued) {
-        return c
+        return c.clone()
     }
     let entry: Entry = copy_of(c.entries[at])
     replaced(c, at, Entry {
@@ -365,11 +365,11 @@ pub fn Controller.pause(c: Controller, id: u64) -> Controller {
 pub fn Controller.resume(c: Controller, id: u64) -> Controller {
     let at: u64 = index_of(c, id)
     if at >= c.entries.len() {
-        return c
+        return c.clone()
     }
     let status: nexus.ui.Status = c.entries[at].status
     if !(status is .Paused) && !(status is .Failed) {
-        return c
+        return c.clone()
     }
     let entry: Entry = copy_of(c.entries[at])
     replaced(c, at, Entry {
@@ -392,7 +392,7 @@ pub fn Controller.resume(c: Controller, id: u64) -> Controller {
 pub fn Controller.remove(c: Controller, id: u64) -> Controller {
     let at: u64 = index_of(c, id)
     if at >= c.entries.len() {
-        return c
+        return c.clone()
     }
     let kept: Vec<Entry> = Vec.new()
     for i in 0..c.entries.len() {
