@@ -1,0 +1,66 @@
+/// The destination a connection may be opened to, validated before anything is dialled.
+namespace nexus.net;
+
+/// A TCP destination: a host name or literal address, and a port.
+///
+/// `Endpoint` has no public constructor, so the only way to obtain one is [[Endpoint.parse]]: a value
+/// of this type is a destination that already passed the rules, and [[Connection.open]] never has to
+/// re-check it. That is the same shape the workspace uses elsewhere — a validated value instead of a
+/// boolean a caller may forget to consult.
+pub struct Endpoint {
+    priv host: str,
+    priv port: u16,
+}
+
+/// Validates `host` and `port` and builds a destination.
+///
+/// The host rule is `std`'s own (`std.sys.dns_validate_host`): non-empty, at most 253 bytes, and no
+/// NUL, whitespace or ASCII control byte. Reusing it means this layer cannot accept a name the resolver
+/// would later call malformed, and the resolver's refusal is reported as
+/// [[NetError.InvalidEndpoint]] rather than as a DNS failure.
+///
+/// Port `0` is refused: for a listener it means "let the kernel choose", which is a bind request and
+/// never a place to connect to. Everything else in `1..=65535` is a legal destination even when
+/// nothing listens there — that is a connection failure, not a validation failure.
+pub fn Endpoint.parse(host: str, port: u16) -> Endpoint fails { nexus.net.NetError } {
+    if port == 0u16 {
+        fail nexus.net.NetError.InvalidEndpoint {
+            host: host.clone(),
+            port,
+            reason: "port 0 is not a destination".clone(),
+        }
+    }
+    try {
+        std.sys.dns_validate_host(host)?
+    } catch {
+        err: std.sys.DnsError => fail nexus.net.NetError.from_dns(host, port, err),
+    }
+    nexus.net.Endpoint { host: host.clone(), port }
+}
+
+/// The host this endpoint names, as given.
+pub fn Endpoint.host(e: Endpoint) -> str {
+    e.host.clone()
+}
+
+/// The port this endpoint names.
+pub fn Endpoint.port(e: Endpoint) -> u16 {
+    e.port
+}
+
+/// `host:port` text for diagnostics, never re-parsed by this layer.
+///
+/// An IPv6 literal keeps its colons and is not bracketed, because the text is for a log line and not
+/// for a URL: this package has no URL syntax and does not invent one.
+pub fn Endpoint.text(e: Endpoint) -> str {
+    nexus.net.endpoint_text(e.host, e.port)
+}
+
+/// `host:port` for the two parts, in one allocation.
+pub fn endpoint_text(host: str, port: u16) -> str {
+    let out: str = std.text.with_capacity(host.len + 8u64)
+    out.push(host)
+    out.push(":")
+    out.push_i64(port.to_i64())
+    out
+}
