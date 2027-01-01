@@ -53,6 +53,7 @@ Workspace {
         "nexus/net",
         "nexus/tls",
         "vendor/blood-tls",
+        "vendor/blood-verify",
     ]
     toolchain: "0.0.30"
 }
