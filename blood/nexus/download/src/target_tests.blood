@@ -7,7 +7,8 @@ namespace nexus.download;
 /// What `Target.parse` answers for `url`: the code it reports, or `"parsed"`.
 priv fn target_trial(url: str) -> str {
     let attempt: std.Result<Target, FetchError> = try {
-        Target.parse(url)?
+        let target: Target = Target.parse(url)?
+        std.Result.Ok { value: target }
     } catch {
         err => std.Result.Err { error: err },
     }

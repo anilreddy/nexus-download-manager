@@ -97,7 +97,7 @@ priv fn dl_respond_text(move peer: std.os.Fd, text: str)
 
 /// Begins a download of `path` into `room`, and answers the begun exchange.
 priv fn dl_begin(port: u16, path: str, room: str)
-    -> Begun needs { std.sys.Net } {
+    -> Begun needs { std.sys.Dns, std.sys.Net } {
     begin(
         dl_url(port, path),
         nexus.http.Destination { directory: room.clone(), filename: .None },

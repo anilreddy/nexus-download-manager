@@ -99,9 +99,10 @@ pub fn begin(
     policy: nexus.storage.OverwritePolicy,
     limits: nexus.wire.Limits,
     window: u64,
-) -> Begun needs { std.sys.Net } {
+) -> Begun needs { std.sys.Dns, std.sys.Net } {
     let attempt: std.Result<Begun, FetchError> = try {
-        dial(url.clone(), destination, policy, limits, window)?
+        let begun: Begun = dial(url.clone(), destination, policy, limits, window)?
+        std.Result.Ok { value: begun }
     } catch {
         err => std.Result.Err { error: err },
     }
@@ -118,19 +119,22 @@ fn dial(
     policy: nexus.storage.OverwritePolicy,
     limits: nexus.wire.Limits,
     window: u64,
-) -> Begun needs { std.sys.Net } fails { FetchError } {
+) -> Begun needs { std.sys.Dns, std.sys.Net } fails { FetchError } {
     let target: Target = Target.parse(url.clone())?
     if target.secure {
         fail FetchError.TlsUnavailable { host: target.host.clone() }
     }
     let filename: str = chosen_filename(target.clone(), destination.clone())?
     let endpoint: nexus.net.Endpoint = try {
-        nexus.net.Endpoint.parse(target.host.clone(), target.port)?
+        let parsed: nexus.net.Endpoint =
+            nexus.net.Endpoint.parse(target.host.clone(), target.port)?
+        parsed
     } catch {
         err => fail FetchError.from_network(err),
     }
     let connection: nexus.net.Connection = try {
-        nexus.net.Connection.open(endpoint)?
+        let opened: nexus.net.Connection = nexus.net.Connection.open(endpoint)?
+        opened
     } catch {
         err => fail FetchError.from_network(err),
     }
