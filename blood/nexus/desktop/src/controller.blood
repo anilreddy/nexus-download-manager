@@ -213,10 +213,12 @@ pub fn Controller.add(c: Controller, url: str) -> Added {
         error: .None,
         order: order,
     })
-    Added.Queued {
-        id: id,
-        controller: Controller { settings: c.settings.clone(), entries: grown, next_id: id + 1u64 },
+    let next: Controller = Controller {
+        settings: c.settings.clone(),
+        entries: grown,
+        next_id: id + 1u64,
     }
+    Added.Queued { id: id, controller: next }
 }
 
 /// The index of `id` in the queue, or the queue's length when it is not there.
@@ -422,10 +424,12 @@ pub fn Controller.clear_completed(c: Controller) -> Cleared {
             kept.push(copy_of(c.entries[i]))
         }
     }
-    Cleared {
-        controller: Controller { settings: c.settings.clone(), entries: kept, next_id: c.next_id },
-        removed: removed,
+    let next: Controller = Controller {
+        settings: c.settings.clone(),
+        entries: kept,
+        next_id: c.next_id,
     }
+    Cleared { controller: next, removed: removed }
 }
 
 /// The counts the sidebar shows, taken from the entries themselves.
@@ -532,10 +536,12 @@ pub fn Controller.shutdown(c: Controller, policy: ShutdownPolicy) -> ShutDown
             rebuilt.push(entry)
         }
     }
-    ShutDown {
-        controller: Controller { settings: c.settings.clone(), entries: rebuilt, next_id: c.next_id },
-        stopped: stopped,
+    let next: Controller = Controller {
+        settings: c.settings.clone(),
+        entries: rebuilt,
+        next_id: c.next_id,
     }
+    ShutDown { controller: next, stopped: stopped }
 }
 
 /// The staging file a download of `name` in `directory` is written to.
