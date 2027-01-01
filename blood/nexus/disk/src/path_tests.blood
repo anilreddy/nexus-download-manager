@@ -64,12 +64,16 @@ test "names that are not a plain leaf are refused, on every platform alike" {
             "tab\tname.bin",
             "space at the end ",
         ]
+        let plain: u64 = 0u64
         let i: u64 = 0u64
         while i < bad.len() {
-            let got: str = verdict(root.clone(), bad[i].clone())
-            assert got == "name_not_plain"
+            let got: str = verdict(root, bad[i])
+            if got == "name_not_plain" {
+                plain = plain + 1u64
+            }
             i = i + 1u64
         }
+        assert plain == bad.len()
     }
 }
 
@@ -84,12 +88,16 @@ test "ordinary names are accepted, including inner spaces and dots" {
             "under_score.bin",
             "9lives.bin",
         ]
+        let resolved: u64 = 0u64
         let i: u64 = 0u64
         while i < good.len() {
-            let got: str = verdict(root.clone(), good[i].clone())
-            assert got == "resolved"
+            let got: str = verdict(root, good[i])
+            if got == "resolved" {
+                resolved = resolved + 1u64
+            }
             i = i + 1u64
         }
+        assert resolved == good.len()
     }
 }
 
@@ -181,8 +189,8 @@ test "a length mismatch is an integrity failure and renders both numbers" {
 
 test "an escape attempt renders the name and the directory it would leave" {
     let escape: DiskError = DiskError.NameEscapes {
-        name: "..\\evil.bin".clone(),
-        dir: "/srv/downloads".clone(),
+        name: "..\\evil.bin",
+        dir: "/srv/downloads",
     }
     assert DiskError.category(escape.clone()) == "name_escapes"
     assert DiskError.path_of(escape.clone()) is .Some

@@ -286,7 +286,7 @@ test "an unsafe remote name is refused and nothing is created" {
         let i: u64 = 0u64
         while i < bad.len() {
             let refused = file_open(
-                disk_session(root.clone(), bad[i].clone(), .Refuse),
+                disk_session(root, bad[i], .Refuse),
             )
             assert refused.outcome is .InvalidDestination
             assert refused.session.state is .NotOpened
@@ -468,7 +468,7 @@ test "fifty open, write and abort cycles leave no record and no file behind" {
         let i: u64 = 0u64
         while i < 50u64 {
             let opened = file_open(
-                disk_session(root.clone(), "cycle.bin", .Replace),
+                disk_session(root, "cycle.bin", .Replace),
             )
             assert opened.outcome is .Succeeded
             let wrote = file_write(

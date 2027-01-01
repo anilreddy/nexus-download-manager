@@ -105,6 +105,8 @@ pub fn publish(part: str, final: str) -> () needs { std.sys.Fs } fails { DiskErr
 /// Used for the staging file: a download that is abandoned, or that failed after staging, must leave the
 /// directory as it found it, and a removal that fails because the file is already gone has done that.
 pub fn remove_quiet(path: str) needs { std.sys.Fs } {
+    // Best effort, as `std`'s own quiet removals are: the step that follows this one (a create, a
+    // rename or a size check) is where a directory that cannot be emptied is reported.
     let _ = try std.sys.Fs.remove(path)
 }
 
