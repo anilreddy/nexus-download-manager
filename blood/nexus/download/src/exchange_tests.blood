@@ -128,9 +128,9 @@ test "a small download lands as a real file, and the request is the one this pha
         let (listener, port) = dl_listen()?
         let begun = dl_begin(port, "/payload.bin", room.clone())
         let peer: std.os.Fd = dl_accept(listener)?
+        std.sys.Net.close_quiet(move listener)
         let asked: str = dl_read_request(peer)?
         dl_respond_text(move peer, dl_body_response("hello, disk"))?
-        std.sys.Net.close_quiet(move listener)
 
         assert dl_contains(asked, "GET /payload.bin HTTP/1.1\r\n")
         assert dl_contains(asked, "\r\nConnection: close\r\n")
@@ -176,9 +176,9 @@ test "binary content reaches the file byte for byte" {
         let (listener, port) = dl_listen()?
         let begun = dl_begin(port, "/all-bytes.bin", room.clone())
         let peer: std.os.Fd = dl_accept(listener)?
+        std.sys.Net.close_quiet(move listener)
         let _ = dl_read_request(peer)?
         dl_respond(move peer, wire_bytes.view_of())?
-        std.sys.Net.close_quiet(move listener)
 
         let done: DownloadResult = finish(begun)
         assert done.outcome is .Completed
@@ -220,9 +220,9 @@ test "a large body streams in many pieces and the file is the whole of it" {
         let (listener, port) = dl_listen()?
         let begun = dl_begin(port, "/large.bin", room.clone())
         let peer: std.os.Fd = dl_accept(listener)?
+        std.sys.Net.close_quiet(move listener)
         let _ = dl_read_request(peer)?
         dl_respond_text(move peer, dl_body_response(body))?
-        std.sys.Net.close_quiet(move listener)
 
         let done: DownloadResult = finish(begun)
         assert done.outcome is .Completed
@@ -247,9 +247,9 @@ test "a chunked response is decoded by the wire and stored by the disk" {
         let (listener, port) = dl_listen()?
         let begun = dl_begin(port, "/chunked.bin", room.clone())
         let peer: std.os.Fd = dl_accept(listener)?
+        std.sys.Net.close_quiet(move listener)
         let _ = dl_read_request(peer)?
         dl_respond_text(move peer, response)?
-        std.sys.Net.close_quiet(move listener)
 
         let done: DownloadResult = finish(begun)
         assert done.outcome is .Completed
@@ -271,9 +271,9 @@ test "a body of unknown length is stored until the peer closes" {
         let (listener, port) = dl_listen()?
         let begun = dl_begin(port, "/stream.bin", room.clone())
         let peer: std.os.Fd = dl_accept(listener)?
+        std.sys.Net.close_quiet(move listener)
         let _ = dl_read_request(peer)?
         dl_respond_text(move peer, response)?
-        std.sys.Net.close_quiet(move listener)
 
         let done: DownloadResult = finish(begun)
         assert done.outcome is .Completed
@@ -296,9 +296,9 @@ test "a zero-byte body is reported as empty, and no file is claimed" {
         let (listener, port) = dl_listen()?
         let begun = dl_begin(port, "/empty.bin", room.clone())
         let peer: std.os.Fd = dl_accept(listener)?
+        std.sys.Net.close_quiet(move listener)
         let _ = dl_read_request(peer)?
         dl_respond_text(move peer, response)?
-        std.sys.Net.close_quiet(move listener)
 
         let done: DownloadResult = finish(begun)
         assert done.outcome is .EmptyBody
@@ -321,9 +321,9 @@ test "an unsuccessful status is a rejection, never a completed download" {
         let (listener, port) = dl_listen()?
         let begun = dl_begin(port, "/absent.bin", room.clone())
         let peer: std.os.Fd = dl_accept(listener)?
+        std.sys.Net.close_quiet(move listener)
         let _ = dl_read_request(peer)?
         dl_respond_text(move peer, response)?
-        std.sys.Net.close_quiet(move listener)
 
         let done: DownloadResult = finish(begun)
         assert done.outcome is .StatusRejected
@@ -348,9 +348,9 @@ test "a redirect is refused explicitly rather than followed" {
         let (listener, port) = dl_listen()?
         let begun = dl_begin(port, "/moved.bin", room.clone())
         let peer: std.os.Fd = dl_accept(listener)?
+        std.sys.Net.close_quiet(move listener)
         let _ = dl_read_request(peer)?
         dl_respond_text(move peer, response)?
-        std.sys.Net.close_quiet(move listener)
 
         let done: DownloadResult = finish(begun)
         assert done.outcome is .RedirectNotFollowed
@@ -371,9 +371,9 @@ test "a peer that closes before the promised length is an incomplete body, not a
         let (listener, port) = dl_listen()?
         let begun = dl_begin(port, "/cut.bin", room.clone())
         let peer: std.os.Fd = dl_accept(listener)?
+        std.sys.Net.close_quiet(move listener)
         let _ = dl_read_request(peer)?
         dl_respond_text(move peer, response)?
-        std.sys.Net.close_quiet(move listener)
 
         let done: DownloadResult = finish(begun)
         assert done.outcome is .ResponseFailed
@@ -396,9 +396,9 @@ test "a destination that cannot be opened is refused before a byte is stored" {
         let (listener, port) = dl_listen()?
         let begun = dl_begin(port, "/payload.bin", absent.clone())
         let peer: std.os.Fd = dl_accept(listener)?
+        std.sys.Net.close_quiet(move listener)
         let _ = dl_read_request(peer)?
         dl_respond_text(move peer, dl_body_response("hello"))?
-        std.sys.Net.close_quiet(move listener)
 
         let done: DownloadResult = finish(begun)
         assert done.outcome is .StorageOpenFailed
@@ -487,9 +487,9 @@ test "the declared length wins over bytes the server sends after it" {
         let (listener, port) = dl_listen()?
         let begun = dl_begin(port, "/declared.bin", room.clone())
         let peer: std.os.Fd = dl_accept(listener)?
+        std.sys.Net.close_quiet(move listener)
         let _ = dl_read_request(peer)?
         dl_respond_text(move peer, response)?
-        std.sys.Net.close_quiet(move listener)
 
         let done: DownloadResult = finish(begun)
         assert done.outcome is .Completed
