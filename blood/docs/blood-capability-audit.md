@@ -62,7 +62,8 @@ verification, no `continue-on-error`).
 
 ### 2.1 Recorded run
 
-Workflow run `53083924698` (commit `fc5996c`, `blood-ci.yml` unchanged):
+Workflow run `53084284613` (PR head `565797d`; the proofs landed in `fc5996c`, run `53083924698` —
+both runs green on all three runners, `blood-ci.yml` unchanged):
 
 | Runner | Compiler | Test verdict |
 | --- | --- | --- |
