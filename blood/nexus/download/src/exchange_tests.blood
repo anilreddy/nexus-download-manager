@@ -78,9 +78,11 @@ priv fn dl_read_request(peer: std.os.Fd) -> str needs { std.sys.Net } {
     let got: std.bytes.Bytes = std.bytes.Bytes.with_capacity(512u64)
     let done: bool = false
     while !done {
-        let arrived: u64 = match std.sys.Net.recv_upto(peer, mut got, 512u64) {
-            .Ok { value } => value,
-            .Err { .. } => 0u64,
+        let arrived: u64 = try {
+            let n: u64 = std.sys.Net.recv_upto(peer, mut got, 512u64)?
+            n
+        } catch {
+            _ => 0u64,
         }
         if arrived == 0u64 {
             done = true
