@@ -1,6 +1,6 @@
 /// NEXUS Blood-native foundation workspace (migration Phase 1).
 ///
-/// Twelve members, each with one responsibility:
+/// Fourteen members, each with one responsibility:
 ///
 /// - `nexus.core`     provider-neutral models, validation and configuration; no capabilities.
 /// - `nexus.engine`   the `DownloadEngine` service contract and its deterministic fixture.
@@ -27,6 +27,12 @@
 ///                    needs (`blood/docs/blood-capability-audit.md`).
 /// - `nexus.net`      real TCP — a linear connection, its bytes and its failure vocabulary
 ///                    (Phase 2.32: one connection, no HTTP, no TLS, no file, no worker).
+/// - `nexus.wire`     a real HTTP/1.1 response — the head parser, the four framings and a bounded
+///                    streaming body over `nexus.net`
+///                    (Phase 2.34: response parsing and streaming, no request, no TLS, no file).
+/// - `nexus.disk`     real files — the `StorageSink` port over the host filesystem, with the path
+///                    rule, the staging file and the publish-by-rename
+///                    (Phase 2.35: file storage only, no orchestration, no resume, no ranges).
 ///
 /// The Phase 1 reports explain why platform and UI are not members yet, and what a future database
 /// layer must satisfy: `blood/docs/phase1-storage-compatibility.md` and
@@ -52,6 +58,7 @@ Workspace {
         "nexus/audit",
         "nexus/net",
         "nexus/wire",
+        "nexus/disk",
     ]
     toolchain: "0.0.30"
 }

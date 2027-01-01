@@ -1,0 +1,457 @@
+/// The storage port, implemented over real files: stage, append, verify, publish, or abandon.
+///
+/// A download here is three things: a destination path the caller chose, a staging file beside it, and
+/// a rename that turns the second into the first. Nothing is ever written under the destination's own
+/// name until the moment it is complete, so an interrupted, abandoned or failed download can never be
+/// mistaken for a finished file — the finished name simply does not exist yet. That is also why a
+/// failed finalization is reported as a failure and leaves no file: a caller must be able to tell "the
+/// file is there and complete" from "the file is there, and something went wrong afterwards", and the
+/// only way to guarantee that is to publish last.
+///
+/// The layer keeps one record per open destination — its two paths, the bytes accepted, and the length
+/// the download promised — and no descriptor at all. A descriptor lives inside the single file
+/// operation that needs it (see `nexus.disk.append_bytes` and its siblings), which is why an abandoned
+/// session, a failed write and a process that stops between two calls all leave the same thing behind:
+/// a staging file, and no handle.
+namespace nexus.disk;
+
+/// What one open destination holds while a download is in flight.
+///
+/// `live` is how a record is retired without shuffling the vector: a lookup skips a retired record, and
+/// a destination that is opened again after a finalize gets a fresh one. `expected` is the length the
+/// download promised, when the caller stated one — the one thing the storage contract's own target does
+/// not carry, so it is recorded here through [[DiskControl.note_expected]].
+priv struct Entry {
+    key: str,
+    part: str,
+    final_path: str,
+    written: u64,
+    expected: Option<u64>,
+    live: bool,
+}
+
+/// What a caller may ask the backend while a download is in flight, and what a test asserts on.
+///
+/// The storage contract deliberately carries no byte counter and no promised length: a session is a
+/// lifecycle value, not a progress report. A real writer knows both, so this sealed service exposes
+/// them — `written` after every accepted chunk, the recorded `expected` length, whether a destination
+/// is open, and how many are open at all, which is how a test proves that finalizing or aborting left
+/// no record behind.
+pub service DiskControl {
+    /// The bytes accepted for `session`'s destination so far.
+    fn written(session: StorageSession) -> u64
+
+    /// The length the download promised, when the caller stated one.
+    fn expected(session: StorageSession) -> Option<u64>
+
+    /// Records the length the download promises, answering whether an open destination was found.
+    fn note_expected(session: StorageSession, length: u64) -> bool
+
+    /// How many destinations are open right now.
+    fn entries() -> u64
+}
+
+/// The port, over the host's own filesystem.
+///
+/// The four operations are `StorageSink`'s, unchanged: `open` validates and stages, `write` appends a
+/// chunk and checks the bytes landed, `finalize` verifies the promised length, flushes and publishes,
+/// `abort` removes the staging file. Every one of them asks the contract's reference transition first,
+/// so a session in a state the contract forbids is refused before a path is touched, and reports its
+/// own failures through `StorageSession.fail` so a session that failed can never be finalized.
+pub layer StorageSink.File(): StorageSink, DiskControl needs { std.sys.Fs } {
+    let open_downloads: std.sync.Mutex<Vec<Entry>> =
+        std.sync.Mutex.new<Vec<Entry>>(Vec.new<Entry>())
+
+    // --- StorageSink ---
+
+    fn open(session: StorageSession) -> StorageResult {
+        let checked: StorageResult = StorageSession.open(session)
+        if !checked.outcome.is_success() {
+            return checked
+        }
+        let started: std.Result<DiskPath, DiskError> = try {
+            std.Result.Ok { value: stage(open_downloads, session)? }
+        } catch {
+            err => std.Result.Err { error: err }
+        }
+        match started {
+            .Ok { value } => StorageResult.succeeded(
+                checked.session.clone(), opened_message(value),
+            ),
+            .Err { error } => refused(session, error),
+        }
+    }
+
+    fn write(session: StorageSession, chunk: nexus.transport.BodyChunk) -> StorageResult {
+        let checked: StorageResult = StorageSession.write(session, chunk.clone())
+        if !checked.outcome.is_success() {
+            return checked
+        }
+        let wrote: std.Result<u64, DiskError> = try {
+            std.Result.Ok { value: put_chunk(open_downloads, session, chunk)? }
+        } catch {
+            err => std.Result.Err { error: err }
+        }
+        match wrote {
+            .Ok { value } => StorageResult.succeeded(
+                checked.session.clone(), written_message(session, value),
+            ),
+            .Err { error } => {
+                discard(open_downloads, session)
+                failed(checked.session, error)
+            }
+        }
+    }
+
+    fn finalize(session: StorageSession) -> StorageResult {
+        let checked: StorageResult = StorageSession.finalize(session)
+        if !checked.outcome.is_success() {
+            return checked
+        }
+        if checked.session.state is .Finalized {
+            // Finishing a finished download is a fact about it, not a second operation: there is
+            // nothing staged to publish, and the file that was published is still there.
+            return StorageResult.succeeded(
+                checked.session.clone(), already_message(session),
+            )
+        }
+        let done: std.Result<u64, DiskError> = try {
+            std.Result.Ok { value: publish_staged(open_downloads, session)? }
+        } catch {
+            err => std.Result.Err { error: err }
+        }
+        match done {
+            .Ok { value } => StorageResult.succeeded(
+                checked.session.clone(), finalized_message(session, value),
+            ),
+            .Err { error } => {
+                discard(open_downloads, session)
+                failed(checked.session, error)
+            }
+        }
+    }
+
+    fn abort(session: StorageSession) -> StorageResult {
+        let checked: StorageResult = StorageSession.abort(session)
+        discard(open_downloads, session)
+        checked
+    }
+
+    // --- DiskControl ---
+
+    fn written(session: StorageSession) -> u64 {
+        match find_live(open_downloads, key_of(session.target)) {
+            .Some(entry) => entry.written,
+            .None => 0u64,
+        }
+    }
+
+    fn expected(session: StorageSession) -> Option<u64> {
+        match find_live(open_downloads, key_of(session.target)) {
+            .Some(entry) => entry.expected,
+            .None => .None,
+        }
+    }
+
+    fn note_expected(session: StorageSession, length: u64) -> bool {
+        set_expected(open_downloads, key_of(session.target), length)
+    }
+
+    fn entries() -> u64 {
+        live_count(open_downloads)
+    }
+}
+
+/// What a published file holds: where it is, how long it is, and the bytes read back.
+pub struct DiskRead {
+    /// The path the bytes were read from.
+    pub path: str,
+    /// How many bytes were read.
+    pub length: u64,
+    /// The bytes themselves.
+    pub bytes: std.bytes.Bytes,
+}
+
+/// Reads a finalized download back, up to `limit` bytes, for verification.
+///
+/// This is the read side of the phase's "verify the bytes" requirement: the file is opened by its
+/// published name, after the rename, so what comes back is what a later reader would find.
+pub fn read_finalized(session: StorageSession, limit: u64)
+    -> DiskRead needs { std.sys.Fs } fails { DiskError } {
+    let path: DiskPath = resolve(session.target)?
+    let bytes: std.bytes.Bytes = read_bytes(path.final_path.clone(), limit)?
+    DiskRead { path: path.final_path.clone(), length: bytes.len(), bytes: bytes }
+}
+
+/// The published path of a session's destination, resolved without touching the filesystem.
+pub fn destination(session: StorageSession) -> DiskPath fails { DiskError } {
+    resolve(session.target)
+}
+
+/// A stable key for one destination: the directory's length, a colon, the directory, then the name.
+///
+/// The length prefix is what makes the key unambiguous: a directory may itself contain the separator a
+/// naive `dir + "/" + name` key relies on, so `"/a"` and `"a"` and a directory ending in a colon cannot
+/// collide with two different destinations.
+pub fn key_of(t: nexus.storage.StorageTarget) -> str {
+    let dir: str = t.destination.directory.clone()
+    let out: str = std.text.with_capacity(dir.len + t.filename.len + 24u64)
+    std.text.push_u64(mut out, dir.len)
+    out.push(":")
+    out.push(dir)
+    out.push(t.filename.clone())
+    out
+}
+
+/// Validates, stages and records `session`'s destination, answering the paths it will use.
+priv fn stage(table: std.sync.Mutex<Vec<Entry>>, session: StorageSession)
+    -> DiskPath needs { std.sys.Fs } fails { DiskError } {
+    let path: DiskPath = resolve(session.target)?
+    let key: str = key_of(session.target)
+    match find_live(table, key.clone()) {
+        .Some(_) => fail DiskError.AlreadyOpen { path: path.final_path.clone() },
+        .None => (),
+    }
+    if exists(path.final_path.clone())? && !session.target.policy.replaces() {
+        fail DiskError.AlreadyExists { path: path.final_path.clone() }
+    }
+    // A staging file left by an interrupted run belongs to no live session; it is replaced rather
+    // than appended to, because its bytes are not this download's.
+    remove_quiet(path.part_path.clone())
+    create_empty(path.part_path.clone())?
+    remember(table, Entry {
+        key: key,
+        part: path.part_path.clone(),
+        final_path: path.final_path.clone(),
+        written: 0u64,
+        expected: .None,
+        live: true,
+    })
+    path
+}
+
+/// Appends one chunk to the staged file and answers the running total.
+///
+/// The file's own size is the check: after the append the file must hold exactly the bytes accounted
+/// for so far. If it holds fewer, the write was short and the download fails rather than continuing
+/// with a hole in it.
+priv fn put_chunk(
+    table: std.sync.Mutex<Vec<Entry>>,
+    session: StorageSession,
+    chunk: nexus.transport.BodyChunk,
+) -> u64 needs { std.sys.Fs } fails { DiskError } {
+    let key: str = key_of(session.target)
+    let entry: Entry = match find_live(table, key.clone()) {
+        .Some(found) => found,
+        .None => fail DiskError.HandleGone { path: session.target.filename.clone() },
+    }
+    let bytes: [u8] = nexus.transport.BodyChunk.view(chunk)
+    let length: u64 = nexus.transport.BodyChunk.length(chunk)
+    let size: u64 = append_bytes(entry.part.clone(), bytes)?
+    let wanted: u64 = entry.written + length
+    if size != wanted {
+        fail DiskError.PartialWrite {
+            path: entry.part.clone(),
+            expected: wanted,
+            written: size,
+        }
+    }
+    note_written(table, key, wanted)
+    wanted
+}
+
+/// Verifies, flushes, publishes and retires, answering the published length.
+priv fn publish_staged(table: std.sync.Mutex<Vec<Entry>>, session: StorageSession)
+    -> u64 needs { std.sys.Fs } fails { DiskError } {
+    let key: str = key_of(session.target)
+    let entry: Entry = match find_live(table, key.clone()) {
+        .Some(found) => found,
+        .None => fail DiskError.HandleGone { path: session.target.filename.clone() },
+    }
+    match entry.expected {
+        .Some(expected) => {
+            if expected != entry.written {
+                fail DiskError.LengthMismatch {
+                    expected: expected,
+                    written: entry.written,
+                }
+            }
+        }
+        .None => (),
+    }
+    let flushed: u64 = flush_file(entry.part.clone())?
+    if flushed != entry.written {
+        fail DiskError.PartialWrite {
+            path: entry.part.clone(),
+            expected: entry.written,
+            written: flushed,
+        }
+    }
+    publish(entry.part.clone(), entry.final_path.clone())?
+    retire(table, key)
+    flushed
+}
+
+/// Removes a destination's staging file and retires its record, leaving the published file alone.
+priv fn discard(table: std.sync.Mutex<Vec<Entry>>, session: StorageSession)
+    needs { std.sys.Fs } {
+    let key: str = key_of(session.target)
+    match find_live(table, key.clone()) {
+        .Some(entry) => {
+            remove_quiet(entry.part)
+            retire(table, key)
+        }
+        .None => (),
+    }
+}
+
+/// A refusal that never reached a file: the session is unchanged and the category is `error`'s own.
+priv fn refused(session: StorageSession, error: DiskError) -> StorageResult {
+    let outcome: nexus.storage.StorageOutcome = DiskError.outcome(error.clone())
+    let engine: nexus.core.EngineError = DiskError.engine(error)
+    StorageResult.refused(session.clone(), outcome, engine)
+}
+
+/// A failure after the attempt began: the session becomes `Failed` and carries the refusal.
+priv fn failed(session: StorageSession, error: DiskError) -> StorageResult {
+    let outcome: nexus.storage.StorageOutcome = DiskError.outcome(error.clone())
+    let engine: nexus.core.EngineError = DiskError.engine(error)
+    StorageSession.fail(session.clone(), outcome, engine)
+}
+
+/// The line a staged destination reports.
+priv fn opened_message(path: DiskPath) -> str {
+    let out: str = std.text.with_capacity(48u64 + path.part_path.len + path.final_path.len)
+    out.push("the destination is staged at ")
+    out.push(path.part_path.clone())
+    out.push(" and appears at ")
+    out.push(path.final_path.clone())
+    out.push(" when it is finalized")
+    out
+}
+
+/// The line an accepted chunk reports.
+priv fn written_message(session: StorageSession, total: u64) -> str {
+    let out: str = std.text.with_capacity(64u64 + session.target.filename.len)
+    std.text.push_u64(mut out, total)
+    out.push(" bytes are staged for ")
+    out.push(session.target.filename.clone())
+    out
+}
+
+/// The line a published file reports.
+priv fn finalized_message(session: StorageSession, total: u64) -> str {
+    let resolved: std.Result<DiskPath, DiskError> = try {
+        std.Result.Ok { value: resolve(session.target)? }
+    } catch {
+        err => std.Result.Err { error: err }
+    }
+    match resolved {
+        .Ok { value } => published_path(value, total),
+        .Err { error } => two(
+            "the file is published; its path did not resolve: ", DiskError.text(error),
+        ),
+    }
+}
+
+/// The sentence a publication reports: the path and the length.
+priv fn published_path(path: DiskPath, total: u64) -> str {
+    let out: str = std.text.with_capacity(64u64 + path.final_path.len)
+    out.push("the file is published at ")
+    out.push(path.final_path.clone())
+    out.push(": ")
+    std.text.push_u64(mut out, total)
+    out.push(" bytes")
+    out
+}
+
+/// The line a repeated finalization reports.
+priv fn already_message(session: StorageSession) -> str {
+    let out: str = std.text.with_capacity(64u64 + session.target.filename.len)
+    out.push("the download for ")
+    out.push(session.target.filename.clone())
+    out.push(" was already finalized; nothing is staged")
+    out
+}
+
+/// Records an open destination.
+priv fn remember(table: std.sync.Mutex<Vec<Entry>>, entry: Entry) -> () {
+    std.sync.Mutex.with<Vec<Entry>, ()>(table, |mut v: Vec<Entry>| -> () {
+        v.push(entry)
+    })
+}
+
+/// The live record for `key`, when there is one.
+priv fn find_live(table: std.sync.Mutex<Vec<Entry>>, key: str) -> Option<Entry> {
+    std.sync.Mutex.with<Vec<Entry>, Option<Entry>>(table, |mut v: Vec<Entry>| -> Option<Entry> {
+        let found: Option<Entry> = .None
+        let i: u64 = 0u64
+        while i < v.len() {
+            if v[i].live && v[i].key == key {
+                found = .Some(v[i].clone())
+                break
+            }
+            i = i + 1u64
+        }
+        found
+    })
+}
+
+/// Updates a live record's byte count.
+priv fn note_written(table: std.sync.Mutex<Vec<Entry>>, key: str, written: u64) -> () {
+    std.sync.Mutex.with<Vec<Entry>, ()>(table, |mut v: Vec<Entry>| -> () {
+        let i: u64 = 0u64
+        while i < v.len() {
+            if v[i].live && v[i].key == key {
+                v[i].written = written
+                break
+            }
+            i = i + 1u64
+        }
+    })
+}
+
+/// Records the length a download promised, answering whether there was a live record to hold it.
+priv fn set_expected(table: std.sync.Mutex<Vec<Entry>>, key: str, length: u64) -> bool {
+    std.sync.Mutex.with<Vec<Entry>, bool>(table, |mut v: Vec<Entry>| -> bool {
+        let noted: bool = false
+        let i: u64 = 0u64
+        while i < v.len() {
+            if v[i].live && v[i].key == key {
+                v[i].expected = .Some(length)
+                noted = true
+                break
+            }
+            i = i + 1u64
+        }
+        noted
+    })
+}
+
+/// Retires every record for `key`.
+priv fn retire(table: std.sync.Mutex<Vec<Entry>>, key: str) -> () {
+    std.sync.Mutex.with<Vec<Entry>, ()>(table, |mut v: Vec<Entry>| -> () {
+        let i: u64 = 0u64
+        while i < v.len() {
+            if v[i].key == key {
+                v[i].live = false
+            }
+            i = i + 1u64
+        }
+    })
+}
+
+/// How many destinations are open right now.
+priv fn live_count(table: std.sync.Mutex<Vec<Entry>>) -> u64 {
+    std.sync.Mutex.with<Vec<Entry>, u64>(table, |mut v: Vec<Entry>| -> u64 {
+        let count: u64 = 0u64
+        let i: u64 = 0u64
+        while i < v.len() {
+            if v[i].live {
+                count = count + 1u64
+            }
+            i = i + 1u64
+        }
+        count
+    })
+}

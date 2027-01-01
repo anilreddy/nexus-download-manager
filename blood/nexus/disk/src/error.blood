@@ -1,0 +1,373 @@
+/// One structured failure per thing a filesystem write may not do, and where it happened.
+///
+/// The vocabulary is the phase's error list: a permission denial, a full disk, an invalid path, a
+/// file that already exists, a file that could not be created, a short write, a failed flush, a failed
+/// finalization, a staging file that disappeared, and a read that failed. Each variant keeps the
+/// values that made it wrong — the path, the length that was promised, the length that landed — so a
+/// diagnostic can be acted on rather than just read.
+///
+/// Every variant answers four things: [[DiskError.category]] (a stable snake_case family for logs and
+/// tests), [[DiskError.phase]] (which step of the write it was), [[DiskError.outcome]] (the storage
+/// contract's own category, so this backend reports what `StorageSink` already means) and
+/// [[DiskError.engine]] (the `nexus.core.EngineError` a `StorageResult` carries).
+namespace nexus.disk;
+
+/// Where in a write a failure happened.
+pub enum DiskPhase {
+    /// Reading the destination's directory and file name.
+    Directory,
+    /// Checking that the file name is a plain leaf inside the directory.
+    Name,
+    /// Creating the staging file.
+    Create,
+    /// Appending a chunk's bytes.
+    Write,
+    /// Flushing the file's data before it is published.
+    Flush,
+    /// Renaming the staging file over the destination.
+    Publish,
+    /// Reading a published file back.
+    Verify,
+    /// A lifecycle step the session does not allow.
+    Lifecycle,
+}
+
+/// Stable snake_case text for a phase.
+pub fn DiskPhase.as_str(p: DiskPhase) -> str {
+    match p {
+        .Directory => "directory",
+        .Name => "name",
+        .Create => "create",
+        .Write => "write",
+        .Flush => "flush",
+        .Publish => "publish",
+        .Verify => "verify",
+        .Lifecycle => "lifecycle",
+    }
+}
+
+/// Everything a filesystem write refuses, and the values that made it a refusal.
+pub enum DiskError {
+    /// The destination states no directory.
+    DirectoryEmpty,
+    /// The destination states no file name.
+    NameEmpty,
+    /// The file name is not a plain leaf: it carries a separator, a control byte, a drive or stream
+    /// colon, a leading or trailing dot or space, a relative component, or a reserved device name.
+    NameNotPlain { name: str, detail: str },
+    /// The resolved path did not stay inside the destination directory.
+    NameEscapes { name: str, dir: str },
+    /// A file of that name is already there and the policy refuses to replace it.
+    AlreadyExists { path: str },
+    /// This destination is already staged by an open download: one writer per file.
+    AlreadyOpen { path: str },
+    /// Something that is not a regular file stands at the destination.
+    NotAFile { path: str },
+    /// The destination's directory does not exist.
+    ParentMissing { path: str },
+    /// The platform refused permission.
+    Denied { path: str },
+    /// There is no room for the bytes.
+    NoSpace { path: str },
+    /// The staging file could not be created.
+    CreateFailed { path: str, detail: str },
+    /// The staging file is no longer there.
+    Missing { path: str },
+    /// Appending the bytes failed.
+    WriteFailed { path: str, detail: str },
+    /// Flushing the written bytes failed.
+    FlushFailed { path: str, detail: str },
+    /// Publishing the staged file failed.
+    PublishFailed { path: str, detail: str },
+    /// Fewer bytes are on disk than were just written.
+    PartialWrite { path: str, expected: u64, written: u64 },
+    /// The file's length is not the length the download promised.
+    LengthMismatch { expected: u64, written: u64 },
+    /// No open staging record exists for the destination.
+    HandleGone { path: str },
+    /// No published file exists at the destination.
+    NotPublished { path: str },
+    /// Reading a published file back failed.
+    ReadFailed { path: str, detail: str },
+}
+
+/// A stable snake_case family for logs, metrics and test expectations.
+pub fn DiskError.category(e: DiskError) -> str {
+    match e {
+        .DirectoryEmpty => "directory_empty",
+        .NameEmpty => "name_empty",
+        .NameNotPlain { .. } => "name_not_plain",
+        .NameEscapes { .. } => "name_escapes",
+        .AlreadyExists { .. } => "already_exists",
+        .AlreadyOpen { .. } => "already_open",
+        .NotAFile { .. } => "not_a_file",
+        .ParentMissing { .. } => "parent_missing",
+        .Denied { .. } => "denied",
+        .NoSpace { .. } => "no_space",
+        .CreateFailed { .. } => "create_failed",
+        .Missing { .. } => "missing",
+        .WriteFailed { .. } => "write_failed",
+        .FlushFailed { .. } => "flush_failed",
+        .PublishFailed { .. } => "publish_failed",
+        .PartialWrite { .. } => "partial_write",
+        .LengthMismatch { .. } => "length_mismatch",
+        .HandleGone { .. } => "handle_gone",
+        .NotPublished { .. } => "not_published",
+        .ReadFailed { .. } => "read_failed",
+    }
+}
+
+/// The step of the write this failure belongs to.
+pub fn DiskError.phase(e: DiskError) -> DiskPhase {
+    match e {
+        .DirectoryEmpty => .Directory,
+        .NameEmpty => .Name,
+        .NameNotPlain { .. } => .Name,
+        .NameEscapes { .. } => .Name,
+        .AlreadyExists { .. } => .Create,
+        .AlreadyOpen { .. } => .Lifecycle,
+        .NotAFile { .. } => .Verify,
+        .ParentMissing { .. } => .Create,
+        .Denied { .. } => .Create,
+        .NoSpace { .. } => .Write,
+        .CreateFailed { .. } => .Create,
+        .Missing { .. } => .Write,
+        .WriteFailed { .. } => .Write,
+        .FlushFailed { .. } => .Flush,
+        .PublishFailed { .. } => .Publish,
+        .PartialWrite { .. } => .Write,
+        .LengthMismatch { .. } => .Publish,
+        .HandleGone { .. } => .Lifecycle,
+        .NotPublished { .. } => .Verify,
+        .ReadFailed { .. } => .Verify,
+    }
+}
+
+/// The storage contract's own category for this failure.
+///
+/// This mapping keeps one vocabulary: a permission denial is `permission_denied` whether it was found
+/// while creating or while appending, a full disk is `insufficient_space`, a destination that cannot
+/// be stored at is `invalid_destination`, and anything that goes wrong after the last chunk is
+/// `finalize_failed` — never `succeeded`.
+pub fn DiskError.outcome(e: DiskError) -> nexus.storage.StorageOutcome {
+    match e {
+        .DirectoryEmpty => nexus.storage.StorageOutcome.InvalidDestination,
+        .NameEmpty => nexus.storage.StorageOutcome.InvalidDestination,
+        .NameNotPlain { .. } => nexus.storage.StorageOutcome.InvalidDestination,
+        .NameEscapes { .. } => nexus.storage.StorageOutcome.InvalidDestination,
+        .AlreadyExists { .. } => nexus.storage.StorageOutcome.InvalidDestination,
+        .AlreadyOpen { .. } => nexus.storage.StorageOutcome.Refused,
+        .NotAFile { .. } => nexus.storage.StorageOutcome.InvalidDestination,
+        .ParentMissing { .. } => nexus.storage.StorageOutcome.InvalidDestination,
+        .CreateFailed { .. } => nexus.storage.StorageOutcome.InvalidDestination,
+        .Denied { .. } => nexus.storage.StorageOutcome.PermissionDenied,
+        .NoSpace { .. } => nexus.storage.StorageOutcome.InsufficientSpace,
+        .Missing { .. } => nexus.storage.StorageOutcome.WriteFailed,
+        .WriteFailed { .. } => nexus.storage.StorageOutcome.WriteFailed,
+        .FlushFailed { .. } => nexus.storage.StorageOutcome.FinalizeFailed,
+        .PublishFailed { .. } => nexus.storage.StorageOutcome.FinalizeFailed,
+        .PartialWrite { .. } => nexus.storage.StorageOutcome.FinalizeFailed,
+        .LengthMismatch { .. } => nexus.storage.StorageOutcome.FinalizeFailed,
+        .HandleGone { .. } => nexus.storage.StorageOutcome.Refused,
+        .NotPublished { .. } => nexus.storage.StorageOutcome.Refused,
+        .ReadFailed { .. } => nexus.storage.StorageOutcome.Refused,
+    }
+}
+
+/// The `EngineError` category this failure reports.
+pub fn DiskError.code(e: DiskError) -> nexus.core.ErrorCode {
+    match e {
+        .DirectoryEmpty => nexus.core.ErrorCode.InvalidArgument,
+        .NameEmpty => nexus.core.ErrorCode.InvalidArgument,
+        .NameNotPlain { .. } => nexus.core.ErrorCode.InvalidArgument,
+        .NameEscapes { .. } => nexus.core.ErrorCode.InvalidArgument,
+        .AlreadyExists { .. } => nexus.core.ErrorCode.Conflict,
+        .AlreadyOpen { .. } => nexus.core.ErrorCode.InvalidState,
+        .NotAFile { .. } => nexus.core.ErrorCode.Filesystem,
+        .ParentMissing { .. } => nexus.core.ErrorCode.NotFound,
+        .Denied { .. } => nexus.core.ErrorCode.Filesystem,
+        .NoSpace { .. } => nexus.core.ErrorCode.Filesystem,
+        .CreateFailed { .. } => nexus.core.ErrorCode.Filesystem,
+        .Missing { .. } => nexus.core.ErrorCode.NotFound,
+        .WriteFailed { .. } => nexus.core.ErrorCode.Filesystem,
+        .FlushFailed { .. } => nexus.core.ErrorCode.Filesystem,
+        .PublishFailed { .. } => nexus.core.ErrorCode.Filesystem,
+        .PartialWrite { .. } => nexus.core.ErrorCode.Filesystem,
+        .LengthMismatch { .. } => nexus.core.ErrorCode.IntegrityMismatch,
+        .HandleGone { .. } => nexus.core.ErrorCode.InvalidState,
+        .NotPublished { .. } => nexus.core.ErrorCode.NotFound,
+        .ReadFailed { .. } => nexus.core.ErrorCode.Filesystem,
+    }
+}
+
+/// The `EngineError` value a `StorageResult` carries for this failure.
+pub fn DiskError.engine(e: DiskError) -> nexus.core.EngineError {
+    let code: nexus.core.ErrorCode = DiskError.code(e.clone())
+    nexus.core.EngineError.new(code, DiskError.text(e))
+}
+
+/// The path this failure names, when it names one.
+pub fn DiskError.path_of(e: DiskError) -> Option<str> {
+    match e {
+        .DirectoryEmpty => .None,
+        .NameEmpty => .None,
+        .NameNotPlain { .. } => .None,
+        .NameEscapes { dir, .. } => .Some(dir),
+        .AlreadyExists { path } => .Some(path),
+        .AlreadyOpen { path } => .Some(path),
+        .NotAFile { path } => .Some(path),
+        .ParentMissing { path } => .Some(path),
+        .Denied { path } => .Some(path),
+        .NoSpace { path } => .Some(path),
+        .CreateFailed { path, .. } => .Some(path),
+        .Missing { path } => .Some(path),
+        .WriteFailed { path, .. } => .Some(path),
+        .FlushFailed { path, .. } => .Some(path),
+        .PublishFailed { path, .. } => .Some(path),
+        .PartialWrite { path, .. } => .Some(path),
+        .LengthMismatch { .. } => .None,
+        .HandleGone { path } => .Some(path),
+        .NotPublished { path } => .Some(path),
+        .ReadFailed { path, .. } => .Some(path),
+    }
+}
+
+/// One sentence: the family, the step, and the values.
+pub fn DiskError.text(e: DiskError) -> str {
+    let out: str = std.text.with_capacity(96u64)
+    out.push(DiskError.category(e.clone()))
+    out.push(": ")
+    out.push(DiskPhase.as_str(DiskError.phase(e.clone())))
+    out.push(" — ")
+    out.push(DiskError.detail(e))
+    out
+}
+
+/// The part of the sentence after the family and the step.
+pub fn DiskError.detail(e: DiskError) -> str {
+    match e {
+        .DirectoryEmpty => "the destination states no directory",
+        .NameEmpty => "the destination states no file name",
+        .NameNotPlain { name, detail } => pair(name, detail),
+        .NameEscapes { name, dir } => escape_text(name, dir),
+        .AlreadyExists { path } => two("a file is already there: ", path),
+        .AlreadyOpen { path } => two("this destination is already open for writing: ", path),
+        .NotAFile { path } => two("the destination is not a regular file: ", path),
+        .ParentMissing { path } => two("the destination directory does not exist: ", path),
+        .Denied { path } => two("the platform refused permission: ", path),
+        .NoSpace { path } => two("the disk has no room for the bytes: ", path),
+        .CreateFailed { path, detail } => pair(path, detail),
+        .Missing { path } => two("the staging file is gone: ", path),
+        .WriteFailed { path, detail } => pair(path, detail),
+        .FlushFailed { path, detail } => pair(path, detail),
+        .PublishFailed { path, detail } => pair(path, detail),
+        .PartialWrite { path, expected, written } => short_write(path, expected, written),
+        .LengthMismatch { expected, written } => mismatch_text(expected, written),
+        .HandleGone { path } => two("no open download for this destination: ", path),
+        .NotPublished { path } => two("no published file exists at ", path),
+        .ReadFailed { path, detail } => pair(path, detail),
+    }
+}
+
+/// `left` and `right` joined by a colon and a space.
+priv fn pair(left: str, right: str) -> str {
+    let out: str = std.text.with_capacity(left.len + right.len + 2u64)
+    out.push(left)
+    out.push(": ")
+    out.push(right)
+    out
+}
+
+/// `prefix` followed by `subject`.
+priv fn two(prefix: str, subject: str) -> str {
+    let out: str = std.text.with_capacity(prefix.len + subject.len)
+    out.push(prefix)
+    out.push(subject)
+    out
+}
+
+/// The sentence an escape attempt reports.
+priv fn escape_text(name: str, dir: str) -> str {
+    let out: str = std.text.with_capacity(32u64 + name.len + dir.len)
+    out.push("the name ")
+    out.push(name)
+    out.push(" would leave ")
+    out.push(dir)
+    out
+}
+
+/// The sentence a short write reports.
+priv fn short_write(path: str, expected: u64, written: u64) -> str {
+    let out: str = std.text.with_capacity(64u64 + path.len)
+    out.push("a short write at ")
+    out.push(path)
+    out.push(": ")
+    std.text.push_u64(mut out, expected)
+    out.push(" bytes were asked for, ")
+    std.text.push_u64(mut out, written)
+    out.push(" landed")
+    out
+}
+
+/// The sentence a length mismatch reports.
+priv fn mismatch_text(expected: u64, written: u64) -> str {
+    let out: str = std.text.with_capacity(64u64)
+    out.push("expected ")
+    std.text.push_u64(mut out, expected)
+    out.push(" bytes, the file holds ")
+    std.text.push_u64(mut out, written)
+    out
+}
+
+/// Maps an operating-system failure from `phase` onto this vocabulary, keeping the OS text.
+///
+/// The classification is by `errno`, never by message: `EACCES` is a permission denial on every
+/// platform because `std.sys.IoKind.Denied` is what the layer answers for it, and a full disk is
+/// recognised as `ENOSPC` through the `Other { code }` shape the kind uses for codes it does not name.
+/// Anything unrecognised keeps its OS text in the phase's own family, so a failure this mapping has
+/// not seen before is still diagnosable.
+pub fn DiskError.from_io(phase: DiskPhase, path: str, err: std.sys.IoError) -> DiskError {
+    match err.kind {
+        .Denied => DiskError.Denied { path: path },
+        .NotPermitted => DiskError.Denied { path: path },
+        .Other { code } => {
+            if code == std.os.ENOSPC {
+                DiskError.NoSpace { path: path }
+            } else {
+                DiskError.from_phase(phase, path, DiskError.os_detail(err))
+            }
+        }
+        .Exists => DiskError.AlreadyExists { path: path },
+        .IsDir => DiskError.NotAFile { path: path },
+        .NotDir => DiskError.ParentMissing { path: path },
+        .NotFound => {
+            if phase is .Create {
+                DiskError.ParentMissing { path: path }
+            } else {
+                DiskError.Missing { path: path }
+            }
+        }
+        _ => DiskError.from_phase(phase, path, DiskError.os_detail(err)),
+    }
+}
+
+/// The phase's own family for an OS failure this vocabulary does not classify further.
+pub fn DiskError.from_phase(phase: DiskPhase, path: str, detail: str) -> DiskError {
+    match phase {
+        .Directory => DiskError.ParentMissing { path: path },
+        .Name => DiskError.NameNotPlain { name: path, detail: detail },
+        .Create => DiskError.CreateFailed { path: path, detail: detail },
+        .Write => DiskError.WriteFailed { path: path, detail: detail },
+        .Flush => DiskError.FlushFailed { path: path, detail: detail },
+        .Publish => DiskError.PublishFailed { path: path, detail: detail },
+        .Verify => DiskError.ReadFailed { path: path, detail: detail },
+        .Lifecycle => DiskError.HandleGone { path: path },
+    }
+}
+
+/// The operating system's own words for `err`, with the platform's number beside them.
+pub fn DiskError.os_detail(err: std.sys.IoError) -> str {
+    let out: str = std.text.with_capacity(64u64)
+    err.show(mut out)
+    out
+}
