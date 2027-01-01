@@ -155,6 +155,11 @@ error, or a database.
   may safely integrate — the dependency model admits only workspace members, the pure-Blood stack
   carries 21 known certificate-path false accepts, and the AWS-LC backend needs unsandboxed native code
   and third-party prebuilt binaries; no TLS shipped, no placeholder, and the next step named.
+- [`phase2-http-streaming.md`](phase2-http-streaming.md) — Phase 2.34: a real HTTP/1.1 response over
+  real sockets — the head parser and its refusal table, the four framings, a bounded nine-phase body
+  machine for fixed-length, chunked and close-delimited bodies, the `BodySink` consumer interface, the
+  fourteen structured errors, 39 tests (16 over loopback TCP) green on Linux, Windows and macOS, and an
+  explicit list of what this is not: no TLS, no HTTP/2, no keep-alive, no deadlines, no files.
 
 ## Invariants this phase keeps
 
