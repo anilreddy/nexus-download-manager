@@ -237,6 +237,7 @@ fn stream_body(
     let window: std.bytes.Bytes = std.bytes.Bytes.with_capacity(plan.window)
     let current: nexus.wire.ResponseStream = stream
     let holding: nexus.storage.StorageSession = accepted.session.clone()
+    let kept: Option<nexus.wire.Head> = .Some(head.clone())
     let written: u64 = 0u64
     let sequence: u64 = 0u64
     loop {
@@ -264,7 +265,7 @@ fn stream_body(
                     answer.progress = Transfer {
                         received: received, written: written, expected: expected,
                     }
-                    answer.head = .Some(head.clone())
+                    answer.head = kept
                     answer.chunks = sequence
                     answer.storage = .Some(stored)
                     return answer
@@ -282,7 +283,7 @@ fn stream_body(
                 if total == 0u64 {
                     nexus.storage.StorageSink.abort(holding)
                     let answer: DownloadResult = empty_body(plan, progress, sequence)
-                    answer.head = .Some(head.clone())
+                    answer.head = kept
                     return answer
                 }
                 let promised: Option<u64> = expected
@@ -297,7 +298,7 @@ fn stream_body(
                                 },
                             )
                             answer.progress = progress
-                            answer.head = .Some(head.clone())
+                            answer.head = kept
                             answer.chunks = sequence
                             return answer
                         }
@@ -314,13 +315,13 @@ fn stream_body(
                         },
                     )
                     answer.progress = progress
-                    answer.head = .Some(head.clone())
+                    answer.head = kept
                     answer.chunks = sequence
                     answer.storage = .Some(done)
                     return answer
                 }
                 let answer: DownloadResult = completed(plan, progress, sequence)
-                answer.head = .Some(head.clone())
+                answer.head = kept
                 answer.storage = .Some(done)
                 return answer
             }
@@ -332,7 +333,7 @@ fn stream_body(
                 answer.progress = Transfer {
                     received: received, written: written, expected: expected,
                 }
-                answer.head = .Some(head.clone())
+                answer.head = kept
                 answer.chunks = sequence
                 return answer
             }
