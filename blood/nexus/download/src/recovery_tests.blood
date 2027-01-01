@@ -29,7 +29,7 @@ priv fn rr_sample() -> RecoveryRecord {
 /// Writes `text` to a file called `name` in `room`, and answers its path.
 priv fn rr_write(room: str, name: str, text: str)
     -> str needs { std.sys.Fs } fails { std.sys.IoError } {
-    let path: str = std.path.join(room.clone(), name)
+    let path: str = std.path.join(room, name)
     std.sys.Fs.write(path, std.bytes.of_str(text))?
     path
 }
