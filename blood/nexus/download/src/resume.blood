@@ -440,6 +440,7 @@ fn stream_range(
             }
         }
     }
+    let part_path: str = plan.part_path.clone()
     loop {
         window.clear()
         match nexus.wire.ResponseStream.next(move current, mut window, plan.window) {
@@ -447,7 +448,7 @@ fn stream_range(
                 let appended: std.Result<u64, nexus.disk.DiskError> = try {
                     std.Result.Ok {
                         value: nexus.disk.append_bytes(
-                            plan.part_path.clone(), window.view_of(),
+                            part_path, window.view_of(),
                         )?,
                     }
                 } catch {
