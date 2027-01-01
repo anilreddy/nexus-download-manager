@@ -53,12 +53,12 @@ pub fn Query.empty() -> Query {
 
 /// The same query with different search text.
 pub fn Query.searching(q: Query, text: str) -> Query {
-    Query { text: text, sort: q.sort, descending: q.descending }
+    Query { text: text.clone(), sort: q.sort, descending: q.descending }
 }
 
 /// The same query ordered by `sort`, in the direction that sort starts in.
 pub fn Query.sorted_by(q: Query, sort: Sort) -> Query {
-    Query { text: q.text, sort: sort, descending: Sort.starts_descending(sort) }
+    Query { text: q.text.clone(), sort: sort, descending: Sort.starts_descending(sort) }
 }
 
 /// Whether the search box holds anything, which decides between "empty" and "no results".

@@ -94,5 +94,5 @@ priv fn hex_digit(nibble: u8) -> str {
     digits.push("D")
     digits.push("E")
     digits.push("F")
-    digits[nibble.to_u64()]
+    digits[nibble.to_u64()].clone()
 }
