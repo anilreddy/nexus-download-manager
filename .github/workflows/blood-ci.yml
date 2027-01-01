@@ -17,10 +17,10 @@ name: Blood foundation
 # verified before use. A missing or unverifiable toolchain fails the job with an annotation: this
 # workflow never skips its checks silently.
 #
-# Release assets used (Blood `v0.0.28`, published by the toolchain vendor):
-#   linux   blood-0.0.28-linux-x86_64.tar.gz
-#   windows blood-0.0.28-windows-x86_64.zip
-#   macos   blood-0.0.28-macos-arm64.tar.gz   (macos-latest is arm64; macos-13 is not used)
+# Release assets used (Blood `v0.0.30`, published by the toolchain vendor):
+#   linux   blood-0.0.30-linux-x86_64.tar.gz
+#   windows blood-0.0.30-windows-x86_64.zip
+#   macos   blood-0.0.30-macos-arm64.tar.gz   (macos-latest is arm64; macos-13 is not used)
 #
 # No dependency cache is configured on purpose: the compiler archive is the only large input, and a
 # stale cache entry could flatter a platform into passing with a toolchain the release manifest does not
@@ -48,7 +48,7 @@ permissions:
   contents: read
 
 env:
-  BLOOD_VERSION: "0.0.28"
+  BLOOD_VERSION: "0.0.30"
   WORKSPACE_DIR: blood
 
 jobs:
@@ -64,15 +64,15 @@ jobs:
         include:
           - os: ubuntu-latest
             platform: linux
-            asset: blood-0.0.28-linux-x86_64.tar.gz
+            asset: blood-0.0.30-linux-x86_64.tar.gz
             archive: tar
           - os: windows-latest
             platform: windows
-            asset: blood-0.0.28-windows-x86_64.zip
+            asset: blood-0.0.30-windows-x86_64.zip
             archive: zip
           - os: macos-latest
             platform: macos
-            asset: blood-0.0.28-macos-arm64.tar.gz
+            asset: blood-0.0.30-macos-arm64.tar.gz
             archive: tar
     steps:
       - name: Check out the repository
