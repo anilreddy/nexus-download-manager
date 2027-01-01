@@ -1,0 +1,97 @@
+/// Phase 2.31 proofs: TCP sockets, chunked reads, non-blocking reads and DNS, over the host's own
+/// `std` layers.
+///
+/// Each test wires the machine layer for the capability it proves — `std.sys.Net.Live` for sockets,
+/// `std.sys.Dns.Live` for name resolution — so the calls reach the kernel directly: `socket(2)`,
+/// `bind(2)`, `listen(2)`, `accept(2)`, `connect(2)`, `send`/`recv` on POSIX and Winsock2 on
+/// Windows. Nothing here is a test double: there is no `std.sim` layer and no stub transport in this
+/// file, because a simulated socket would prove the shape of an API and not that the OS answers it.
+///
+/// The traffic stays on the loopback interface and the resolver question is the machine's own
+/// `localhost`, so the suite needs no outbound access and reproduces on a runner without it.
+namespace nexus.audit.network_tests;
+
+test "Net.Live binds, listens, connects and carries bytes over loopback TCP" {
+    provide { std.sys.Net.Live } {
+        let listener: std.os.Fd = std.sys.Net.listen(
+            std.sys.SocketAddr.localhost(0u16), std.sys.ListenOptions { backlog: 16 },
+        )?
+        defer { std.sys.Net.close_quiet(move listener) }
+        let port: u16 = std.sys.Net.local_port(listener)?
+        assert port > 0u16
+
+        let client: std.os.Fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+        defer { std.sys.Net.close_quiet(move client) }
+        std.sys.Net.send(client, b"ping")?
+
+        let server: std.os.Fd = std.sys.Net.accept(listener)?
+        defer { std.sys.Net.close_quiet(move server) }
+        let received: std.bytes.Bytes = std.bytes.Bytes.new()
+        let n: u64 = std.sys.Net.recv(server, mut received)?
+        assert n == 4u64
+        assert received.view_of().eq(b"ping")
+    }
+}
+
+test "recv_upto appends chunk-sized reads into one body under a per-read cap" {
+    provide { std.sys.Net.Live } {
+        let listener: std.os.Fd = std.sys.Net.listen(
+            std.sys.SocketAddr.localhost(0u16), std.sys.ListenOptions { backlog: 16 },
+        )?
+        defer { std.sys.Net.close_quiet(move listener) }
+        let port: u16 = std.sys.Net.local_port(listener)?
+        let client: std.os.Fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+        defer { std.sys.Net.close_quiet(move client) }
+        let server: std.os.Fd = std.sys.Net.accept(listener)?
+        defer { std.sys.Net.close_quiet(move server) }
+
+        std.sys.Net.send(client, b"chunk-one")?
+        std.sys.Net.send(client, b"chunk-two")?
+
+        // A four-byte cap forces the body in over several reads, which is how a chunked response
+        // arrives: the reader owns the accumulation and the layer owns nothing beyond the socket.
+        let body: std.bytes.Bytes = std.bytes.Bytes.new()
+        let total: u64 = 0u64
+        while total < 18u64 {
+            let n: u64 = std.sys.Net.recv_upto(server, mut body, 4u64)?
+            assert n > 0u64
+            assert n <= 4u64
+            total = total + n
+        }
+        assert total == 18u64
+        assert body.view_of().eq(b"chunk-onechunk-two")
+    }
+}
+
+test "a non-blocking socket answers WouldBlock instead of stalling the reader" {
+    provide { std.sys.Net.Live } {
+        let listener: std.os.Fd = std.sys.Net.listen(
+            std.sys.SocketAddr.localhost(0u16), std.sys.ListenOptions { backlog: 16 },
+        )?
+        defer { std.sys.Net.close_quiet(move listener) }
+        let port: u16 = std.sys.Net.local_port(listener)?
+        let client: std.os.Fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+        defer { std.sys.Net.close_quiet(move client) }
+        let server: std.os.Fd = std.sys.Net.accept(listener)?
+        defer { std.sys.Net.close_quiet(move server) }
+        std.sys.Net.set_nonblocking(server, true)?
+
+        // Nothing was sent, so a bounded read must report would-block rather than park the thread:
+        // this is the seam a readiness poller waits on, and the reason a deadline can exist at all.
+        let body: std.bytes.Bytes = std.bytes.Bytes.new()
+        let would_block: bool = try {
+            let _ = std.sys.Net.recv(server, mut body)?
+            false
+        } catch {
+            std.sys.IoError { kind, .. } => kind is std.sys.IoKind.WouldBlock,
+        }
+        assert would_block
+    }
+}
+
+test "Dns.Live resolves the machine's own loopback name through the OS resolver" {
+    provide { std.sys.Dns.Live } {
+        let addresses: std.Vec<str> = std.sys.Dns.resolve("localhost")?
+        assert addresses.len() > 0u64
+    }
+}
