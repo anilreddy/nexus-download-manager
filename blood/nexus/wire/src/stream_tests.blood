@@ -1,0 +1,663 @@
+/// Real HTTP/1.1 responses over loopback TCP: fragmented heads, streamed bodies, chunked decoding,
+/// close-delimited bodies, truncation, limits and the consumer interface.
+///
+/// Every test binds a listening socket on `127.0.0.1` at an ephemeral port, connects the real client
+/// (`nexus.net.Connection` → `ResponseStream`), accepts the peer and lets *that* peer write bytes the
+/// way a server writes them: in pieces. Nothing here reaches the public internet, no name outside the
+/// machine is resolved, and no test double stands in for a socket — the operating system's own TCP
+/// stack is what is exercised, on all three platforms.
+///
+/// Two habits keep this honest. Fragmentation is forced rather than hoped for: a head larger than one
+/// read window cannot arrive in one read, and a body read with a small cap cannot arrive in one piece,
+/// so "fragmented across reads" is a property of the test, not of the scheduler. And every socket
+/// write goes through [[push]] / [[finish]], which answer `bool` instead of failing, so no test needs
+/// `?` after a stream exists and every stream is closed on every path it can reach.
+namespace nexus.wire;
+
+/// What one test read produced or refused.
+priv struct Drain {
+    body: std.bytes.Bytes,
+    total: u64,
+    ended: bool,
+    category: str,
+    text: str,
+    said: str,
+}
+
+/// Reads `s` to its end in pieces of at most `cap`, keeps the bytes and closes the stream.
+///
+/// This is the consumer contract in one helper: it never fails, it always closes, and it reports the
+/// totals the stream reported so a test can compare them with what the peer sent.
+priv fn drain(move s: ResponseStream, cap: u64) -> Drain needs { std.sys.Net } {
+    let body: std.bytes.Bytes = std.bytes.Bytes.new()
+    let current: ResponseStream = s
+    loop {
+        match ResponseStream.next(move current, mut body, cap) {
+            .Chunk { stream, length: _ } => current = stream,
+            .End { stream, total } => {
+                ResponseStream.close(move stream)
+                let text: str = std.text.from_utf8_lossy(body.view_of())
+                return Drain {
+                    body: body,
+                    total: total,
+                    ended: true,
+                    category: "ended",
+                    text: text,
+                    said: "",
+                }
+            }
+            .Failed { stream, error } => {
+                let total: u64 = ResponseStream.received(stream)
+                ResponseStream.close(move stream)
+                let text: str = std.text.from_utf8_lossy(body.view_of())
+                let said: str = WireError.text(error)
+                return Drain {
+                    body: body,
+                    total: total,
+                    ended: false,
+                    category: WireError.category(error),
+                    text: text,
+                    said: said,
+                }
+            }
+        }
+    }
+}
+
+/// Binds a loopback listener at an ephemeral port: the descriptor and its port.
+priv fn listen() -> (std.os.Fd, u16) needs { std.sys.Net } fails { std.sys.IoError } {
+    let listener: std.os.Fd = std.sys.Net.listen(
+        std.sys.SocketAddr.localhost(0u16), std.sys.ListenOptions { backlog: 8 },
+    )?
+    let port: u16 = try {
+        std.sys.Net.local_port(listener)?
+    } catch {
+        err => {
+            std.sys.Net.close_quiet(move listener)
+            fail err
+        }
+    }
+    (listener, port)
+}
+
+/// Dials `port` and accepts the peer, in the only order one thread can: `connect` completes against
+/// the listener's backlog, so the `accept` that follows returns the connected peer instead of waiting.
+priv fn connect(listener: std.os.Fd, port: u16)
+    -> (nexus.net.Connection, std.os.Fd)
+    needs { std.sys.Dns, std.sys.Net } fails { std.sys.IoError, nexus.net.NetError } {
+    let endpoint: nexus.net.Endpoint = nexus.net.Endpoint.parse("127.0.0.1", port)?
+    let conn: nexus.net.Connection = nexus.net.Connection.open(endpoint)?
+    let peer: std.os.Fd = try {
+        std.sys.Net.accept(listener)?
+    } catch {
+        err => {
+            nexus.net.Connection.close(move conn)
+            fail err
+        }
+    }
+    let dialled: nexus.net.Connection = conn
+    (dialled, peer)
+}
+
+/// Writes `bytes` to `fd`, answering whether they all went: `false` instead of a failure to propagate.
+priv fn push(fd: std.os.Fd, bytes: [u8]) -> bool needs { std.sys.Net } {
+    let sent: bool = try {
+        std.sys.Net.send(fd, bytes)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    sent
+}
+
+/// Half-closes `fd`, answering whether the close was accepted: the graceful end a clean close needs.
+priv fn finish(fd: std.os.Fd) -> bool needs { std.sys.Net } {
+    let closed: bool = try {
+        std.sys.Net.shutdown_write(fd)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    closed
+}
+
+/// The text of `body`, for comparisons against what a server sent.
+priv fn text_of(body: std.bytes.Bytes) -> str {
+    std.text.from_utf8_lossy(body.view_of())
+}
+
+/// A head larger than one 8 KiB read window, so the head reader must loop more than once.
+priv fn large_head(fields: u64) -> str {
+    let out: str = std.text.with_capacity(64u64 + fields * 40u64)
+    out.push("HTTP/1.1 200 OK\r\nContent-Length: 6\r\n")
+    let i: u64 = 0u64
+    while i < fields {
+        out.push("X-Pad-")
+        std.text.push_u64(mut out, i)
+        out.push(": 0123456789012345678901234567\r\n")
+        i = i + 1u64
+    }
+    out.push("\r\n")
+    out
+}
+
+test "a Content-Length body streams in order and ends with the promised total" {
+    provide { std.sys.Net.Live, std.sys.Dns.Live } {
+        let (listener, port) = listen()?
+        defer std.sys.Net.close_quiet(move listener)
+        let pair: (nexus.net.Connection, std.os.Fd) = connect(listener, port)?
+        let conn: nexus.net.Connection = pair.0
+        let peer: std.os.Fd = pair.1
+        defer std.sys.Net.close_quiet(move peer)
+        let head_bytes: str = "HTTP/1.1 200 OK\r\nContent-Length: 17\r\n\r\n"
+        assert push(peer, head_bytes) == true
+        let opened: Opened = ResponseStream.open(conn, Limits.standard())
+        match opened {
+            .Failed { error } => {
+                let text: str = WireError.text(error)
+                assert text == "<unexpected open failure>"
+            }
+            .Ready { head, stream } => {
+                assert Head.status_code(head) == 200u16
+                assert Framing.as_str(Head.framing(head)) == "content-length"
+                assert Head.expected(head) == .Some(17u64)
+                assert push(peer, "hello, wire world") == true
+                let outcome: Drain = drain(stream, 3u64)
+                assert outcome.ended == true
+                assert outcome.total == 17u64
+                assert outcome.text == "hello, wire world"
+                assert outcome.body.len() == 17u64
+            }
+        }
+    }
+}
+
+test "a head larger than one read window is assembled from several reads" {
+    provide { std.sys.Net.Live, std.sys.Dns.Live } {
+        let (listener, port) = listen()?
+        defer std.sys.Net.close_quiet(move listener)
+        let pair: (nexus.net.Connection, std.os.Fd) = connect(listener, port)?
+        let conn: nexus.net.Connection = pair.0
+        let peer: std.os.Fd = pair.1
+        defer std.sys.Net.close_quiet(move peer)
+        let roomy: Limits = Limits {
+            max_head_bytes: 65536u64,
+            max_headers: 300u64,
+            max_chunk_line: 8192u64,
+            max_body_bytes: 0u64,
+        }
+        let head_bytes: str = large_head(260u64)
+        assert head_bytes.len > 8192u64
+        assert push(peer, head_bytes) == true
+        assert push(peer, "abcdef") == true
+        let opened: Opened = ResponseStream.open(conn, roomy)
+        match opened {
+            .Failed { error } => {
+                let text: str = WireError.text(error)
+                assert text == "<unexpected open failure>"
+            }
+            .Ready { head, stream } => {
+                assert Head.header_count(head) == 261u64
+                assert Head.get(head, "x-pad-259") == .Some("0123456789012345678901234567")
+                let outcome: Drain = drain(stream, 64u64)
+                assert outcome.ended == true
+                assert outcome.text == "abcdef"
+            }
+        }
+    }
+}
+
+test "bytes that arrive after the head are the body's first bytes, not lost" {
+    provide { std.sys.Net.Live, std.sys.Dns.Live } {
+        let (listener, port) = listen()?
+        defer std.sys.Net.close_quiet(move listener)
+        let pair: (nexus.net.Connection, std.os.Fd) = connect(listener, port)?
+        let conn: nexus.net.Connection = pair.0
+        let peer: std.os.Fd = pair.1
+        defer std.sys.Net.close_quiet(move peer)
+        let together: str = std.text.with_capacity(96u64)
+        together.push("HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n01234")
+        assert push(peer, together) == true
+        let opened: Opened = ResponseStream.open(conn, Limits.standard())
+        match opened {
+            .Failed { error } => {
+                let text: str = WireError.text(error)
+                assert text == "<unexpected open failure>"
+            }
+            .Ready { head: _, stream } => {
+                assert push(peer, "56789") == true
+                let outcome: Drain = drain(stream, 4u64)
+                assert outcome.ended == true
+                assert outcome.total == 10u64
+                assert outcome.text == "0123456789"
+            }
+        }
+    }
+}
+
+test "a chunked body decodes across pieces, with extensions and trailers" {
+    provide { std.sys.Net.Live, std.sys.Dns.Live } {
+        let (listener, port) = listen()?
+        defer std.sys.Net.close_quiet(move listener)
+        let pair: (nexus.net.Connection, std.os.Fd) = connect(listener, port)?
+        let conn: nexus.net.Connection = pair.0
+        let peer: std.os.Fd = pair.1
+        defer std.sys.Net.close_quiet(move peer)
+        let head_bytes: str = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+        assert push(peer, head_bytes) == true
+        assert push(peer, "5\r\nhello\r\n") == true
+        assert push(peer, "6;note=1\r\n world\r\n") == true
+        assert push(peer, "0\r\nX-Sum: 11\r\n\r\n") == true
+        let opened: Opened = ResponseStream.open(conn, Limits.standard())
+        match opened {
+            .Failed { error } => {
+                let text: str = WireError.text(error)
+                assert text == "<unexpected open failure>"
+            }
+            .Ready { head, stream } => {
+                assert Framing.as_str(Head.framing(head)) == "chunked"
+                assert Head.expected(head) == .None
+                let outcome: Drain = drain(stream, 4u64)
+                assert outcome.ended == true
+                assert outcome.total == 11u64
+                assert outcome.text == "hello world"
+            }
+        }
+    }
+}
+
+test "a chunk size that is not hexadecimal is refused" {
+    provide { std.sys.Net.Live, std.sys.Dns.Live } {
+        let (listener, port) = listen()?
+        defer std.sys.Net.close_quiet(move listener)
+        let pair: (nexus.net.Connection, std.os.Fd) = connect(listener, port)?
+        let conn: nexus.net.Connection = pair.0
+        let peer: std.os.Fd = pair.1
+        defer std.sys.Net.close_quiet(move peer)
+        let head_bytes: str = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+        assert push(peer, head_bytes) == true
+        assert push(peer, "zz\r\nhello\r\n0\r\n\r\n") == true
+        let opened: Opened = ResponseStream.open(conn, Limits.standard())
+        match opened {
+            .Failed { error } => {
+                let text: str = WireError.text(error)
+                assert text == "<unexpected open failure>"
+            }
+            .Ready { head: _, stream } => {
+                let outcome: Drain = drain(stream, 8u64)
+                assert outcome.ended == false
+                assert outcome.category == "invalid_chunk_size"
+            }
+        }
+    }
+}
+
+test "a chunk that is not followed by CRLF is refused" {
+    provide { std.sys.Net.Live, std.sys.Dns.Live } {
+        let (listener, port) = listen()?
+        defer std.sys.Net.close_quiet(move listener)
+        let pair: (nexus.net.Connection, std.os.Fd) = connect(listener, port)?
+        let conn: nexus.net.Connection = pair.0
+        let peer: std.os.Fd = pair.1
+        defer std.sys.Net.close_quiet(move peer)
+        let head_bytes: str = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+        assert push(peer, head_bytes) == true
+        assert push(peer, "3\r\nabcXY") == true
+        let opened: Opened = ResponseStream.open(conn, Limits.standard())
+        match opened {
+            .Failed { error } => {
+                let text: str = WireError.text(error)
+                assert text == "<unexpected open failure>"
+            }
+            .Ready { head: _, stream } => {
+                let outcome: Drain = drain(stream, 8u64)
+                assert outcome.ended == false
+                assert outcome.category == "malformed"
+                assert outcome.text == "abc"
+                let mentions: Option<u64> = std.text.find_sub_in(
+                    outcome.said, 0u64, outcome.said.len, "CRLF",
+                )
+                assert mentions != .None
+                let marker: Option<u64> = std.text.find_sub_in(
+                    outcome.category, 0u64, outcome.category.len, "malformed",
+                )
+                assert marker == .Some(0u64)
+            }
+        }
+    }
+}
+
+test "an empty body ends immediately" {
+    provide { std.sys.Net.Live, std.sys.Dns.Live } {
+        let (listener, port) = listen()?
+        defer std.sys.Net.close_quiet(move listener)
+        let pair: (nexus.net.Connection, std.os.Fd) = connect(listener, port)?
+        let conn: nexus.net.Connection = pair.0
+        let peer: std.os.Fd = pair.1
+        defer std.sys.Net.close_quiet(move peer)
+        let head_bytes: str = "HTTP/1.1 204 No Content\r\n\r\n"
+        assert push(peer, head_bytes) == true
+        let opened: Opened = ResponseStream.open(conn, Limits.standard())
+        match opened {
+            .Failed { error } => {
+                let text: str = WireError.text(error)
+                assert text == "<unexpected open failure>"
+            }
+            .Ready { head, stream } => {
+                assert Framing.as_str(Head.framing(head)) == "empty"
+                assert Head.expected(head) == .None
+                let outcome: Drain = drain(stream, 16u64)
+                assert outcome.ended == true
+                assert outcome.total == 0u64
+                assert outcome.text == ""
+            }
+        }
+    }
+}
+
+test "a close-delimited body ends when the peer closes, not before" {
+    provide { std.sys.Net.Live, std.sys.Dns.Live } {
+        let (listener, port) = listen()?
+        defer std.sys.Net.close_quiet(move listener)
+        let pair: (nexus.net.Connection, std.os.Fd) = connect(listener, port)?
+        let conn: nexus.net.Connection = pair.0
+        let peer: std.os.Fd = pair.1
+        defer std.sys.Net.close_quiet(move peer)
+        let head_bytes: str = "HTTP/1.0 200 OK\r\nServer: nexus-test\r\n\r\n"
+        assert push(peer, head_bytes) == true
+        assert push(peer, "until the close") == true
+        assert finish(peer) == true
+        let opened: Opened = ResponseStream.open(conn, Limits.standard())
+        match opened {
+            .Failed { error } => {
+                let text: str = WireError.text(error)
+                assert text == "<unexpected open failure>"
+            }
+            .Ready { head, stream } => {
+                assert Framing.as_str(Head.framing(head)) == "close-delimited"
+                assert Head.expected(head) == .None
+                let outcome: Drain = drain(stream, 5u64)
+                assert outcome.ended == true
+                assert outcome.total == 15u64
+                assert outcome.text == "until the close"
+            }
+        }
+    }
+}
+
+test "a body that stops early is truncated, with both numbers" {
+    provide { std.sys.Net.Live, std.sys.Dns.Live } {
+        let (listener, port) = listen()?
+        defer std.sys.Net.close_quiet(move listener)
+        let pair: (nexus.net.Connection, std.os.Fd) = connect(listener, port)?
+        let conn: nexus.net.Connection = pair.0
+        let peer: std.os.Fd = pair.1
+        defer std.sys.Net.close_quiet(move peer)
+        let head_bytes: str = "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n"
+        assert push(peer, head_bytes) == true
+        assert push(peer, "0123") == true
+        assert finish(peer) == true
+        let opened: Opened = ResponseStream.open(conn, Limits.standard())
+        match opened {
+            .Failed { error } => {
+                let text: str = WireError.text(error)
+                assert text == "<unexpected open failure>"
+            }
+            .Ready { head: _, stream } => {
+                let outcome: Drain = drain(stream, 4u64)
+                assert outcome.ended == false
+                assert outcome.category == "truncated_body"
+                assert outcome.total == 4u64
+                assert outcome.text == "0123"
+                let described: str = WireError.detail(WireError.TruncatedBody {
+                    expected: 10u64,
+                    received: 4u64,
+                })
+                assert described.len > 0u64
+            }
+        }
+    }
+}
+
+test "a peer that closes before the head is a truncated head" {
+    provide { std.sys.Net.Live, std.sys.Dns.Live } {
+        let (listener, port) = listen()?
+        defer std.sys.Net.close_quiet(move listener)
+        let pair: (nexus.net.Connection, std.os.Fd) = connect(listener, port)?
+        let conn: nexus.net.Connection = pair.0
+        let peer: std.os.Fd = pair.1
+        defer std.sys.Net.close_quiet(move peer)
+        let partial: str = "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n"
+        assert push(peer, partial) == true
+        assert finish(peer) == true
+        let opened: Opened = ResponseStream.open(conn, Limits.standard())
+        match opened {
+            .Ready { head: _, stream } => {
+                ResponseStream.close(move stream)
+                assert false
+            }
+            .Failed { error } => assert WireError.category(error) == "truncated_head",
+        }
+    }
+}
+
+test "a head over its limit is refused before the blank line arrives" {
+    provide { std.sys.Net.Live, std.sys.Dns.Live } {
+        let (listener, port) = listen()?
+        defer std.sys.Net.close_quiet(move listener)
+        let pair: (nexus.net.Connection, std.os.Fd) = connect(listener, port)?
+        let conn: nexus.net.Connection = pair.0
+        let peer: std.os.Fd = pair.1
+        defer std.sys.Net.close_quiet(move peer)
+        let tight: Limits = Limits {
+            max_head_bytes: 64u64,
+            max_headers: 128u64,
+            max_chunk_line: 8192u64,
+            max_body_bytes: 0u64,
+        }
+        let noisy: str = large_head(40u64)
+        assert push(peer, noisy) == true
+        let opened: Opened = ResponseStream.open(conn, tight)
+        match opened {
+            .Ready { head: _, stream } => {
+                ResponseStream.close(move stream)
+                assert false
+            }
+            .Failed { error } => assert WireError.category(error) == "head_too_large",
+        }
+    }
+}
+
+test "a body limit stops the stream that crosses it" {
+    provide { std.sys.Net.Live, std.sys.Dns.Live } {
+        let (listener, port) = listen()?
+        defer std.sys.Net.close_quiet(move listener)
+        let pair: (nexus.net.Connection, std.os.Fd) = connect(listener, port)?
+        let conn: nexus.net.Connection = pair.0
+        let peer: std.os.Fd = pair.1
+        defer std.sys.Net.close_quiet(move peer)
+        let capped: Limits = Limits {
+            max_head_bytes: 65536u64,
+            max_headers: 128u64,
+            max_chunk_line: 8192u64,
+            max_body_bytes: 5u64,
+        }
+        let head_bytes: str = "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n"
+        assert push(peer, head_bytes) == true
+        assert push(peer, "0123456789") == true
+        let opened: Opened = ResponseStream.open(conn, capped)
+        match opened {
+            .Failed { error } => {
+                let text: str = WireError.text(error)
+                assert text == "<unexpected open failure>"
+            }
+            .Ready { head: _, stream } => {
+                let outcome: Drain = drain(stream, 3u64)
+                assert outcome.ended == false
+                assert outcome.category == "body_too_large"
+            }
+        }
+    }
+}
+
+test "a zero-byte cap is refused rather than reported as an empty piece" {
+    provide { std.sys.Net.Live, std.sys.Dns.Live } {
+        let (listener, port) = listen()?
+        defer std.sys.Net.close_quiet(move listener)
+        let pair: (nexus.net.Connection, std.os.Fd) = connect(listener, port)?
+        let conn: nexus.net.Connection = pair.0
+        let peer: std.os.Fd = pair.1
+        defer std.sys.Net.close_quiet(move peer)
+        let head_bytes: str = "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nabcd"
+        assert push(peer, head_bytes) == true
+        let opened: Opened = ResponseStream.open(conn, Limits.standard())
+        match opened {
+            .Failed { error } => {
+                let text: str = WireError.text(error)
+                assert text == "<unexpected open failure>"
+            }
+            .Ready { head: _, stream } => {
+                let outcome: Drain = drain(stream, 0u64)
+                assert outcome.ended == false
+                assert outcome.category == "malformed"
+            }
+        }
+    }
+}
+
+test "a large body streams in bounded pieces, complete and in order" {
+    provide { std.sys.Net.Live, std.sys.Dns.Live } {
+        let (listener, port) = listen()?
+        defer std.sys.Net.close_quiet(move listener)
+        let pair: (nexus.net.Connection, std.os.Fd) = connect(listener, port)?
+        let conn: nexus.net.Connection = pair.0
+        let peer: std.os.Fd = pair.1
+        defer std.sys.Net.close_quiet(move peer)
+        let head_bytes: str = "HTTP/1.1 200 OK\r\nContent-Length: 65536\r\n\r\n"
+        assert push(peer, head_bytes) == true
+        let opened: Opened = ResponseStream.open(conn, Limits.standard())
+        match opened {
+            .Failed { error } => {
+                let text: str = WireError.text(error)
+                assert text == "<unexpected open failure>"
+            }
+            .Ready { head: _, stream } => {
+                // Sixteen 4 KiB writes, each marked with its own index in the first byte, read as the
+                // writes happen: the peer never has more than one piece queued ahead of the client.
+                let body: std.bytes.Bytes = std.bytes.Bytes.new()
+                let slice: std.bytes.Bytes = std.bytes.Bytes.zeroed(4096u64)
+                let current: ResponseStream = stream
+                let sent: u64 = 0u64
+                let ended: bool = false
+                let received_all: u64 = 0u64
+                let failure: str = ""
+                loop {
+                    if sent < 16u64 {
+                        slice.set(0u64, sent.to_u8())
+                        assert push(peer, slice.view_of()) == true
+                        sent = sent + 1u64
+                    }
+                    match ResponseStream.next(move current, mut body, 4096u64) {
+                        .Chunk { stream: next_stream, length } => {
+                            assert length > 0u64
+                            assert length <= 4096u64
+                            current = next_stream
+                        }
+                        .End { stream: final_stream, total } => {
+                            ResponseStream.close(move final_stream)
+                            ended = true
+                            received_all = total
+                            break
+                        }
+                        .Failed { stream: final_stream, error } => {
+                            ResponseStream.close(move final_stream)
+                            failure = WireError.category(error)
+                            break
+                        }
+                    }
+                }
+                assert failure == ""
+                assert ended == true
+                assert received_all == 65536u64
+                assert body.len() == 65536u64
+                assert body.byte(0u64) == 0u8
+                assert body.byte(4096u64) == 1u8
+                assert body.byte(61440u64) == 15u8
+            }
+        }
+    }
+}
+
+test "the consumer interface receives the head, the pieces in order and the end" {
+    provide { std.sys.Net.Live, std.sys.Dns.Live, BodySink.Collect } {
+        let (listener, port) = listen()?
+        defer std.sys.Net.close_quiet(move listener)
+        let pair: (nexus.net.Connection, std.os.Fd) = connect(listener, port)?
+        let conn: nexus.net.Connection = pair.0
+        let peer: std.os.Fd = pair.1
+        defer std.sys.Net.close_quiet(move peer)
+        let head_bytes: str = "HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n"
+        assert push(peer, head_bytes) == true
+        assert push(peer, "streamed!") == true
+        let opened: Opened = ResponseStream.open(conn, Limits.standard())
+        match opened {
+            .Failed { error } => {
+                let text: str = WireError.text(error)
+                assert text == "<unexpected open failure>"
+            }
+            .Ready { head, stream } => {
+                let done: Streamed = drive(stream, head, 4u64)
+                match done {
+                    .Failed { error } => {
+                        let text: str = WireError.text(error)
+                        assert text == "<unexpected drive failure>"
+                    }
+                    .Complete { total, chunks } => {
+                        assert total == 9u64
+                        assert chunks == 3u64
+                        assert BodySinkControl.ended() == true
+                        assert BodySinkControl.total() == 9u64
+                        assert BodySinkControl.chunks() == 3u64
+                        assert BodySinkControl.framing() == "content-length"
+                        assert BodySinkControl.expected() == .Some(9u64)
+                        assert BodySinkControl.body() == "streamed!"
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "a failed drive reports the failure and still gives the consumer what arrived" {
+    provide { std.sys.Net.Live, std.sys.Dns.Live, BodySink.Collect } {
+        let (listener, port) = listen()?
+        defer std.sys.Net.close_quiet(move listener)
+        let pair: (nexus.net.Connection, std.os.Fd) = connect(listener, port)?
+        let conn: nexus.net.Connection = pair.0
+        let peer: std.os.Fd = pair.1
+        defer std.sys.Net.close_quiet(move peer)
+        let head_bytes: str = "HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\n"
+        assert push(peer, head_bytes) == true
+        assert push(peer, "abc") == true
+        assert finish(peer) == true
+        let opened: Opened = ResponseStream.open(conn, Limits.standard())
+        match opened {
+            .Failed { error } => {
+                let text: str = WireError.text(error)
+                assert text == "<unexpected open failure>"
+            }
+            .Ready { head, stream } => {
+                let done: Streamed = drive(stream, head, 2u64)
+                match done {
+                    .Complete { total: _, chunks: _ } => assert false,
+                    .Failed { error } => {
+                        assert WireError.category(error) == "truncated_body"
+                        assert BodySinkControl.ended() == false
+                        assert BodySinkControl.total() == 3u64
+                        assert BodySinkControl.body() == "abc"
+                    }
+                }
+            }
+        }
+    }
+}

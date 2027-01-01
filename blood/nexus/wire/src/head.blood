@@ -1,0 +1,596 @@
+/// The response head as values, and the single decision it supports: how the body ends.
+///
+/// Parsing is total: [[parse_head]] either answers a [[Head]] or one [[WireError]] naming the phase
+/// and the values that made the response unacceptable. Nothing is guessed and nothing is repaired —
+/// a header line without a colon is refused rather than skipped, two `Content-Length` fields that
+/// disagree are refused rather than resolved in either direction, and a `Transfer-Encoding` this
+/// layer does not implement is refused rather than read as an identity body. Rejecting is the safe
+/// answer for a downloader: a body whose length is uncertain is a file of uncertain length.
+///
+/// Deliberate restrictions, documented rather than silent:
+///
+/// - the head must be valid UTF-8, so a field carrying raw `obs-text` bytes (which RFC 7230 permits a
+///   sender to use) is refused instead of being decoded with a guessed single-byte charset;
+/// - obsolete line folding (a continuation line starting with SP or HTAB) is refused, as RFC 7230
+///   §3.2.4 tells recipients to do, rather than unfolded;
+/// - a `Transfer-Encoding` must be exactly one `chunked` coding: `gzip`, `chunked, chunked` and
+///   `gzip, chunked` are all refused, because this phase implements no other coding and decoding only
+///   some of them would misreport the body;
+/// - `Transfer-Encoding` together with `Content-Length` is refused as conflicting framing (RFC 7230
+///   §3.3.3 calls it a request-smuggling shape), never resolved by preferring one;
+/// - [[parse_head]] is given exactly the bytes up to and including the blank line, and reads all of
+///   them; bytes after that line belong to the body and are not this function's input.
+namespace nexus.wire;
+
+/// The protocol version a response announced. HTTP/0.9 and HTTP/2 are not versions of this layer.
+@derive(Copy)
+pub enum Version {
+    Http10,
+    Http11,
+}
+
+/// The version as it is written on the wire.
+pub fn Version.as_str(v: Version) -> str {
+    match v {
+        .Http10 => "HTTP/1.0",
+        .Http11 => "HTTP/1.1",
+    }
+}
+
+/// A status code and its reason phrase.
+///
+/// The code decides everything; the phrase is advisory text a server may leave empty and spell
+/// anything, so it is kept for diagnostics and never inspected.
+pub struct Status {
+    code: u16,
+    reason: str,
+}
+
+/// `1xx`: informational, so no final response yet.
+pub fn Status.is_informational(s: Status) -> bool {
+    s.code >= 100u16 && s.code < 200u16
+}
+
+/// `2xx`: the request was accepted.
+pub fn Status.is_success(s: Status) -> bool {
+    s.code >= 200u16 && s.code < 300u16
+}
+
+/// `3xx`: the resource moved.
+pub fn Status.is_redirect(s: Status) -> bool {
+    s.code >= 300u16 && s.code < 400u16
+}
+
+/// `4xx`: the request was refused.
+pub fn Status.is_client_error(s: Status) -> bool {
+    s.code >= 400u16 && s.code < 500u16
+}
+
+/// `5xx`: the server failed.
+pub fn Status.is_server_error(s: Status) -> bool {
+    s.code >= 500u16 && s.code < 600u16
+}
+
+/// Whether this status forbids a body, which is the only reading of `1xx`, `204` and `304` that is
+/// not a framing guess: RFC 7230 §3.3.3 defines those as bodiless regardless of the fields present.
+pub fn Status.body_forbidden(s: Status) -> bool {
+    s.code == 204u16 || s.code == 304u16 || Status.is_informational(s)
+}
+
+/// One field line, with its name as it arrived and its value free of surrounding whitespace.
+pub struct Header {
+    name: str,
+    value: str,
+}
+
+/// The field lines of one head, in the order they arrived, with case-insensitive lookup.
+///
+/// Order is preserved because a head is a sequence, and a caller reading it back for a diagnostic
+/// should see what the server wrote. Lookup is case-insensitive because HTTP field names are:
+/// `Content-Length`, `content-length` and `CONTENT-LENGTH` are one field, and a parser that treated
+/// them as three would miss a second framing header.
+pub struct Headers {
+    items: Vec<Header>,
+}
+
+/// How many field lines arrived.
+pub fn Headers.len(h: Headers) -> u64 {
+    h.items.len()
+}
+
+/// The first value of `name`, matched without regard to ASCII case, or `.None`.
+pub fn Headers.get(h: Headers, name: str) -> Option<str> {
+    let i: u64 = 0u64
+    while i < h.items.len() {
+        if same_name(h.items[i].name.clone(), name) {
+            return .Some(h.items[i].value.clone())
+        }
+        i = i + 1u64
+    }
+    .None
+}
+
+/// How many values `name` has.
+pub fn Headers.count(h: Headers, name: str) -> u64 {
+    let seen: u64 = 0u64
+    let i: u64 = 0u64
+    while i < h.items.len() {
+        if same_name(h.items[i].name.clone(), name) {
+            seen = seen + 1u64
+        }
+        i = i + 1u64
+    }
+    seen
+}
+
+/// Every value of `name`, in the order they arrived.
+pub fn Headers.all(h: Headers, name: str) -> Vec<str> {
+    let found: Vec<str> = Vec.new<str>()
+    let i: u64 = 0u64
+    while i < h.items.len() {
+        if same_name(h.items[i].name.clone(), name) {
+            found.push(h.items[i].value.clone())
+        }
+        i = i + 1u64
+    }
+    found
+}
+
+/// How the bytes after the head end. Decided once, when the head is parsed.
+@derive(Copy)
+pub enum Framing {
+    /// No body at all: `1xx`, `204` and `304` never carry one.
+    Empty,
+    /// Exactly `length` bytes follow.
+    Length { length: u64 },
+    /// `Transfer-Encoding: chunked`: a size line, that many bytes, CRLF, repeated, then a zero size.
+    Chunked,
+    /// The body ends when the peer closes the connection, and nowhere else.
+    CloseDelimited,
+}
+
+/// A stable name for the framing, for logs, metrics and test expectations.
+pub fn Framing.as_str(f: Framing) -> str {
+    match f {
+        .Empty => "empty",
+        .Length { .. } => "content-length",
+        .Chunked => "chunked",
+        .CloseDelimited => "close-delimited",
+    }
+}
+
+/// The promised body length, when the framing promises one.
+pub fn Framing.expected(f: Framing) -> Option<u64> {
+    match f {
+        .Length { length } => .Some(length),
+        .Empty => .Some(0u64),
+        .Chunked => .None,
+        .CloseDelimited => .None,
+    }
+}
+
+/// One response head, parsed: the version, the status, the fields and the framing they decided.
+pub struct Head {
+    version: Version,
+    status: Status,
+    headers: Headers,
+    content_length: Option<u64>,
+    body_framing: Framing,
+}
+
+/// The version the server announced.
+pub fn Head.version(h: Head) -> Version {
+    h.version
+}
+
+/// The status code, as a number.
+pub fn Head.status_code(h: Head) -> u16 {
+    h.status.code
+}
+
+/// The reason phrase as it arrived, which may be empty.
+pub fn Head.reason(h: Head) -> str {
+    h.status.reason.clone()
+}
+
+/// How many field lines the head carried.
+pub fn Head.header_count(h: Head) -> u64 {
+    h.headers.len()
+}
+
+/// The first value of `name`, matched without regard to ASCII case, or `.None`.
+pub fn Head.get(h: Head, name: str) -> Option<str> {
+    h.headers.get(name)
+}
+
+/// Every value of `name`, in the order they arrived.
+pub fn Head.all(h: Head, name: str) -> Vec<str> {
+    h.headers.all(name)
+}
+
+/// How the body ends.
+pub fn Head.framing(h: Head) -> Framing {
+    h.body_framing
+}
+
+/// The length the head promised, or `.None` when the framing does not promise one.
+pub fn Head.expected(h: Head) -> Option<u64> {
+    h.content_length
+}
+
+/// The bounds a caller sets on what this layer will accept.
+///
+/// Each is a policy, not a protocol rule: the protocol has no maximum head size, and a downloader
+/// that accepted an unbounded head would be one a single server can exhaust. `0` means "no limit"
+/// for `max_body_bytes` only — a body is never buffered here, so that bound is a policy on how much a
+/// caller is willing to receive, not on how much memory is used. Every other zero is refused by
+/// [[parse_head]]: a head limit of zero bytes cannot accept a status line, and refusing the
+/// configuration is clearer than refusing every response.
+@derive(Copy)
+pub struct Limits {
+    max_head_bytes: u64,
+    max_headers: u64,
+    max_chunk_line: u64,
+    max_body_bytes: u64,
+}
+
+/// 64 KiB of head, 128 fields, an 8 KiB chunk-size line and no bound on the body a caller accepts.
+pub fn Limits.standard() -> Limits {
+    Limits {
+        max_head_bytes: 65536u64,
+        max_headers: 128u64,
+        max_chunk_line: 8192u64,
+        max_body_bytes: 0u64,
+    }
+}
+
+/// Whether `limits` is usable: every bound but the body's must be at least one.
+pub fn Limits.is_usable(l: Limits) -> bool {
+    l.max_head_bytes > 0u64 && l.max_headers > 0u64 && l.max_chunk_line > 0u64
+}
+
+/// The head limit.
+pub fn Limits.head_bytes(l: Limits) -> u64 {
+    l.max_head_bytes
+}
+
+/// The field-count limit.
+pub fn Limits.header_count(l: Limits) -> u64 {
+    l.max_headers
+}
+
+/// The chunk-size-line limit.
+pub fn Limits.chunk_line(l: Limits) -> u64 {
+    l.max_chunk_line
+}
+
+/// The body limit, or `0` when a caller accepts any length.
+pub fn Limits.body_bytes(l: Limits) -> u64 {
+    l.max_body_bytes
+}
+
+/// Parses the bytes of one head — status line, fields and blank line included — into a [[Head]].
+pub fn parse_head(section: [u8], limits: Limits) -> Head fails { WireError } {
+    if !limits.is_usable() {
+        fail WireError.LimitInvalid {
+            detail: "head bytes, header count and chunk line must each be at least one",
+        }
+    }
+    if section.len() > limits.max_head_bytes {
+        fail WireError.HeadTooLarge { limit: limits.max_head_bytes, seen: section.len() }
+    }
+    let text: str = try {
+        std.text.from_utf8_slice(section)?
+    } catch {
+        err => fail WireError.Malformed { phase: .Head, detail: "the head is not valid UTF-8" },
+    }
+    let lines: Vec<str> = std.text.split(text, "\r\n")
+    if lines.len() < 3u64 {
+        fail WireError.Malformed {
+            phase: .Head,
+            detail: "the head has no status line and blank line",
+        }
+    }
+    let opening: StatusLine = parse_status_line(lines[0u64].clone())?
+    let headers: Headers = parse_fields(lines, limits)?
+    let length: Option<u64> = content_length_of(headers)?
+    let chunked: bool = if Status.body_forbidden(opening.status) {
+        false
+    } else {
+        transfer_coding(headers)?
+    }
+    let framing: Framing = decide_framing(opening.status, length, chunked)?
+    Head {
+        version: opening.version,
+        status: opening.status,
+        headers: headers,
+        content_length: length,
+        body_framing: framing,
+    }
+}
+
+/// The first line of a head, split into the two things it decides.
+struct StatusLine {
+    version: Version,
+    status: Status,
+}
+
+/// `HTTP/1.1 200 OK` → the version, the code and the phrase, or one refusal.
+fn parse_status_line(line: str) -> StatusLine fails { WireError } {
+    let parts: Vec<str> = std.text.splitn(line, " ", 3u64)
+    if parts.len() < 2u64 {
+        fail WireError.Malformed {
+            phase: .StatusLine,
+            detail: "the status line has no version, code and phrase separated by spaces",
+        }
+    }
+    let token: str = parts[0u64].clone()
+    let version: Version = try {
+        version_of(token)?
+    } catch {
+        err => fail err,
+    }
+    let digits: str = parts[1u64].clone()
+    if digits.len != 3u64 {
+        fail WireError.Malformed {
+            phase: .StatusLine,
+            detail: "the status code is not exactly three digits",
+        }
+    }
+    let code: u16 = status_code_of(digits.clone())?
+    if code < 100u16 {
+        fail WireError.Malformed { phase: .StatusLine, detail: "the status code is below 100" }
+    }
+    let reason: str = if parts.len() == 3u64 { parts[2u64].clone() } else { "" }
+    StatusLine { version: version, status: Status { code: code, reason: reason } }
+}
+
+/// One of the two versions this layer speaks, or the token that was sent instead.
+fn version_of(token: str) -> Version fails { WireError } {
+    if token == "HTTP/1.1" {
+        return .Http11
+    }
+    if token == "HTTP/1.0" {
+        return .Http10
+    }
+    fail WireError.UnsupportedVersion { version: token.clone() }
+}
+
+/// Three ASCII digits → the number they spell, or a refusal.
+fn status_code_of(digits: str) -> u16 fails { WireError } {
+    let value: u16 = 0u16
+    let i: u64 = 0u64
+    while i < digits.len {
+        let b: u8 = digits.byte(i)
+        if !std.text.is_ascii_digit(b) {
+            fail WireError.Malformed {
+                phase: .StatusLine,
+                detail: "the status code is not a decimal number",
+            }
+        }
+        value = value * 10u16 + b.to_u16() - 48u16
+        i = i + 1u64
+    }
+    value
+}
+
+/// Every field line after the status line, up to the blank line that ends the head.
+fn parse_fields(lines: Vec<str>, limits: Limits) -> Headers fails { WireError } {
+    let items: Vec<Header> = Vec.new<Header>()
+    let i: u64 = 1u64
+    while i < lines.len() {
+        let line: str = lines[i].clone()
+        if line.len == 0u64 {
+            return Headers { items: items }
+        }
+        if items.len() >= limits.max_headers {
+            fail WireError.TooManyHeaders {
+                limit: limits.max_headers,
+                seen: items.len() + 1u64,
+            }
+        }
+        items.push(parse_field_line(line.clone())?)
+        i = i + 1u64
+    }
+    fail WireError.Malformed {
+        phase: .Head,
+        detail: "the head has no blank line after its fields",
+    }
+}
+
+/// `name: value` → one field, or one refusal.
+fn parse_field_line(line: str) -> Header fails { WireError } {
+    let first: u8 = line.byte(0u64)
+    if first == 32u8 || first == 9u8 {
+        fail WireError.Malformed {
+            phase: .HeaderLine,
+            detail: "obsolete line folding is not accepted",
+        }
+    }
+    let pair: std.text.Pair = try {
+        std.text.split_once(line, ":")?
+    } catch {
+        err => fail WireError.Malformed {
+            phase: .HeaderLine,
+            detail: "the field line has no colon",
+        },
+    }
+    let name: str = pair.before.clone()
+    if name.len == 0u64 {
+        fail WireError.Malformed { phase: .HeaderLine, detail: "the field name is empty" }
+    }
+    let at: u64 = 0u64
+    while at < name.len {
+        if !is_token_byte(name.byte(at)) {
+            fail WireError.Malformed {
+                phase: .HeaderLine,
+                detail: "the field name has a byte a token may not contain",
+            }
+        }
+        at = at + 1u64
+    }
+    let value: str = std.text.trim_matches(pair.after.clone(), " \t")
+    let v: u64 = 0u64
+    while v < value.len {
+        let b: u8 = value.byte(v)
+        if (b < 32u8 && b != 9u8) || b == 127u8 {
+            fail WireError.Malformed {
+                phase: .HeaderLine,
+                detail: "the field value has a control byte",
+            }
+        }
+        v = v + 1u64
+    }
+    Header { name: name, value: value }
+}
+
+/// The bytes RFC 7230 §3.2.6 allows in a field name: `tchar`.
+fn is_token_byte(b: u8) -> bool {
+    if std.text.is_ascii_alnum(b) {
+        return true
+    }
+    let at: u64 = 0u64
+    while at < TCHAR.len() {
+        if TCHAR[at] == b {
+            return true
+        }
+        at = at + 1u64
+    }
+    false
+}
+
+/// Whether two field names are the same, which for HTTP means the same under ASCII case folding.
+fn same_name(a: str, b: str) -> bool {
+    if a.len != b.len {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < a.len {
+        if std.text.ascii_lower(a.byte(i)) != std.text.ascii_lower(b.byte(i)) {
+            return false
+        }
+        i = i + 1u64
+    }
+    true
+}
+
+/// Every `Content-Length` value, checked to be one decimal number that fits in `u64` and the same
+/// number each time it is repeated.
+fn content_length_of(headers: Headers) -> Option<u64> fails { WireError } {
+    let seen: Option<u64> = .None
+    let i: u64 = 0u64
+    while i < headers.items.len() {
+        if same_name(headers.items[i].name.clone(), "content-length") {
+            let text: str = std.text.trim_matches(headers.items[i].value.clone(), " \t")
+            let .Some(length) = decimal_of(text.clone()) else {
+                fail WireError.InvalidContentLength { value: text.clone() }
+            }
+            match seen {
+                .None => seen = .Some(length),
+                .Some(earlier) => {
+                    if earlier != length {
+                        fail WireError.ConflictingFraming {
+                            detail: "two Content-Length fields disagree",
+                        }
+                    }
+                }
+            }
+        }
+        i = i + 1u64
+    }
+    seen
+}
+
+/// A decimal integer that fits in `u64`, or `.None`: no sign, no space, no digit that overflows.
+fn decimal_of(text: str) -> Option<u64> {
+    if text.len == 0u64 {
+        return .None
+    }
+    let value: u64 = 0u64
+    let i: u64 = 0u64
+    while i < text.len {
+        let b: u8 = text.byte(i)
+        if !std.text.is_ascii_digit(b) {
+            return .None
+        }
+        let digit: u64 = b.to_u64() - 48u64
+        if value > (U64_MAX - digit) / 10u64 {
+            return .None
+        }
+        value = value * 10u64 + digit
+        i = i + 1u64
+    }
+    .Some(value)
+}
+
+/// Whether the head asked for `chunked`, refusing any other transfer coding.
+///
+/// The coding is joined and lower-cased here, and the joined text never leaves this function: it is
+/// compared against the one coding this phase implements and, when it is something else, it is the
+/// refusal's payload. Nothing downstream carries a view of it, which is what keeps the parser free of
+/// borrows that outlive the header list.
+fn transfer_coding(headers: Headers) -> bool fails { WireError } {
+    let joined: str = std.text.with_capacity(32u64)
+    let any: bool = false
+    let i: u64 = 0u64
+    while i < headers.items.len() {
+        if same_name(headers.items[i].name.clone(), "transfer-encoding") {
+            let value: str = headers.items[i].value.clone()
+            let tokens: Vec<str> = std.text.split(value, ",")
+            let t: u64 = 0u64
+            while t < tokens.len() {
+                let token: str = std.text.ascii_lower_str(
+                    std.text.trim_matches(tokens[t].clone(), " \t"),
+                )
+                if token.len > 0u64 {
+                    if any {
+                        joined.push(",")
+                    }
+                    joined.push(token)
+                    any = true
+                }
+                t = t + 1u64
+            }
+        }
+        i = i + 1u64
+    }
+    if !any {
+        return false
+    }
+    if joined != "chunked" {
+        fail WireError.UnsupportedTransferEncoding { value: joined }
+    }
+    true
+}
+
+/// The framing the head decided, or one refusal.
+///
+/// `chunked` says the head named `Transfer-Encoding: chunked` and nothing else; any other coding has
+/// already been refused by [[transfer_coding]], so the only question left is whether a promised length
+/// arrived beside it.
+fn decide_framing(status: Status, length: Option<u64>, chunked: bool)
+    -> Framing fails { WireError } {
+    if Status.body_forbidden(status) {
+        return Framing.Empty
+    }
+    if chunked {
+        let .None = length else {
+            fail WireError.ConflictingFraming {
+                detail: "Transfer-Encoding and Content-Length arrived together",
+            }
+        }
+        return Framing.Chunked
+    }
+    match length {
+        .Some(bytes) => Framing.Length { length: bytes },
+        .None => Framing.CloseDelimited,
+    }
+}
+
+/// The bytes RFC 7230 §3.2.6 allows in a field name, other than letters and digits.
+const TCHAR: [u8; 15] = [
+    33u8, 35u8, 36u8, 37u8, 38u8, 39u8, 42u8, 43u8, 45u8, 46u8, 94u8, 95u8, 96u8, 124u8, 126u8,
+]
+
+/// The largest `u64`, as a constant an overflow check can subtract from.
+const U64_MAX: u64 = 18446744073709551615u64

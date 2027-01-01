@@ -1,0 +1,623 @@
+/// The body as a stream: one bounded piece per call, the end, or the failure — and the stream back.
+///
+/// A response head says how its body ends, and that is the only thing this layer has to honour:
+/// a length, a chunk sequence, or the peer's close. Nothing here knows how big the body is, because a
+/// download's size is not a buffer's business: the caller supplies the destination for each piece and
+/// the layer appends to it. The bytes this package holds are the leftovers of one read — at most one
+/// head's worth plus one read window — so a 10 GiB body costs the same memory as a 10 KiB one.
+///
+/// Linearity is what makes the accounting honest. `ResponseStream` is a `linear struct`, and
+/// [[ResponseStream.next]] hands it back on every path: a chunk, the end, or a failure. A caller
+/// cannot read a stream twice, cannot forget to close it, and cannot keep using one that failed — the
+/// compiler refuses all three. The connection is closed exactly once, by [[ResponseStream.close]].
+///
+/// What a caller may rely on:
+///
+/// - chunks arrive in body order and never exceed the cap it passed, and the total of the lengths
+///   equals [[ResponseStream.received]];
+/// - `End` is reported once, after the last byte the framing promised, and never before;
+/// - a truncated body is a [[WireError.TruncatedBody]] carrying both numbers, not a short `End`;
+/// - a close-delimited body ends on the peer's close, which is that framing's normal end and not an
+///   error;
+/// - after any failure the stream is unusable: [[ResponseStream.next]] keeps answering `Failed`, and
+///   the caller closes it.
+namespace nexus.wire;
+
+/// What one call to [[ResponseStream.next]] answers. The stream comes back on every variant.
+pub enum Pull {
+    /// `length` bytes were appended to the caller's buffer.
+    Chunk { stream: ResponseStream, length: u64 },
+    /// The body ended. `total` is every body byte delivered, which for a framed body equals the
+    /// length the head promised.
+    End { stream: ResponseStream, total: u64 },
+    /// The body cannot continue. The stream is unusable and must be closed.
+    Failed { stream: ResponseStream, error: WireError },
+}
+
+/// What [[ResponseStream.open]] answers: a parsed head with its stream, or the reason there is none.
+///
+/// A failed open has already closed the connection it was given, so nothing is left to release.
+pub enum Opened {
+    Ready { head: Head, stream: ResponseStream },
+    Failed { error: WireError },
+}
+
+/// Where the body is in its framing. `Copy`, because the state machine hands it between arms.
+@derive(Copy)
+enum BodyPhase {
+    /// A status that forbids a body: no bytes, no reads.
+    Empty,
+    /// `Content-Length`: `left` bytes are still owed.
+    Length { left: u64 },
+    /// Between chunks: a hexadecimal size line is next.
+    ChunkSize,
+    /// `left` bytes of the current chunk are still owed.
+    ChunkData { left: u64 },
+    /// The CRLF that must follow a chunk's data.
+    ChunkCrlf,
+    /// The trailer section after the zero-size chunk: `seen` lines so far.
+    ChunkTrailer { seen: u64 },
+    /// Until the peer closes.
+    CloseDelimited,
+    /// Finished, normally.
+    Done,
+    /// Finished by a failure: further calls report that the stream is unusable.
+    Unusable,
+}
+
+/// One open response body: the connection it reads, the bytes already read and not yet delivered,
+/// the framing, the running total and the limits.
+pub linear struct ResponseStream {
+    priv conn: nexus.net.Connection,
+    priv buf: std.bytes.Bytes,
+    priv framing: Framing,
+    priv expected_length: std.Option<u64>,
+    priv received: u64,
+    priv limits: Limits,
+    priv phase: BodyPhase,
+}
+
+/// Reads the head from `c` and positions a stream at its body.
+///
+/// The head is read here, once, into one bounded buffer: a server that never sends its blank line is
+/// refused by [[Limits.max_head_bytes]] instead of being buffered forever, a peer that closes first is
+/// [[WireError.TruncatedHead]], and a head that arrives in five pieces is the same head as one that
+/// arrives in one. Anything read past the head is the body's first bytes and is kept, so no byte is
+/// lost between the two.
+pub fn ResponseStream.open(move c: nexus.net.Connection, limits: Limits) -> Opened
+    needs { std.sys.Net } {
+    let outcome: std.Result<HeadRead, WireError> = try {
+        std.Result.Ok { value: read_head(c, limits)? }
+    } catch {
+        err => std.Result.Err { error: err }
+    }
+    match outcome {
+        .Ok { value } => {
+            let head: Head = value.head
+            let framing: Framing = Head.framing(head)
+            let stream: ResponseStream = ResponseStream {
+                conn: c,
+                buf: value.buf,
+                framing: framing,
+                expected_length: Head.expected(head),
+                received: 0u64,
+                limits: limits,
+                phase: phase_for(framing),
+            }
+            Opened.Ready { head: head, stream: stream }
+        }
+        .Err { error } => {
+            nexus.net.Connection.close(move c)
+            Opened.Failed { error: error }
+        }
+    }
+}
+
+/// How many body bytes have been delivered so far.
+pub fn ResponseStream.received(s: ResponseStream) -> u64 {
+    s.received
+}
+
+/// The length the head promised, when it promised one.
+pub fn ResponseStream.expected(s: ResponseStream) -> Option<u64> {
+    s.expected_length
+}
+
+/// How the body ends.
+pub fn ResponseStream.framing(s: ResponseStream) -> Framing {
+    s.framing
+}
+
+/// Delivers the next piece of the body into `into`, at most `max_bytes` of it.
+///
+/// `max_bytes` bounds one call, not the body: a caller that wants small pieces asks for them, and one
+/// that wants big pieces asks for those. Zero is refused — a read capped at zero bytes can never make
+/// progress — and is reported as [[WireError.Malformed]] rather than as an empty chunk, because
+/// "nothing arrived" and "you asked for nothing" must not look alike.
+pub fn ResponseStream.next(move s: ResponseStream, mut into: std.bytes.Bytes, max_bytes: u64)
+    -> Pull needs { std.sys.Net } {
+    let ResponseStream {
+        conn, buf, framing, expected_length, received, limits, phase,
+    } = s
+    let outcome: std.Result<Advance, WireError> = try {
+        std.Result.Ok {
+            value: advance(conn, mut buf, mut into, max_bytes, limits, received, phase)?,
+        }
+    } catch {
+        err => std.Result.Err { error: err }
+    }
+    match outcome {
+        .Ok { value } => {
+            if limits.max_body_bytes > 0u64 && value.received > limits.max_body_bytes {
+                let stopped: ResponseStream = ResponseStream {
+                    conn: conn,
+                    buf: buf,
+                    framing: framing,
+                    expected_length: expected_length,
+                    received: received,
+                    limits: limits,
+                    phase: .Unusable,
+                }
+                return Pull.Failed {
+                    stream: stopped,
+                    error: WireError.BodyTooLarge {
+                        limit: limits.max_body_bytes,
+                        received: value.received,
+                    },
+                }
+            }
+            let carried: ResponseStream = ResponseStream {
+                conn: conn,
+                buf: buf,
+                framing: framing,
+                expected_length: expected_length,
+                received: value.received,
+                limits: limits,
+                phase: value.phase,
+            }
+            if value.done {
+                Pull.End { stream: carried, total: value.received }
+            } else {
+                Pull.Chunk { stream: carried, length: value.length }
+            }
+        }
+        .Err { error } => {
+            let carried: ResponseStream = ResponseStream {
+                conn: conn,
+                buf: buf,
+                framing: framing,
+                expected_length: expected_length,
+                received: received,
+                limits: limits,
+                phase: .Unusable,
+            }
+            Pull.Failed { stream: carried, error: error }
+        }
+    }
+}
+
+/// Releases the connection. The only way to end a stream, and the last thing a caller does.
+pub fn ResponseStream.close(move s: ResponseStream) needs { std.sys.Net } {
+    let ResponseStream {
+        conn, buf: _, framing: _, expected_length: _, received: _, limits: _, phase: _,
+    } = s
+    nexus.net.Connection.close(move conn)
+}
+
+/// The phase a fresh stream starts in, which is what the framing decided.
+fn phase_for(framing: Framing) -> BodyPhase {
+    match framing {
+        .Empty => .Empty,
+        .Length { length } => .Length { left: length },
+        .Chunked => .ChunkSize,
+        .CloseDelimited => .CloseDelimited,
+    }
+}
+
+/// What one head read produced: the parsed head and the bytes that arrived past it.
+priv struct HeadRead {
+    head: Head,
+    buf: std.bytes.Bytes,
+}
+
+/// What one body advance produced: the phase to carry, the running total and how much arrived.
+priv struct Advance {
+    phase: BodyPhase,
+    received: u64,
+    length: u64,
+    done: bool,
+}
+
+/// Reads until the head's blank line has arrived, then parses it.
+priv fn read_head(conn: nexus.net.Connection, limits: Limits) -> HeadRead
+    needs { std.sys.Net } fails { WireError } {
+    if !limits.is_usable() {
+        fail WireError.LimitInvalid {
+            detail: "head bytes, header count and chunk line must each be at least one",
+        }
+    }
+    let room: u64 = limits.max_head_bytes + READ_WINDOW
+    let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(room)
+    let scanned: u64 = 0u64
+    loop {
+        if buf.len() > limits.max_head_bytes {
+            fail WireError.HeadTooLarge { limit: limits.max_head_bytes, seen: buf.len() }
+        }
+        let at: u64 = std.bytes.find(buf.view_of(), scanned, buf.len(), "\r\n\r\n")
+        if at < buf.len() {
+            let end: u64 = at + 4u64
+            let head: Head = parse_head(buf.view_range(0u64, end), limits)?
+            buf.consume(end)
+            return HeadRead { head: head, buf: buf }
+        }
+        scanned = overlap(buf.len())
+        let room: u64 = limits.max_head_bytes + 4u64 - buf.len()
+        try {
+            fill(conn, mut buf, room, .Head)?
+        } catch {
+            err => fail complete(err, buf.len())
+        }
+    }
+}
+
+/// A head-phase close is a truncated head, not a missing body byte.
+fn complete(err: WireError, received: u64) -> WireError {
+    match err {
+        .Closed { .. } => WireError.TruncatedHead { received: received },
+        _ => err,
+    }
+}
+
+/// Where the next search for the blank line may start, keeping the three bytes it can straddle.
+fn overlap(len: u64) -> u64 {
+    if len >= 3u64 {
+        len - 3u64
+    } else {
+        0u64
+    }
+}
+
+/// Appends what the peer sends next onto `into`, up to `want` bytes, and answers how many landed.
+///
+/// One call is one read. `want` is clamped to [[READ_WINDOW]] so a single read can never land more
+/// than one window into a buffer this package owns.
+priv fn fill(conn: nexus.net.Connection, mut into: std.bytes.Bytes, want: u64, phase: WirePhase)
+    -> () needs { std.sys.Net } fails { WireError } {
+    let ask: u64 = if want > READ_WINDOW { READ_WINDOW } else { want }
+    if ask == 0u64 {
+        fail WireError.Malformed {
+            phase: phase.clone(),
+            detail: "a read capped at zero bytes cannot progress",
+        }
+    }
+    let landed: std.Result<u64, nexus.net.NetError> = try {
+        std.Result.Ok { value: nexus.net.Connection.recv_some(conn, mut into, ask)? }
+    } catch {
+        err => std.Result.Err { error: err }
+    }
+    match landed {
+        .Ok { .. } => (),
+        .Err { error } => match error {
+            .PeerClosed { .. } => fail WireError.Closed { phase: phase.clone() },
+            _ => fail WireError.ReadFailed { detail: nexus.net.NetError.text(error) },
+        },
+    }
+}
+
+/// Validates one trailer line as a field line and keeps nothing: a trailer is refused or ignored.
+priv fn check_trailer(text: str) -> () fails { WireError } {
+    let field: Header = parse_field_line(text)?
+    if field.name.len == 0u64 {
+        fail WireError.Malformed { phase: .Trailer, detail: "the trailer field name is empty" }
+    }
+}
+
+/// One step of the body state machine: deliver a piece, report the end, or refuse.
+priv fn advance(
+    conn: nexus.net.Connection,
+    mut buf: std.bytes.Bytes,
+    mut into: std.bytes.Bytes,
+    max_bytes: u64,
+    limits: Limits,
+    received: u64,
+    phase: BodyPhase,
+) -> Advance needs { std.sys.Net } fails { WireError } {
+    if max_bytes == 0u64 {
+        fail WireError.Malformed {
+            phase: .Body,
+            detail: "a read capped at zero bytes cannot progress",
+        }
+    }
+    let current: BodyPhase = phase
+    let total: u64 = received
+    loop {
+        match current {
+            .Unusable => fail WireError.Malformed {
+                phase: .Body,
+                detail: "the stream already failed and cannot continue",
+            },
+            .Done | .Empty => return Advance {
+                phase: .Done,
+                received: total,
+                length: 0u64,
+                done: true,
+            },
+            .Length { left } => {
+                if left == 0u64 {
+                    return Advance { phase: .Done, received: total, length: 0u64, done: true }
+                }
+                if buf.len() > 0u64 {
+                    let room: u64 = smallest(left, buf.len())
+                    let taken: u64 = deliver(mut into, mut buf, smallest(max_bytes, room))
+                    return Advance {
+                        phase: .Length { left: left - taken },
+                        received: total + taken,
+                        length: taken,
+                        done: false,
+                    }
+                }
+                let room: u64 = smallest(max_bytes, left)
+                let landed: std.Result<u64, nexus.net.NetError> = try {
+                    std.Result.Ok {
+                        value: nexus.net.Connection.recv_some(conn, mut into, room)?,
+                    }
+                } catch {
+                    err => std.Result.Err { error: err }
+                }
+                match landed {
+                    .Ok { value } => return Advance {
+                        phase: .Length { left: left - value },
+                        received: total + value,
+                        length: value,
+                        done: false,
+                    },
+                    .Err { error } => fail short_body(error, total + left, total),
+                }
+            }
+            .CloseDelimited => {
+                if buf.len() > 0u64 {
+                    let taken: u64 = deliver(mut into, mut buf, smallest(max_bytes, buf.len()))
+                    return Advance {
+                        phase: .CloseDelimited,
+                        received: total + taken,
+                        length: taken,
+                        done: false,
+                    }
+                }
+                let landed: std.Result<u64, nexus.net.NetError> = try {
+                    std.Result.Ok {
+                        value: nexus.net.Connection.recv_some(conn, mut into, max_bytes)?,
+                    }
+                } catch {
+                    err => std.Result.Err { error: err }
+                }
+                match landed {
+                    .Ok { value } => return Advance {
+                        phase: .CloseDelimited,
+                        received: total + value,
+                        length: value,
+                        done: false,
+                    },
+                    .Err { error } => match error {
+                        .PeerClosed { .. } => return Advance {
+                            phase: .Done,
+                            received: total,
+                            length: 0u64,
+                            done: true,
+                        },
+                        _ => fail WireError.ReadFailed {
+                            detail: nexus.net.NetError.text(error),
+                        },
+                    },
+                }
+            }
+            .ChunkSize => {
+                let line: Option<u64> = line_end(buf, 0u64, limits.max_chunk_line)?
+                let .Some(stop) = line else {
+                    let room: u64 = room_for(buf.len(), limits.max_chunk_line)?
+                    fill(conn, mut buf, room, .ChunkSize)?
+                    current = .ChunkSize
+                    continue
+                }
+                let text: str = line_text(buf, 0u64, stop)?
+                let size: u64 = chunk_size_of(text)?
+                buf.consume(stop)
+                if size == 0u64 {
+                    current = .ChunkTrailer { seen: 0u64 }
+                } else {
+                    current = .ChunkData { left: size }
+                }
+            }
+            .ChunkData { left } => {
+                if left == 0u64 {
+                    current = .ChunkCrlf
+                    continue
+                }
+                if buf.len() > 0u64 {
+                    let room: u64 = smallest(left, buf.len())
+                    let taken: u64 = deliver(mut into, mut buf, smallest(max_bytes, room))
+                    return Advance {
+                        phase: .ChunkData { left: left - taken },
+                        received: total + taken,
+                        length: taken,
+                        done: false,
+                    }
+                }
+                let room: u64 = smallest(max_bytes, left)
+                let landed: std.Result<u64, nexus.net.NetError> = try {
+                    std.Result.Ok {
+                        value: nexus.net.Connection.recv_some(conn, mut into, room)?,
+                    }
+                } catch {
+                    err => std.Result.Err { error: err }
+                }
+                match landed {
+                    .Ok { value } => return Advance {
+                        phase: .ChunkData { left: left - value },
+                        received: total + value,
+                        length: value,
+                        done: false,
+                    },
+                    .Err { error } => fail chunk_error(error),
+                }
+            }
+            .ChunkCrlf => {
+                if buf.len() < 2u64 {
+                    let short: u64 = 2u64 - buf.len()
+                    fill(conn, mut buf, short, .ChunkData)?
+                    continue
+                }
+                if buf.byte(0u64) != 13u8 || buf.byte(1u64) != 10u8 {
+                    fail WireError.Malformed {
+                        phase: .ChunkData,
+                        detail: "the chunk is not followed by CRLF",
+                    }
+                }
+                buf.consume(2u64)
+                current = .ChunkSize
+            }
+            .ChunkTrailer { seen } => {
+                if seen >= limits.max_headers {
+                    fail WireError.TooManyHeaders {
+                        limit: limits.max_headers,
+                        seen: seen + 1u64,
+                    }
+                }
+                let line: Option<u64> = line_end(buf, 0u64, limits.max_chunk_line)?
+                let .Some(stop) = line else {
+                    let room: u64 = room_for(buf.len(), limits.max_chunk_line)?
+                    fill(conn, mut buf, room, .Trailer)?
+                    current = .ChunkTrailer { seen: seen }
+                    continue
+                }
+                let text: str = line_text(buf, 0u64, stop)?
+                if text.len == 0u64 {
+                    buf.consume(stop)
+                    current = .Done
+                } else {
+                    check_trailer(text.clone())?
+                    buf.consume(stop)
+                    current = .ChunkTrailer { seen: seen + 1u64 }
+                }
+            }
+        }
+    }
+}
+
+/// Moves `count` bytes from the front of `buf` onto `into` and answers how many moved.
+priv fn deliver(mut into: std.bytes.Bytes, mut buf: std.bytes.Bytes, count: u64) -> u64 {
+    into.push_bytes(buf.view_range(0u64, count))
+    buf.consume(count)
+    count
+}
+
+/// A `Content-Length` body that stops early, with both numbers.
+priv fn short_body(error: nexus.net.NetError, expected: u64, received: u64)
+    -> WireError {
+    match error {
+        .PeerClosed { .. } => WireError.TruncatedBody {
+            expected: expected,
+            received: received,
+        },
+        _ => WireError.ReadFailed { detail: nexus.net.NetError.text(error) },
+    }
+}
+
+/// A chunked body that stops early: a close between chunks is a close where a byte was required.
+priv fn chunk_error(error: nexus.net.NetError) -> WireError {
+    match error {
+        .PeerClosed { .. } => WireError.Closed { phase: .ChunkData },
+        _ => WireError.ReadFailed { detail: nexus.net.NetError.text(error) },
+    }
+}
+
+/// How much to ask for when a line has not finished arriving: the line's own remaining room.
+priv fn room_for(have: u64, limit: u64) -> u64 fails { WireError } {
+    if have > limit {
+        fail WireError.Malformed { phase: .ChunkSize, detail: "the line is over its limit" }
+    }
+    let room: u64 = limit - have
+    if room == 0u64 {
+        fail WireError.Malformed { phase: .ChunkSize, detail: "the line is over its limit" }
+    }
+    room
+}
+
+/// The index one past the CRLF that ends the line starting at `at`, or `.None` when it has not all
+/// arrived. A line longer than `limit` is refused before it is buffered whole.
+priv fn line_end(buf: std.bytes.Bytes, at: u64, limit: u64) -> Option<u64> fails { WireError } {
+    let len: u64 = buf.len()
+    if len - at > limit {
+        fail WireError.Malformed { phase: .ChunkSize, detail: "the line is over its limit" }
+    }
+    let hit: u64 = std.bytes.find(buf.view_of(), at, len, "\r\n")
+    if hit >= len {
+        return .None
+    }
+    .Some(hit + 2u64)
+}
+
+/// The text of one line whose CRLF ends at `stop`, without the CRLF.
+priv fn line_text(buf: std.bytes.Bytes, at: u64, stop: u64) -> str fails { WireError } {
+    try {
+        std.text.from_utf8_slice(buf.view_range(at, stop - 2u64))?
+    } catch {
+        err => fail WireError.Malformed {
+            phase: .ChunkSize,
+            detail: "the line is not valid UTF-8",
+        },
+    }
+}
+
+/// A chunk-size line — hexadecimal digits, then optional `;` parameters that are ignored — as a count.
+priv fn chunk_size_of(text: str) -> u64 fails { WireError } {
+    let value: u64 = 0u64
+    let digits: u64 = 0u64
+    let i: u64 = 0u64
+    while i < text.len {
+        let b: u8 = text.byte(i)
+        if b == 59u8 {
+            break
+        }
+        let .Some(nibble) = hex_digit(b) else {
+            fail WireError.InvalidChunkSize { line: text.clone() }
+        }
+        if value > (U64_MAX >> 4u64) {
+            fail WireError.InvalidChunkSize { line: text.clone() }
+        }
+        value = (value << 4u64) | nibble
+        digits = digits + 1u64
+        i = i + 1u64
+    }
+    if digits == 0u64 {
+        fail WireError.InvalidChunkSize { line: text.clone() }
+    }
+    value
+}
+
+/// One hexadecimal digit, in either case.
+fn hex_digit(b: u8) -> Option<u64> {
+    if b >= 48u8 && b <= 57u8 {
+        return .Some(b.to_u64() - 48u64)
+    }
+    if b >= 97u8 && b <= 102u8 {
+        return .Some(b.to_u64() - 87u64)
+    }
+    if b >= 65u8 && b <= 70u8 {
+        return .Some(b.to_u64() - 55u64)
+    }
+    .None
+}
+
+/// The smaller of two counts.
+fn smallest(a: u64, b: u64) -> u64 {
+    if a < b {
+        a
+    } else {
+        b
+    }
+}
+
+/// The most this package reads into a buffer of its own in one call.
+const READ_WINDOW: u64 = 8192u64
+
