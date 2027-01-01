@@ -51,6 +51,7 @@ Workspace {
         "nexus/conformance",
         "nexus/audit",
         "nexus/net",
+        "nexus/tls",
     ]
     toolchain: "0.0.30"
 }
