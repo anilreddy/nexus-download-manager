@@ -286,7 +286,7 @@ priv fn fill(conn: nexus.net.Connection, mut into: std.bytes.Bytes, want: u64, p
     let ask: u64 = if want > READ_WINDOW { READ_WINDOW } else { want }
     if ask == 0u64 {
         fail WireError.Malformed {
-            phase: phase,
+            phase: phase.clone(),
             detail: "a read capped at zero bytes cannot progress",
         }
     }
@@ -298,7 +298,7 @@ priv fn fill(conn: nexus.net.Connection, mut into: std.bytes.Bytes, want: u64, p
     match landed {
         .Ok { .. } => (),
         .Err { error } => match error {
-            .PeerClosed { .. } => fail WireError.Closed { phase: phase },
+            .PeerClosed { .. } => fail WireError.Closed { phase: phase.clone() },
             _ => fail WireError.ReadFailed { detail: nexus.net.NetError.text(error) },
         },
     }
@@ -412,7 +412,7 @@ priv fn advance(
                 }
             }
             .ChunkSize => {
-                let line: Option<u64> = line_end(buf, 0u64, limits.max_chunk_line)
+                let line: Option<u64> = line_end(buf, 0u64, limits.max_chunk_line)?
                 let .Some(stop) = line else {
                     let room: u64 = room_for(buf.len(), limits.max_chunk_line)?
                     fill(conn, mut buf, room, .ChunkSize)?
@@ -483,7 +483,7 @@ priv fn advance(
                         seen: seen + 1u64,
                     }
                 }
-                let line: Option<u64> = line_end(buf, 0u64, limits.max_chunk_line)
+                let line: Option<u64> = line_end(buf, 0u64, limits.max_chunk_line)?
                 let .Some(stop) = line else {
                     let room: u64 = room_for(buf.len(), limits.max_chunk_line)?
                     fill(conn, mut buf, room, .Trailer)?

@@ -352,7 +352,7 @@ fn version_of(token: str) -> Version fails { WireError } {
     if token == "HTTP/1.0" {
         return .Http10
     }
-    fail WireError.UnsupportedVersion { version: token }
+    fail WireError.UnsupportedVersion { version: token.clone() }
 }
 
 /// Three ASCII digits → the number they spell, or a refusal.
