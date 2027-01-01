@@ -85,7 +85,7 @@ pub layer nexus.storage.StorageSink.File(): nexus.storage.StorageSink, DiskContr
 
     fn write(session: nexus.storage.StorageSession, chunk: nexus.transport.BodyChunk)
         -> nexus.storage.StorageResult {
-        let checked = nexus.storage.StorageSession.write(session, chunk.clone())
+        let checked = nexus.storage.StorageSession.write(session, chunk)
         if !checked.outcome.is_success() {
             return checked
         }
@@ -330,14 +330,14 @@ priv fn failed(session: nexus.storage.StorageSession, error: DiskError)
     -> nexus.storage.StorageResult {
     let outcome: nexus.storage.StorageOutcome = DiskError.outcome(error)
     let engine: nexus.core.EngineError = DiskError.engine(error)
-    nexus.storage.StorageSession.fail(session.clone(), outcome, engine)
+    nexus.storage.StorageSession.fail(session, outcome, engine)
 }
 
 /// The line a staged destination reports.
 priv fn opened_message(path: DiskPath) -> str {
     let out: str = std.text.with_capacity(48u64 + path.part_path.len + path.final_path.len)
     out.push("the destination is staged at ")
-    out.push(path.part_path.clone())
+    out.push(path.part_path)
     out.push(" and appears at ")
     out.push(path.final_path)
     out.push(" when it is finalized")

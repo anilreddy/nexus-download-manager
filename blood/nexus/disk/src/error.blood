@@ -13,6 +13,7 @@
 namespace nexus.disk;
 
 /// Where in a write a failure happened.
+@derive(Copy)
 pub enum DiskPhase {
     /// Reading the destination's directory and file name.
     Directory,
