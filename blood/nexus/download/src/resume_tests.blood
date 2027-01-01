@@ -157,6 +157,42 @@ priv fn rs_416_response(total: u64) -> str {
     out
 }
 
+/// Whether `path` exists, with a failed question read as absence rather than as a failing test.
+///
+/// The `?` form would be shorter and would make every one of these assertions an exit path, and a
+/// listener that is still open at an exit path is a leak the access check refuses outright.
+priv fn rs_present(path: str) -> bool needs { std.sys.Fs } {
+    let answer: bool = try {
+        let found: bool = std.sys.Fs.exists(path.clone())?
+        found
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    answer
+}
+
+/// The size of `path`, or zero when it cannot be asked for.
+priv fn rs_size(path: str) -> u64 needs { std.sys.Fs } {
+    let answer: u64 = try {
+        let found: u64 = std.sys.Fs.stat(path.clone())?.len
+        found
+    } catch {
+        std.sys.IoError { .. } => 0u64,
+    }
+    answer
+}
+
+/// The text of `path`, or the empty string when it cannot be read.
+priv fn rs_text(path: str) -> str needs { std.sys.Fs } {
+    let answer: str = try {
+        let found: str = std.sys.Fs.read_text(path.clone())?
+        found
+    } catch {
+        std.sys.IoError { .. } => "",
+    }
+    answer
+}
+
 /// Begins a resumable download of `path` into `room`.
 priv fn rs_begin(port: u16, path: str, room: str)
     -> ResumeBegun needs { std.sys.Dns, std.sys.Fs, std.sys.Net } {
@@ -188,11 +224,11 @@ test "a download interrupted mid-body is continued at the byte it stopped at" {
         let room: str = rs_room("nexus-resume-continue")?
         defer { let _ = (try std.sys.Fs.remove_tree(room.clone())).ok() }
         let payload: str = rs_payload(1000u64)
-        let (listener, port) = rs_listen()?
         let part: str = rs_part(room.clone(), "payload.bin")?
         let record: str = std.path.join(room.clone(), record_name("payload.bin"))
 
         // The server promises 1000 bytes and delivers 100, then closes: a network drop.
+        let (listener, port) = rs_listen()?
         let begun = rs_begin(port, "/payload.bin", room.clone())
         let served: bool = rs_serve_text(listener, rs_cut_response(
             payload[0u64..100u64].clone(), 1000u64, "\"v1\"",
@@ -201,9 +237,9 @@ test "a download interrupted mid-body is continued at the byte it stopped at" {
         let first: DownloadResult = finish_resume(begun)
         assert first.outcome is .ResponseFailed
         assert first.progress.written == 100u64
-        assert std.sys.Fs.exists(part.clone())?
-        assert std.sys.Fs.stat(part.clone())?.len == 100u64
-        assert std.sys.Fs.exists(record.clone())?
+        assert rs_present(part.clone())
+        assert rs_size(part.clone()) == 100u64
+        assert rs_present(record.clone())
 
         // The second attempt asks for the rest, and the server answers with exactly that range.
         let again = rs_begin(port, "/payload.bin", room.clone())
@@ -211,6 +247,7 @@ test "a download interrupted mid-body is continued at the byte it stopped at" {
             payload[100u64..1000u64].clone(), 100u64, 999u64, 1000u64, "\"v1\"",
         ))
         assert served_again
+        std.sys.Net.close_quiet(move listener)
         let done: DownloadResult = finish_resume(again)
         assert done.outcome is .Completed
         assert done.resumed_from == 100u64
@@ -224,12 +261,11 @@ test "a download interrupted mid-body is continued at the byte it stopped at" {
             .None => assert false,
         }
         assert done.restarted == false
-        assert !std.sys.Fs.exists(record.clone())?
-        assert !std.sys.Fs.exists(part.clone())?
+        assert !rs_present(record.clone())
+        assert !rs_present(part.clone())
         let file: str = std.path.join(room.clone(), "payload.bin")
-        assert std.sys.Fs.read_text(file.clone())? == payload
-        assert std.sys.Fs.stat(file)?.len == 1000u64
-        std.sys.Net.close_quiet(move listener)
+        assert rs_text(file.clone()) == payload
+        assert rs_size(file) == 1000u64
     }
 }
 
@@ -241,10 +277,10 @@ test "a partial response that names another offset is refused and the partial is
         let room: str = rs_room("nexus-resume-wrong-range")?
         defer { let _ = (try std.sys.Fs.remove_tree(room.clone())).ok() }
         let payload: str = rs_payload(1000u64)
-        let (listener, port) = rs_listen()?
         let part: str = rs_part(room.clone(), "payload.bin")?
         let record: str = std.path.join(room.clone(), record_name("payload.bin"))
 
+        let (listener, port) = rs_listen()?
         let begun = rs_begin(port, "/payload.bin", room.clone())
         let served: bool = rs_serve_text(listener, rs_cut_response(
             payload[0u64..100u64].clone(), 1000u64, "\"v1\"",
@@ -260,14 +296,14 @@ test "a partial response that names another offset is refused and the partial is
             payload[50u64..1000u64].clone(), 50u64, 999u64, 1000u64, "\"v1\"",
         ))
         assert served_again
+        std.sys.Net.close_quiet(move listener)
         let refused: DownloadResult = finish_resume(again)
         assert refused.outcome is .RangeMismatch
         assert refused.code == "range_mismatch"
         assert refused.resumed_from == 100u64
         assert refused.error is .Some(_)
-        assert std.sys.Fs.stat(part.clone())?.len == 100u64
-        assert std.sys.Fs.exists(record.clone())?
-        std.sys.Net.close_quiet(move listener)
+        assert rs_size(part.clone()) == 100u64
+        assert rs_present(record.clone())
     }
 }
 
@@ -279,10 +315,10 @@ test "a server that ignores the range restarts the body from zero" {
         let room: str = rs_room("nexus-resume-fallback")?
         defer { let _ = (try std.sys.Fs.remove_tree(room.clone())).ok() }
         let payload: str = rs_payload(600u64)
-        let (listener, port) = rs_listen()?
         let part: str = rs_part(room.clone(), "payload.bin")?
         let record: str = std.path.join(room.clone(), record_name("payload.bin"))
 
+        let (listener, port) = rs_listen()?
         let begun = rs_begin(port, "/payload.bin", room.clone())
         let served: bool = rs_serve_text(listener, rs_cut_response(
             payload[0u64..100u64].clone(), 600u64, "\"v1\"",
@@ -295,18 +331,18 @@ test "a server that ignores the range restarts the body from zero" {
         let again = rs_begin(port, "/payload.bin", room.clone())
         let served_again: bool = rs_serve_text(listener, rs_whole_response(payload.clone()))
         assert served_again
+        std.sys.Net.close_quiet(move listener)
         let done: DownloadResult = finish_resume(again)
         assert done.outcome is .Completed
         assert done.restarted == true
         assert done.resumed_from == 0u64
         assert done.range is .None
         assert done.progress.written == 600u64
-        assert !std.sys.Fs.exists(record.clone())?
+        assert !rs_present(record.clone())
         let file: str = std.path.join(room.clone(), "payload.bin")
-        assert std.sys.Fs.read_text(file.clone())? == payload
-        assert std.sys.Fs.stat(file)?.len == 600u64
-        assert !std.sys.Fs.exists(part.clone())?
-        std.sys.Net.close_quiet(move listener)
+        assert rs_text(file.clone()) == payload
+        assert rs_size(file) == 600u64
+        assert !rs_present(part.clone())
     }
 }
 
@@ -318,10 +354,10 @@ test "a 416 keeps the partial and reports the range as unsatisfiable" {
         let room: str = rs_room("nexus-resume-416")?
         defer { let _ = (try std.sys.Fs.remove_tree(room.clone())).ok() }
         let payload: str = rs_payload(400u64)
-        let (listener, port) = rs_listen()?
         let part: str = rs_part(room.clone(), "payload.bin")?
         let record: str = std.path.join(room.clone(), record_name("payload.bin"))
 
+        let (listener, port) = rs_listen()?
         let begun = rs_begin(port, "/payload.bin", room.clone())
         let served: bool = rs_serve_text(listener, rs_cut_response(
             payload[0u64..100u64].clone(), 400u64, "\"v1\"",
@@ -333,13 +369,13 @@ test "a 416 keeps the partial and reports the range as unsatisfiable" {
         let again = rs_begin(port, "/payload.bin", room.clone())
         let served_again: bool = rs_serve_text(listener, rs_416_response(400u64))
         assert served_again
+        std.sys.Net.close_quiet(move listener)
         let refused: DownloadResult = finish_resume(again)
         assert refused.outcome is .RangeNotSatisfiable
         assert refused.code == "range_not_satisfiable"
         assert refused.resumed_from == 100u64
-        assert std.sys.Fs.stat(part.clone())?.len == 100u64
-        assert std.sys.Fs.exists(record.clone())?
-        std.sys.Net.close_quiet(move listener)
+        assert rs_size(part.clone()) == 100u64
+        assert rs_present(record.clone())
     }
 }
 
@@ -381,8 +417,8 @@ test "a record whose stored count disagrees with the partial is refused before a
             }
         }
         // Nothing was truncated, nothing appended: the record is still there to look at.
-        assert std.sys.Fs.stat(part.clone())?.len == 100u64
-        assert std.sys.Fs.exists(record)?
+        assert rs_size(part.clone()) == 100u64
+        assert rs_present(record)
     }
 }
 
@@ -394,9 +430,9 @@ test "two interruptions in a row still land the bytes at their own offsets" {
         let room: str = rs_room("nexus-resume-twice")?
         defer { let _ = (try std.sys.Fs.remove_tree(room.clone())).ok() }
         let payload: str = rs_payload(1000u64)
-        let (listener, port) = rs_listen()?
         let part: str = rs_part(room.clone(), "payload.bin")?
 
+        let (listener, port) = rs_listen()?
         let first_begun = rs_begin(port, "/payload.bin", room.clone())
         let served: bool = rs_serve_text(listener, rs_cut_response(
             payload[0u64..100u64].clone(), 1000u64, "\"v1\"",
@@ -404,7 +440,7 @@ test "two interruptions in a row still land the bytes at their own offsets" {
         assert served
         let first: DownloadResult = finish_resume(first_begun)
         assert first.progress.written == 100u64
-        assert std.sys.Fs.stat(part.clone())?.len == 100u64
+        assert rs_size(part.clone()) == 100u64
 
         // The second answer is a real `206` for 100-399, cut after 200 of its 300 bytes.
         let second_begun = rs_begin(port, "/payload.bin", room.clone())
@@ -415,21 +451,21 @@ test "two interruptions in a row still land the bytes at their own offsets" {
         let second: DownloadResult = finish_resume(second_begun)
         assert second.outcome is .ResponseFailed
         assert second.resumed_from == 100u64
-        assert std.sys.Fs.stat(part.clone())?.len == 300u64
+        assert rs_size(part.clone()) == 300u64
 
         let third_begun = rs_begin(port, "/payload.bin", room.clone())
         let served_third: bool = rs_serve_text(listener, rs_partial_response(
             payload[300u64..1000u64].clone(), 300u64, 999u64, 1000u64, "\"v1\"",
         ))
         assert served_third
+        std.sys.Net.close_quiet(move listener)
         let done: DownloadResult = finish_resume(third_begun)
         assert done.outcome is .Completed
         assert done.resumed_from == 300u64
         assert done.progress.written == 1000u64
         let file: str = std.path.join(room.clone(), "payload.bin")
-        assert std.sys.Fs.read_text(file.clone())? == payload
-        assert std.sys.Fs.stat(file)?.len == 1000u64
-        std.sys.Net.close_quiet(move listener)
+        assert rs_text(file.clone()) == payload
+        assert rs_size(file) == 1000u64
     }
 }
 
@@ -441,21 +477,21 @@ test "a download with nothing to recover from is a plain download and leaves no 
         let room: str = rs_room("nexus-resume-fresh")?
         defer { let _ = (try std.sys.Fs.remove_tree(room.clone())).ok() }
         let payload: str = rs_payload(250u64)
-        let (listener, port) = rs_listen()?
         let record: str = std.path.join(room.clone(), record_name("fresh.bin"))
 
+        let (listener, port) = rs_listen()?
         let begun = rs_begin(port, "/fresh.bin", room.clone())
         let served: bool = rs_serve_text(listener, rs_whole_response(payload.clone()))
         assert served
+        std.sys.Net.close_quiet(move listener)
         let done: DownloadResult = finish_resume(begun)
         assert done.outcome is .Completed
         assert done.resumed_from == 0u64
         assert done.restarted == false
         assert done.range is .None
         assert done.progress.written == 250u64
-        assert !std.sys.Fs.exists(record.clone())?
+        assert !rs_present(record.clone())
         let file: str = std.path.join(room.clone(), "fresh.bin")
-        assert std.sys.Fs.read_text(file)? == payload
-        std.sys.Net.close_quiet(move listener)
+        assert rs_text(file) == payload
     }
 }
