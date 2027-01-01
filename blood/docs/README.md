@@ -194,6 +194,9 @@ error, or a database.
   exists, `[ffi]`, and this workspace cannot adopt it), the four options weighed, the design system and
   interface state model built instead (`nexus.ui`, 79 tests, no capability, no renderer), and the
   honest absence of screenshots.
+- [`phase2-desktop-integration.md`](phase2-desktop-integration.md) — Phase 2.42: the application layer
+  without the window — the queue over the real engine, settings persisted and validated, shortcuts,
+  interactions and notice policy, and the parts that no renderer exists to exercise.
 
 ## Invariants this phase keeps
 

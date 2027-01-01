@@ -1,6 +1,6 @@
 /// NEXUS Blood-native foundation workspace (migration Phase 1).
 ///
-/// Sixteen members, each with one responsibility:
+/// Seventeen members, each with one responsibility:
 ///
 /// - `nexus.core`     provider-neutral models, validation and configuration; no capabilities.
 /// - `nexus.engine`   the `DownloadEngine` service contract and its deterministic fixture.
@@ -69,6 +69,7 @@ Workspace {
         "nexus/disk",
         "nexus/download",
         "nexus/ui",
+        "nexus/desktop",
     ]
     toolchain: "0.0.30"
 }
