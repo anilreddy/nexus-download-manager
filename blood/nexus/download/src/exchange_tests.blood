@@ -66,26 +66,24 @@ priv fn dl_url(port: u16, path: str) -> str {
     out
 }
 
-/// Reads the request the client wrote, up to its blank line, and counts it.
+/// Reads the request the client wrote and counts it.
 ///
 /// Draining is not politeness: a socket closed with unread bytes in its receive queue is answered with a
 /// reset, and a reset can discard the response still queued for the client. Reading the request first is
-/// what lets a close-delimited or large response arrive whole.
+/// what lets a large or close-delimited response arrive whole. A short read means nothing more is queued,
+/// so the loop ends without inspecting the bytes.
 priv fn dl_drain(peer: std.os.Fd)
     -> u64 needs { std.sys.Net } fails { std.sys.IoError } {
     let seen: std.bytes.Bytes = std.bytes.Bytes.with_capacity(1024u64)
     let total: u64 = 0u64
+    let rounds: u64 = 0u64
     let done: bool = false
-    while !done {
+    while !done && rounds < 8u64 {
         let arrived: u64 = std.sys.Net.recv_upto(peer, mut seen, 1024u64)?
         total = total + arrived
-        if arrived == 0u64 {
+        rounds = rounds + 1u64
+        if arrived < 1024u64 {
             done = true
-        } else {
-            let text: str = std.text.from_utf8_lossy(seen.view_of())
-            if std.text.find_sub_in(text, 0u64, text.len, "\r\n\r\n") != .None {
-                done = true
-            }
         }
     }
     total
@@ -164,7 +162,8 @@ test "a small download lands as a real file with the bytes the server sent" {
         defer { let _ = (try std.sys.Fs.remove_tree(room.clone())).ok() }
         let (listener, port) = dl_listen()?
         let begun = dl_begin(port, "/payload.bin", room.clone())
-        assert dl_served_text(listener, dl_body_response("hello, disk"))
+        let served: bool = dl_served_text(listener, dl_body_response("hello, disk"))
+        assert served
 
         let done: DownloadResult = finish(begun)
         assert done.outcome is .Completed
@@ -200,7 +199,8 @@ test "binary content reaches the file byte for byte" {
         std.bytes.Bytes.push_bytes(mut wire_bytes, payload.view_of())
         let (listener, port) = dl_listen()?
         let begun = dl_begin(port, "/all-bytes.bin", room.clone())
-        assert dl_served(listener, wire_bytes.view_of())
+        let served: bool = dl_served(listener, wire_bytes.view_of())
+        assert served
 
         let done: DownloadResult = finish(begun)
         assert done.outcome is .Completed
@@ -241,7 +241,8 @@ test "a large body streams in many pieces and the file is the whole of it" {
         }
         let (listener, port) = dl_listen()?
         let begun = dl_begin(port, "/large.bin", room.clone())
-        assert dl_served_text(listener, dl_body_response(body))
+        let served: bool = dl_served_text(listener, dl_body_response(body))
+        assert served
 
         let done: DownloadResult = finish(begun)
         assert done.outcome is .Completed
@@ -265,7 +266,8 @@ test "a chunked response is decoded by the wire and stored by the disk" {
         response.push("5\r\nhello\r\n6\r\n, disk\r\n0\r\n\r\n")
         let (listener, port) = dl_listen()?
         let begun = dl_begin(port, "/chunked.bin", room.clone())
-        assert dl_served_text(listener, response)
+        let served: bool = dl_served_text(listener, response)
+        assert served
 
         let done: DownloadResult = finish(begun)
         assert done.outcome is .Completed
@@ -286,7 +288,8 @@ test "a body of unknown length is stored until the peer closes" {
         let response: str = "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nno promise here"
         let (listener, port) = dl_listen()?
         let begun = dl_begin(port, "/stream.bin", room.clone())
-        assert dl_served_text(listener, response)
+        let served: bool = dl_served_text(listener, response)
+        assert served
 
         let done: DownloadResult = finish(begun)
         assert done.outcome is .Completed
@@ -308,7 +311,8 @@ test "a zero-byte body is reported as empty, and no file is claimed" {
         let response: str = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"
         let (listener, port) = dl_listen()?
         let begun = dl_begin(port, "/empty.bin", room.clone())
-        assert dl_served_text(listener, response)
+        let served: bool = dl_served_text(listener, response)
+        assert served
 
         let done: DownloadResult = finish(begun)
         assert done.outcome is .EmptyBody
@@ -330,7 +334,8 @@ test "an unsuccessful status is a rejection, never a completed download" {
         let response: str = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n"
         let (listener, port) = dl_listen()?
         let begun = dl_begin(port, "/absent.bin", room.clone())
-        assert dl_served_text(listener, response)
+        let served: bool = dl_served_text(listener, response)
+        assert served
 
         let done: DownloadResult = finish(begun)
         assert done.outcome is .StatusRejected
@@ -354,7 +359,8 @@ test "a redirect is refused explicitly rather than followed" {
         response.push("Location: http://example.com/elsewhere\r\nContent-Length: 0\r\n\r\n")
         let (listener, port) = dl_listen()?
         let begun = dl_begin(port, "/moved.bin", room.clone())
-        assert dl_served_text(listener, response)
+        let served: bool = dl_served_text(listener, response)
+        assert served
 
         let done: DownloadResult = finish(begun)
         assert done.outcome is .RedirectNotFollowed
@@ -374,7 +380,8 @@ test "a peer that closes before the promised length is an incomplete body, not a
         let response: str = "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n0123456789"
         let (listener, port) = dl_listen()?
         let begun = dl_begin(port, "/cut.bin", room.clone())
-        assert dl_served_text(listener, response)
+        let served: bool = dl_served_text(listener, response)
+        assert served
 
         let done: DownloadResult = finish(begun)
         assert done.outcome is .ResponseFailed
@@ -396,7 +403,8 @@ test "a destination that cannot be opened is refused before a byte is stored" {
         let absent: str = std.path.join(room.clone(), "not-created")
         let (listener, port) = dl_listen()?
         let begun = dl_begin(port, "/payload.bin", absent.clone())
-        assert dl_served_text(listener, dl_body_response("hello"))
+        let served: bool = dl_served_text(listener, dl_body_response("hello"))
+        assert served
 
         let done: DownloadResult = finish(begun)
         assert done.outcome is .StorageOpenFailed
@@ -484,7 +492,8 @@ test "the declared length wins over bytes the server sends after it" {
         let response: str = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nexacttrailing noise"
         let (listener, port) = dl_listen()?
         let begun = dl_begin(port, "/declared.bin", room.clone())
-        assert dl_served_text(listener, response)
+        let served: bool = dl_served_text(listener, response)
+        assert served
 
         let done: DownloadResult = finish(begun)
         assert done.outcome is .Completed
