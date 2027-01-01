@@ -70,7 +70,7 @@ test "a content range with no unit, no span or no total is refused by name" {
 }
 
 test "a content range outside the total it states is refused by name" {
-    // The last byte of a 100-byte resource is 99, so this one is the whole resource, not an error.
+    // Byte 99 is the last of a 100-byte resource: this range is the whole of it.
     assert range_trial("bytes 0-99/100") == "bytes 0-99/100"
     assert range_trial("bytes 100-199/100") == "after_total"
     assert range_trial("bytes 0-1000/1000") == "past_total"
