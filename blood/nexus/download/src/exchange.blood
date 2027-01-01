@@ -61,6 +61,12 @@ pub struct DownloadResult {
     pub storage: Option<nexus.storage.StorageResult> = .None,
     /// The failure that stopped the exchange, exactly when it did not complete.
     pub error: Option<nexus.core.EngineError> = .None,
+    /// The stored byte a resumed exchange continued from: zero for a download that started at zero.
+    pub resumed_from: u64 = 0u64,
+    /// The partial response's content range, exactly when the server answered `206`.
+    pub range: Option<ContentRange> = .None,
+    /// Whether a partial file was abandoned and the body written again from byte zero.
+    pub restarted: bool = false,
 }
 
 /// Whether a complete file exists at the destination.

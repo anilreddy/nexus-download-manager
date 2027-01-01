@@ -1,0 +1,443 @@
+/// What a partial download records about itself, and how that record is read back safely.
+///
+/// A partial file alone cannot be resumed: its length says how many bytes survived, but not which
+/// resource they came from, nor how long the resource is, nor what validator identified it. This file is
+/// that second half — a small text record written beside the partial file, in the same directory, with
+/// the same leaf rule applied to its name.
+///
+/// The format is line oriented and versioned, and the reader is strict: a record that does not state
+/// every field it must is refused rather than half-trusted, because a resumed download that trusts a
+/// damaged record is a file spliced from two versions of a resource. Nothing here computes a checksum:
+/// the identity of the resource is carried by the server's own validators, and the length of the
+/// partial is carried by the filesystem — no cryptographic claim is made or implied.
+namespace nexus.download;
+
+/// The suffix of a recovery record, beside the destination it describes.
+pub fn record_suffix() -> str {
+    ".nexus-resume"
+}
+
+/// The record's file name for a destination called `name`.
+pub fn record_name(name: str) -> str {
+    let out: str = std.text.with_capacity(name.len + 16u64)
+    out.push(name)
+    out.push(record_suffix())
+    out
+}
+
+/// The record's path for a resolved destination: the same directory as the download, one leaf over.
+pub fn record_path(destination: nexus.disk.DiskPath, name: str) -> str {
+    std.path.join(destination.dir.clone(), record_name(name.clone()))
+}
+
+/// The line that says which version of this format a record is written in.
+pub fn record_banner() -> str {
+    "nexus.download.resume v1"
+}
+
+/// Everything a partial download has to remember to be resumable.
+@derive(std.Eq, Show)
+pub struct RecoveryRecord {
+    /// The URL the bytes were asked from, exactly as the caller stated it.
+    pub url: str,
+    /// The directory the file belongs in.
+    pub directory: str,
+    /// The plain file name inside it.
+    pub filename: str,
+    /// The complete length of the resource, when the server stated one.
+    pub total: Option<u64>,
+    /// The bytes this download had stored when the record was written.
+    pub stored: u64,
+    /// The strong entity tag the server sent, when it sent one this phase may rely on.
+    pub etag: Option<str>,
+    /// The modification date the server sent, when it sent one.
+    pub last_modified: Option<str>,
+}
+
+/// Why a recovery record could not be read, written or trusted.
+@derive(std.Eq, Show)
+pub enum RecoveryError {
+    /// There is no record for this destination.
+    Missing { path: str },
+    /// The record exists and cannot be read as text.
+    Unreadable { path: str, detail: str },
+    /// The record is text, but not a record this phase can trust.
+    Corrupt { detail: str },
+    /// The record says one length and the partial file holds another.
+    LengthDisagrees { stated: u64, found: u64 },
+    /// The record could not be written.
+    Unwritable { path: str, detail: str },
+}
+
+/// A stable snake_case code for the failure, for logs and tests.
+pub fn RecoveryError.code(e: RecoveryError) -> str {
+    match e {
+        .Missing { .. } => "missing",
+        .Unreadable { .. } => "unreadable",
+        .Corrupt { .. } => "corrupt",
+        .LengthDisagrees { .. } => "length_disagrees",
+        .Unwritable { .. } => "unwritable",
+    }
+}
+
+/// One line for a caller's log, rendered from the failure.
+pub fn RecoveryError.text(e: RecoveryError) -> str {
+    match e {
+        .Missing { path } => {
+            let out: str = std.text.with_capacity(48u64 + path.len)
+            out.push("no recovery record at ")
+            out.push(path)
+            out
+        }
+        .Unreadable { path, detail } => {
+            let out: str = std.text.with_capacity(64u64 + path.len + detail.len)
+            out.push("the recovery record ")
+            out.push(path)
+            out.push(" could not be read: ")
+            out.push(detail)
+            out
+        }
+        .Corrupt { detail } => {
+            let out: str = std.text.with_capacity(48u64 + detail.len)
+            out.push("the recovery record is not usable: ")
+            out.push(detail)
+            out
+        }
+        .LengthDisagrees { stated, found } => {
+            let out: str = std.text.with_capacity(96u64)
+            out.push("the recovery record says ")
+            std.text.push_u64(mut out, stated)
+            out.push(" bytes were stored and the partial file holds ")
+            std.text.push_u64(mut out, found)
+            out
+        }
+        .Unwritable { path, detail } => {
+            let out: str = std.text.with_capacity(64u64 + path.len + detail.len)
+            out.push("the recovery record ")
+            out.push(path)
+            out.push(" could not be written: ")
+            out.push(detail)
+            out
+        }
+    }
+}
+
+/// The record of a download that has stored nothing yet.
+pub fn RecoveryRecord.begin(
+    url: str,
+    directory: str,
+    filename: str,
+    total: Option<u64>,
+    validators: Validators,
+) -> RecoveryRecord {
+    RecoveryRecord {
+        url: url.clone(),
+        directory: directory,
+        filename: filename,
+        total: total,
+        stored: 0u64,
+        etag: validators.etag.clone(),
+        last_modified: validators.last_modified.clone(),
+    }
+}
+
+/// The validators this record carries.
+pub fn RecoveryRecord.validators(r: RecoveryRecord) -> Validators {
+    Validators { etag: r.etag.clone(), last_modified: r.last_modified.clone() }
+}
+
+/// The same record with `stored` bytes, after the partial file grew.
+pub fn RecoveryRecord.with_stored(r: RecoveryRecord, stored: u64) -> RecoveryRecord {
+    RecoveryRecord {
+        url: r.url.clone(),
+        directory: r.directory.clone(),
+        filename: r.filename.clone(),
+        total: r.total,
+        stored: stored,
+        etag: r.etag.clone(),
+        last_modified: r.last_modified.clone(),
+    }
+}
+
+/// The same record with fresh validators and total, after the server told us what it holds.
+pub fn RecoveryRecord.with_remote(
+    r: RecoveryRecord,
+    total: Option<u64>,
+    validators: Validators,
+) -> RecoveryRecord {
+    RecoveryRecord {
+        url: r.url.clone(),
+        directory: r.directory.clone(),
+        filename: r.filename.clone(),
+        total: total,
+        stored: r.stored,
+        etag: validators.etag.clone(),
+        last_modified: validators.last_modified.clone(),
+    }
+}
+
+/// The text form: a banner line, then one `key value` line per field.
+///
+/// A value may contain spaces; the first space on a line separates the key from everything that
+/// follows it. Newlines are impossible in a URL or a file name this workspace accepts, and `.None` is
+/// written as `none`, which no validator value equals.
+pub fn RecoveryRecord.encode(r: RecoveryRecord) -> str {
+    let out: str = std.text.with_capacity(256u64 + r.url.len + r.directory.len + r.filename.len)
+    out.push(record_banner())
+    out.push("\nurl ")
+    out.push(r.url)
+    out.push("\ndir ")
+    out.push(r.directory)
+    out.push("\nfile ")
+    out.push(r.filename)
+    out.push("\ntotal ")
+    match r.total {
+        .None => out.push("unknown"),
+        .Some(total) => std.text.push_u64(mut out, total),
+    }
+    out.push("\nstored ")
+    std.text.push_u64(mut out, r.stored)
+    out.push("\netag ")
+    match r.etag {
+        .None => out.push("none"),
+        .Some(tag) => out.push(tag),
+    }
+    out.push("\nmodified ")
+    match r.last_modified {
+        .None => out.push("none"),
+        .Some(stamp) => out.push(stamp),
+    }
+    out.push("\n")
+    out
+}
+
+/// The value after the first space of `line`, when `line` starts with `key` and a space.
+priv fn value_of(line: str, key: str) -> Option<str> {
+    let n: u64 = key.len
+    if line.len < n + 1u64 {
+        return .None
+    }
+    if line[0u64..n].clone() != key {
+        return .None
+    }
+    if line.byte(n) != ' ' {
+        return .None
+    }
+    .Some(line[n + 1u64..line.len].clone())
+}
+
+/// A length that must be decimal digits.
+priv fn field_u64(line: str, key: str) -> u64 fails { RecoveryError } {
+    let text: str = match value_of(line, key) {
+        .None => fail RecoveryError.Corrupt { detail: "a required field is not stated" },
+        .Some(found) => found,
+    }
+    digits_of(text)
+}
+
+/// A text field that must be stated.
+priv fn field_str(line: str, key: str) -> str fails { RecoveryError } {
+    match value_of(line, key) {
+        .None => fail RecoveryError.Corrupt { detail: "a required field is not stated" },
+        .Some(found) => found,
+    }
+}
+
+/// A length written as `unknown` when the resource's length is not known.
+priv fn field_total(line: str) -> Option<u64> fails { RecoveryError } {
+    let text: str = match value_of(line, "total") {
+        .None => fail RecoveryError.Corrupt { detail: "the record states no total" },
+        .Some(found) => found,
+    }
+    if std.text.eq_ignore_ascii_case(text.clone(), "unknown") {
+        return .None
+    }
+    .Some(digits_of(text)?)
+}
+
+/// Decimal digits, or a corrupt record.
+priv fn digits_of(text: str) -> u64 fails { RecoveryError } {
+    let parsed: u64 = try {
+        let value: u64 = std.num.parse_u64(text.clone())?
+        value
+    } catch {
+        std.Malformed { .. } => fail RecoveryError.Corrupt {
+            detail: "a length is not decimal digits",
+        },
+        std.Overflow { .. } => fail RecoveryError.Corrupt {
+            detail: "a length does not fit in 64 bits",
+        },
+    }
+    parsed
+}
+
+/// A field written as `none` when absent.
+priv fn field_optional(line: str, key: str) -> Option<str> {
+    match value_of(line, key) {
+        .None => .None,
+        .Some(text) => {
+            if std.text.eq_ignore_ascii_case(text.clone(), "none") {
+                .None
+            } else {
+                .Some(text)
+            }
+        }
+    }
+}
+
+/// Reads the text form back, refusing anything that is not a complete record.
+///
+/// The reader walks the lines and matches each by its key, so field order in a file is not significant;
+/// a missing banner, a missing required field, a length that is not digits or an unknown line are all
+/// refused. An unknown line is refused on purpose: a record written by a newer format may carry fields
+/// this reader would silently ignore, and ignoring one of them is how a resume goes wrong.
+pub fn RecoveryRecord.decode(text: str) -> RecoveryRecord fails { RecoveryError } {
+    let lines: Vec<str> = std.text.split(text.clone(), "\n")
+    if lines.len() < 2u64 {
+        fail RecoveryError.Corrupt { detail: "the record is empty" }
+    }
+    if lines[0u64].clone() != record_banner() {
+        fail RecoveryError.Corrupt { detail: "the record does not state this format" }
+    }
+    let url: str = ""
+    let directory: str = ""
+    let filename: str = ""
+    let total: Option<u64> = .None
+    let stored: u64 = 0u64
+    let etag: Option<str> = .None
+    let modified: Option<str> = .None
+    let saw_url: bool = false
+    let saw_dir: bool = false
+    let saw_file: bool = false
+    let saw_total: bool = false
+    let saw_stored: bool = false
+    let i: u64 = 1u64
+    while i < lines.len() {
+        let line: str = lines[i].clone()
+        if line.len > 0u64 {
+            if line.len >= 4u64 && line[0u64..4u64].clone() == "url " {
+                url = field_str(line.clone(), "url")?
+                saw_url = true
+            } else if line.len >= 4u64 && line[0u64..4u64].clone() == "dir " {
+                directory = field_str(line.clone(), "dir")?
+                saw_dir = true
+            } else if line.len >= 5u64 && line[0u64..5u64].clone() == "file " {
+                filename = field_str(line.clone(), "file")?
+                saw_file = true
+            } else if line.len >= 6u64 && line[0u64..6u64].clone() == "total " {
+                total = field_total(line.clone())?
+                saw_total = true
+            } else if line.len >= 7u64 && line[0u64..7u64].clone() == "stored " {
+                stored = field_u64(line.clone(), "stored")?
+                saw_stored = true
+            } else if line.len >= 5u64 && line[0u64..5u64].clone() == "etag " {
+                etag = field_optional(line.clone(), "etag")
+            } else if line.len >= 9u64 && line[0u64..9u64].clone() == "modified " {
+                modified = field_optional(line.clone(), "modified")
+            } else {
+                fail RecoveryError.Corrupt {
+                    detail: "the record has a line this format does not know",
+                }
+            }
+        }
+        i = i + 1u64
+    }
+    if !saw_url || !saw_dir || !saw_file || !saw_total || !saw_stored {
+        fail RecoveryError.Corrupt { detail: "the record does not state every required field" }
+    }
+    if filename.len == 0u64 {
+        fail RecoveryError.Corrupt { detail: "the record names no file" }
+    }
+    RecoveryRecord {
+        url: url,
+        directory: directory,
+        filename: filename,
+        total: total,
+        stored: stored,
+        etag: etag,
+        last_modified: modified,
+    }
+}
+
+/// The bytes a partial file holds, or `.None` when it does not exist.
+pub fn partial_size(path: str)
+    -> Option<u64> needs { std.sys.Fs } fails { nexus.disk.DiskError } {
+    let present: bool = nexus.disk.exists(path.clone())?
+    if !present {
+        return .None
+    }
+    .Some(nexus.disk.size_of(path)?)
+}
+
+/// Reads the record at `path`, or the reason it cannot be read.
+pub fn load(path: str)
+    -> RecoveryRecord needs { std.sys.Fs } fails { RecoveryError } {
+    let present: bool = try {
+        let found: bool = nexus.disk.exists(path.clone())?
+        found
+    } catch {
+        err => fail RecoveryError.Unreadable {
+            path: path.clone(), detail: nexus.disk.DiskError.text(err),
+        },
+    }
+    if !present {
+        fail RecoveryError.Missing { path: path.clone() }
+    }
+    let text: str = try {
+        let found: str = std.sys.Fs.read_text(path.clone())?
+        found
+    } catch {
+        std.sys.IoError { .. } => fail RecoveryError.Unreadable {
+            path: path.clone(), detail: "the file could not be read",
+        },
+        std.Malformed { .. } => fail RecoveryError.Unreadable {
+            path: path.clone(), detail: "the file is not text",
+        },
+    }
+    RecoveryRecord.decode(text)?
+}
+
+/// Writes the record at `path`, replacing whatever was there.
+pub fn store(r: RecoveryRecord, path: str)
+    needs { std.sys.Fs } fails { RecoveryError } {
+    let text: str = RecoveryRecord.encode(r)
+    let bytes: std.bytes.Bytes = std.bytes.Bytes.from_vec(std.bytes.of_str(text))
+    try {
+        nexus.disk.create_empty(path.clone())?
+        let _ = nexus.disk.append_bytes(path.clone(), bytes.view_of())?
+    } catch {
+        err => fail RecoveryError.Unwritable {
+            path: path.clone(), detail: nexus.disk.DiskError.text(err),
+        },
+    }
+    try {
+        let _ = nexus.disk.flush_file(path.clone())?
+    } catch {
+        err => fail RecoveryError.Unwritable {
+            path: path.clone(), detail: nexus.disk.DiskError.text(err),
+        },
+    }
+}
+
+/// [[store]] as a predicate: `true` when the record reached the disk, `false` when it did not.
+///
+/// A caller reporting a failed download must not fail a second time because the note it wrote about the
+/// first failure could not be written either; the answer it returns is worth more than the record.
+pub fn store_quiet(r: RecoveryRecord, path: str) -> bool needs { std.sys.Fs } {
+    let written: bool = try {
+        store(r, path.clone())?
+        true
+    } catch {
+        RecoveryError.Missing { .. } => false,
+        RecoveryError.Unreadable { .. } => false,
+        RecoveryError.Corrupt { .. } => false,
+        RecoveryError.LengthDisagrees { .. } => false,
+        RecoveryError.Unwritable { .. } => false,
+    }
+    written
+}
+
+/// Removes the record, if it exists, without complaining about its absence.
+pub fn discard(path: str) needs { std.sys.Fs } {
+    nexus.disk.remove_quiet(path)
+}

@@ -16,6 +16,10 @@ pub enum FetchPhase {
     Status,
     /// Opening the destination, writing body bytes into it.
     Transfer,
+    /// The range request and the partial response it earned.
+    Range,
+    /// The recovery record, the partial file, or the decision not to continue from either.
+    Recover,
     /// Flushing and publishing the finished file.
     Finalize,
 }
@@ -29,6 +33,8 @@ pub fn FetchPhase.as_str(p: FetchPhase) -> str {
         .Response => "response",
         .Status => "status",
         .Transfer => "transfer",
+        .Range => "range",
+        .Recover => "recover",
         .Finalize => "finalize",
     }
 }
@@ -67,6 +73,12 @@ pub enum FetchOutcome {
     LengthMismatch,
     /// The destination refused finalization.
     StorageFinalizeFailed,
+    /// The partial data or its record cannot be trusted, so nothing was asked for.
+    RecoveryRefused,
+    /// A `206` arrived whose `Content-Range` is not the answer to the question asked.
+    RangeMismatch,
+    /// The server answered `416`: the byte asked for is not in the resource it now holds.
+    RangeNotSatisfiable,
 }
 
 /// The stable snake_case code of an outcome: `Completed.as_str()` is `"completed"`.
@@ -86,6 +98,9 @@ pub fn FetchOutcome.as_str(o: FetchOutcome) -> str {
         .IncompleteBody => "incomplete_body",
         .LengthMismatch => "length_mismatch",
         .StorageFinalizeFailed => "storage_finalize_failed",
+        .RecoveryRefused => "recovery_refused",
+        .RangeMismatch => "range_mismatch",
+        .RangeNotSatisfiable => "range_not_satisfiable",
     }
 }
 
@@ -127,6 +142,12 @@ pub enum FetchError {
     LengthMismatch { expected: u64, received: u64 },
     /// The destination refused to finalize the file.
     StorageFinalize { outcome: str, detail: str },
+    /// The partial file or its recovery record cannot be trusted, so the exchange stopped.
+    Recovery { code: str, detail: str },
+    /// A partial response whose `Content-Range` is not the answer to the range that was asked for.
+    RangeRejected { detail: str },
+    /// The server answered `416`: the offset asked for is past the resource it holds now.
+    RangeNotSatisfiable { detail: str },
 }
 
 /// The step this failure belongs to.
@@ -145,6 +166,9 @@ pub fn FetchError.phase(e: FetchError) -> FetchPhase {
         .StorageWrite { .. } => .Transfer,
         .LengthMismatch { .. } => .Transfer,
         .StorageFinalize { .. } => .Finalize,
+        .Recovery { .. } => .Recover,
+        .RangeRejected { .. } => .Range,
+        .RangeNotSatisfiable { .. } => .Range,
     }
 }
 
@@ -166,6 +190,9 @@ pub fn FetchError.outcome(e: FetchError) -> FetchOutcome {
         .StorageWrite { .. } => .StorageWriteFailed,
         .LengthMismatch { .. } => .LengthMismatch,
         .StorageFinalize { .. } => .StorageFinalizeFailed,
+        .Recovery { .. } => .RecoveryRefused,
+        .RangeRejected { .. } => .RangeMismatch,
+        .RangeNotSatisfiable { .. } => .RangeNotSatisfiable,
     }
 }
 
@@ -189,6 +216,9 @@ pub fn FetchError.code(e: FetchError) -> nexus.core.ErrorCode {
         .StorageWrite { .. } => nexus.core.ErrorCode.Filesystem,
         .LengthMismatch { .. } => nexus.core.ErrorCode.IntegrityMismatch,
         .StorageFinalize { .. } => nexus.core.ErrorCode.Filesystem,
+        .Recovery { .. } => nexus.core.ErrorCode.Filesystem,
+        .RangeRejected { .. } => nexus.core.ErrorCode.IntegrityMismatch,
+        .RangeNotSatisfiable { .. } => nexus.core.ErrorCode.SourceChanged,
     }
 }
 
@@ -247,6 +277,9 @@ pub fn FetchError.text(e: FetchError) -> str {
         .StorageFinalize { outcome, detail } => pair(
             "storage_finalize", outcome_and_detail(outcome, detail.clone()),
         ),
+        .Recovery { code, detail } => pair(code, detail),
+        .RangeRejected { detail } => pair("range_rejected", detail),
+        .RangeNotSatisfiable { detail } => pair("range_not_satisfiable", detail),
     }
 }
 

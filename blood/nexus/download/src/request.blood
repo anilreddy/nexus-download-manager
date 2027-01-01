@@ -24,13 +24,44 @@ pub fn user_agent() -> str {
 /// The bytes are built in one buffer: a request that is written twice is a request a peer can read
 /// half of.
 pub fn get_bytes(t: Target) -> std.bytes.Bytes {
-    let body: str = std.text.with_capacity(96u64 + t.path_and_query.len + t.host.len)
+    let body: str = request_lines(t)
+    body.push("\r\nConnection: close\r\n\r\n")
+    std.bytes.Bytes.from_vec(std.bytes.of_str(body))
+}
+
+/// The lines every request of this phase states, up to and including `Accept-Encoding`.
+priv fn request_lines(t: Target) -> str {
+    let body: str = std.text.with_capacity(128u64 + t.path_and_query.len + t.host.len)
     body.push("GET ")
     body.push(t.path_and_query)
     body.push(" HTTP/1.1\r\nHost: ")
     body.push(host_header(t))
     body.push("\r\nUser-Agent: ")
     body.push(user_agent())
-    body.push("\r\nAccept: */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n")
+    body.push("\r\nAccept: */*\r\nAccept-Encoding: identity")
+    body
+}
+
+/// The bytes of a `GET` for `target` that asks for `range`, guarded by `if_range` when one is known.
+///
+/// `If-Range` is the guard that makes a resumed download safe: a server that still holds the resource
+/// this partial came from answers `206` with the rest of it, and a server holding something else answers
+/// `200` with the whole of the new resource, which this phase treats as a restart rather than as a
+/// continuation. A strong entity tag is the value that can be compared byte for byte; a modification
+/// date is the weaker fallback the same header defines.
+pub fn get_range_bytes(
+    t: Target, range: RangeRequest, if_range: Option<str>,
+) -> std.bytes.Bytes {
+    let body: str = request_lines(t)
+    body.push("\r\nRange: ")
+    body.push(RangeRequest.header_value(range))
+    match if_range {
+        .None => (),
+        .Some(value) => {
+            body.push("\r\nIf-Range: ")
+            body.push(value)
+        }
+    }
+    body.push("\r\nConnection: close\r\n\r\n")
     std.bytes.Bytes.from_vec(std.bytes.of_str(body))
 }
