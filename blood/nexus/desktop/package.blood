@@ -26,7 +26,7 @@
 /// screenshot claiming an application was launched.
 Package {
     name: "nexus.desktop"
-    caps: [.Fs]
+    caps: [.Fs, .Net]
     test_caps: [.Env, .Fs, .Net]
     deps: [
         Dep { name: "nexus.core", caps: [] },

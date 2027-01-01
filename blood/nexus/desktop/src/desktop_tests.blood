@@ -65,7 +65,7 @@ test "a key nobody knows is ignored and a broken value falls back rather than re
 }
 
 test "settings are persisted through the disk member and read back from the file" {
-    let path: str = std.path.join(std.os.temp_dir(), "nexus-desktop-settings.txt")
+    let path: str = std.path.join(std.sys.temp_dir(), "nexus-desktop-settings.txt")
     let s: Settings = standard()
     let saved: bool = try {
         Settings.save(s, path.clone())?

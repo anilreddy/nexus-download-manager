@@ -329,9 +329,9 @@ pub fn Settings.save(s: Settings, path: str)
 /// here is better than making every caller write the same `catch`.
 pub fn Settings.load(path: str, fallback: Settings) -> Settings needs { std.sys.Fs } {
     let bytes: std.bytes.Bytes = nexus.disk.read_bytes(path.clone(), 16384u64)
-    if bytes.len == 0u64 {
+    let text: str = std.text.from_utf8_lossy(bytes.view_of())
+    if text.len == 0u64 {
         return fallback
     }
-    let text: str = std.text.from_utf8_lossy(bytes.view_of())
     Settings.parse(text, fallback)
 }
