@@ -337,7 +337,7 @@ fn parse_status_line(line: str) -> StatusLine fails { WireError } {
             detail: "the status code is not exactly three digits",
         }
     }
-    let code: u16 = status_code_of(digits)?
+    let code: u16 = status_code_of(digits.clone())?
     if code < 100u16 {
         fail WireError.Malformed { phase: .StatusLine, detail: "the status code is below 100" }
     }
@@ -389,7 +389,7 @@ fn parse_fields(lines: Vec<str>, limits: Limits) -> Headers fails { WireError } 
                 seen: items.len() + 1u64,
             }
         }
-        items.push(parse_field_line(line)?)
+        items.push(parse_field_line(line.clone())?)
         i = i + 1u64
     }
     fail WireError.Malformed {
@@ -429,7 +429,7 @@ fn parse_field_line(line: str) -> Header fails { WireError } {
         }
         at = at + 1u64
     }
-    let value: str = std.text.trim_matches(pair.after, " \t")
+    let value: str = std.text.trim_matches(pair.after.clone(), " \t")
     let v: u64 = 0u64
     while v < value.len {
         let b: u8 = value.byte(v)

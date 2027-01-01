@@ -482,7 +482,7 @@ test "a storage result that contradicts itself is refused" {
     }
     assert !StorageResult.is_coherent(succeeded_with_error)
     let failure = nexus.core.EngineError.provider_fault("the disk is full")
-    let succeeded_after_failure = StorageSession.fail(session, .InsufficientSpace, failure)
+    let succeeded_after_failure = StorageSession.fail(session.clone(), .InsufficientSpace, failure)
     let claimed = StorageResult {
         outcome: .Succeeded,
         code: "succeeded",

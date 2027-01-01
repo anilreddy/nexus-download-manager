@@ -406,7 +406,7 @@ priv fn PipelineRun.offer(
     if PipelineRun.has_failed(r) {
         return false
     }
-    let checked = nexus.transport.BodyStream.accept(r.stream, chunk)
+    let checked = nexus.transport.BodyStream.accept(r.stream, chunk.clone())
     if !nexus.transport.ChunkOutcome.is_accepted(checked.outcome) {
         let refused: PipelineOutcome = .ChunkRejected
         r.outcome = refused
@@ -414,7 +414,7 @@ priv fn PipelineRun.offer(
         return false
     }
     r.stream = checked.stream
-    let written = nexus.storage.StorageSink.write(r.session, chunk)
+    let written = nexus.storage.StorageSink.write(r.session.clone(), chunk)
     if !nexus.storage.StorageOutcome.is_success(written.outcome) {
         let refused: PipelineOutcome = .StorageWriteFailed
         r.outcome = refused
@@ -447,7 +447,7 @@ priv fn PipelineRun.finish(mut r: PipelineRun) -> bool needs { nexus.storage.Sto
         return false
     }
     r.stream = declared.stream
-    let finished = nexus.storage.StorageSink.finalize(r.session)
+    let finished = nexus.storage.StorageSink.finalize(r.session.clone())
     if nexus.storage.StorageOutcome.is_success(finished.outcome) {
         r.session = finished.session.clone()
         r.storage = finished
