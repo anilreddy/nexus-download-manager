@@ -231,10 +231,10 @@ pub fn FetchError.text(e: FetchError) -> str {
             out
         }
         .StorageOpen { outcome, detail } => pair(
-            "storage_open", outcome_and_detail(outcome.clone(), detail.clone()),
+            "storage_open", outcome_and_detail(outcome, detail.clone()),
         ),
         .StorageWrite { outcome, detail } => pair(
-            "storage_write", outcome_and_detail(outcome.clone(), detail.clone()),
+            "storage_write", outcome_and_detail(outcome, detail.clone()),
         ),
         .LengthMismatch { expected, received } => {
             let out: str = std.text.with_capacity(64u64)
@@ -245,7 +245,7 @@ pub fn FetchError.text(e: FetchError) -> str {
             out
         }
         .StorageFinalize { outcome, detail } => pair(
-            "storage_finalize", outcome_and_detail(outcome.clone(), detail.clone()),
+            "storage_finalize", outcome_and_detail(outcome, detail.clone()),
         ),
     }
 }
