@@ -66,22 +66,6 @@ priv fn dl_url(port: u16, path: str) -> str {
     out
 }
 
-/// Writes `bytes` to `peer`, half-closes and closes it: the shutdown a close-delimited body needs.
-priv fn dl_respond(move peer: std.os.Fd, bytes: [u8])
-    needs { std.sys.Net } fails { std.sys.IoError } {
-    let _ = try {
-        std.sys.Net.send(peer, bytes)?
-        std.sys.Net.shutdown_write(peer)?
-        true
-    } catch {
-        err => {
-            std.sys.Net.close_quiet(move peer)
-            fail err
-        }
-    }
-    std.sys.Net.close_quiet(move peer)
-}
-
 /// Reads the request the client wrote, up to its blank line, and counts it.
 ///
 /// Draining is not politeness: a socket closed with unread bytes in its receive queue is answered with a
@@ -107,46 +91,37 @@ priv fn dl_drain(peer: std.os.Fd)
     total
 }
 
-/// Reads the request and answers it, spending the peer exactly once on every path.
-priv fn dl_answer(move peer: std.os.Fd, bytes: [u8])
-    -> std.Result<bool, std.sys.IoError> needs { std.sys.Net } {
-    let read: std.Result<u64, std.sys.IoError> = try {
-        let counted: u64 = dl_drain(peer)?
-        std.Result.Ok { value: counted }
+/// Reads the request, answers it, and closes the peer exactly once on every path.
+priv fn dl_answer(move peer: std.os.Fd, bytes: [u8]) -> bool needs { std.sys.Net } {
+    let read: bool = try {
+        let _counted: u64 = dl_drain(peer)?
+        true
     } catch {
-        err => std.Result.Err { error: err },
+        std.sys.IoError { .. } => false,
     }
-    match read {
-        .Ok { .. } => try {
-            dl_respond(move peer, bytes)?
-            std.Result.Ok { value: true }
-        } catch {
-            err => std.Result.Err { error: err },
-        },
-        .Err { error } => {
-            std.sys.Net.close_quiet(move peer)
-            std.Result.Err { error: error }
-        }
+    let sent: bool = try {
+        std.sys.Net.send(peer, bytes)?
+        std.sys.Net.shutdown_write(peer)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
     }
+    std.sys.Net.close_quiet(move peer)
+    read && sent
 }
 
-/// Serves `bytes` on `listener`: accepts the peer, answers it, and consumes both descriptors.
-priv fn dl_serve(move listener: std.os.Fd, bytes: [u8])
-    -> std.Result<bool, std.sys.IoError> needs { std.sys.Net } {
-    try {
-        let peer: std.os.Fd = dl_accept_and_close(listener)?
-        dl_answer(move peer, bytes)?
-        std.Result.Ok { value: true }
-    } catch {
-        err => std.Result.Err { error: err },
-    }
-}
-
-/// Whether the server half of a test did its part; a false answer shows up as the download failing the
+/// Whether the server half of a test did its part: it accepts the peer, answers it with `bytes`, and
+/// consumes the listener whatever happens. A `false` answer shows up as the download failing the
 /// assertion that follows, which is the failure a reader wants to see.
 priv fn dl_served(move listener: std.os.Fd, bytes: [u8]) -> bool needs { std.sys.Net } {
-    match dl_serve(listener, bytes) {
-        .Ok { .. } => true,
+    let accepted: std.Result<std.os.Fd, std.sys.IoError> = try {
+        let peer: std.os.Fd = dl_accept_and_close(listener)?
+        std.Result.Ok { value: peer }
+    } catch {
+        err => std.Result.Err { error: err },
+    }
+    match accepted {
+        .Ok { value } => dl_answer(move value, bytes),
         .Err { .. } => false,
     }
 }
