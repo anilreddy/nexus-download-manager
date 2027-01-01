@@ -1,5 +1,5 @@
 /// The URL, read into the three things a GET needs, and nothing else.
-namespace nexus.download;
+namespace nexus.zzdownload;
 
 /// Where one GET goes.
 ///

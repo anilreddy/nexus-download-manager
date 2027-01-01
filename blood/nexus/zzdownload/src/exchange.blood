@@ -1,5 +1,5 @@
 /// One exchange: the request written, the response read, the body stored, the file published.
-namespace nexus.download;
+namespace nexus.zzdownload;
 
 /// Everything a begun exchange still needs when its response arrives.
 ///
