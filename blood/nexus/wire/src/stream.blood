@@ -221,7 +221,6 @@ priv struct HeadRead {
 }
 
 /// What one body advance produced: the phase to carry, the running total and how much arrived.
-@derive(Copy)
 priv struct Advance {
     phase: BodyPhase,
     received: u64,

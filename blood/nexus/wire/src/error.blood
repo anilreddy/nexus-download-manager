@@ -9,7 +9,6 @@
 namespace nexus.wire;
 
 /// Where in a response a failure was found: the part a diagnostic should point at.
-@derive(Copy)
 pub enum WirePhase {
     /// The `HTTP/1.1 200 OK` line.
     StatusLine,
