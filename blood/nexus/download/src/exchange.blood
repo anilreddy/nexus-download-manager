@@ -393,7 +393,7 @@ fn status_refusal(status: u16, reason: str, location: Option<str>) -> FetchError
 /// The message a storage answer carries, or the empty text when it carries none.
 fn carried(error: Option<nexus.core.EngineError>) -> str {
     match error {
-        .None => "".clone(),
+        .None => "",
         .Some(said) => said.message.clone(),
     }
 }
@@ -405,7 +405,7 @@ fn refused_result(url: str, error: FetchError) -> DownloadResult {
         code: FetchOutcome.as_str(FetchError.outcome(error.clone())),
         message: FetchError.text(error.clone()),
         url: url.clone(),
-        directory: "".clone(),
+        directory: "",
         filename: .None,
         progress: Transfer.start(.None),
         chunks: 0u64,
