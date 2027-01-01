@@ -1,0 +1,36 @@
+/// The request this phase sends: one GET, one Host, one close.
+namespace nexus.download;
+
+/// The product token the request states.
+///
+/// A version stamp and nothing else: no platform, no host name, no user data, so a request cannot leak
+/// anything about the machine it came from.
+pub fn user_agent() -> str {
+    "nexus/0.0.30"
+}
+
+/// The bytes of a `GET` for `target`.
+///
+/// Six lines, in the order a server reads them: the request line, `Host` (required by HTTP/1.1), the
+/// product token, what the client accepts (everything, byte for byte — `identity` means the body is
+/// what the server stored, not a coded stream this phase would have to decode), `Connection: close` so
+/// the response is delimited by the framing and the connection has one life, and the blank line.
+///
+/// `Connection: close` is a decision, not a default: this phase reads one response on one connection
+/// and then closes it, so a server that keeps the connection open after the body would leave the
+/// client waiting for an end that never comes under a close-delimited framing, and a body that is
+/// *not* close-delimited is read by its own framing either way.
+///
+/// The bytes are built in one buffer: a request that is written twice is a request a peer can read
+/// half of.
+pub fn get_bytes(t: Target) -> std.bytes.Bytes {
+    let body: str = std.text.with_capacity(96u64 + t.path_and_query.len + t.host.len)
+    body.push("GET ")
+    body.push_str(t.path_and_query)
+    body.push(" HTTP/1.1\r\nHost: ")
+    body.push_str(host_header(t))
+    body.push("\r\nUser-Agent: ")
+    body.push_str(user_agent())
+    body.push("\r\nAccept: */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n")
+    std.bytes.of_str(body)
+}

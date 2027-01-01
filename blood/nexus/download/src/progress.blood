@@ -1,0 +1,87 @@
+/// What a transfer has stored, which is the only progress a download manager may report.
+namespace nexus.download;
+
+/// The accounting of one exchange, kept as three numbers that cannot disagree.
+///
+/// `received` is what the network delivered, `written` is what the *storage contract accepted* for the
+/// file, and `expected` is the length the response promised, when it promised one. Progress is
+/// reported from `written`, never from `received`: bytes sitting in a socket buffer or in a read window
+/// are not a file, and a caller that showed them as one would be reporting a download that does not
+/// exist yet.
+///
+/// The two numbers are equal for every complete transfer; they differ only while a chunk is between the
+/// stream and the storage, and a failure can leave them apart, which is exactly what a partial file is.
+@derive(std.Eq, std.Ord, Copy, Show)
+pub struct Transfer {
+    /// Body bytes the response delivered.
+    pub received: u64,
+    /// Body bytes the storage contract accepted and wrote.
+    pub written: u64,
+    /// The length the response promised, when its framing promised one.
+    pub expected: Option<u64> = .None,
+}
+
+/// The accounting before anything arrived.
+pub fn Transfer.start(expected: Option<u64>) -> Transfer {
+    Transfer { received: 0u64, written: 0u64, expected: expected }
+}
+
+/// Whether the response stated the length of its body.
+pub fn Transfer.is_total_known(t: Transfer) -> bool {
+    t.expected is .Some
+}
+
+/// Whether the file holds exactly the bytes the response promised.
+///
+/// An empty promise is complete the moment it is measured: `written == expected == 0` is a finished
+/// zero-byte file, and the storage contract — not this function — is what decides whether it can be
+/// finalized.
+pub fn Transfer.is_stored_completely(t: Transfer) -> bool {
+    match t.expected {
+        .Some(total) => t.written == total,
+        .None => false,
+    }
+}
+
+/// Whether any progress can be reported: a promise of zero bytes has no fraction to show.
+pub fn Transfer.can_report_progress(t: Transfer) -> bool {
+    match t.expected {
+        .Some(total) => total > 0u64,
+        .None => false,
+    }
+}
+
+/// How much of the promised file exists, in permille (`0..=1000`), from **stored** bytes.
+///
+/// `None` means "this transfer cannot state a fraction": the length is unknown, or the promise was
+/// zero bytes. A caller shows "unknown" rather than a number it made up, which is the same rule
+/// `nexus.core.Progress` already states for a measurement with no total.
+pub fn Transfer.permille(t: Transfer) -> Option<u64> {
+    match t.expected {
+        .None => .None,
+        .Some(0u64) => .None,
+        .Some(total) => .Some(t.written * 1000u64 / total),
+    }
+}
+
+/// One line a caller may log: what is stored, out of what was promised.
+pub fn Transfer.text(t: Transfer) -> str {
+    let out: str = std.text.with_capacity(64u64)
+    out.push("stored ")
+    std.text.push_u64(mut out, t.written)
+    out.push(" bytes of ")
+    match t.expected {
+        .None => out.push_str("an unknown length"),
+        .Some(total) => {
+            std.text.push_u64(mut out, total)
+            out.push(" (")
+            let share: Option<u64> = Transfer.permille(t)
+            match share {
+                .Some(stored) => std.text.push_u64(mut out, stored),
+                .None => out.push_str("0"),
+            }
+            out.push(" permille)")
+        }
+    }
+    out
+}

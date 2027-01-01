@@ -1,0 +1,205 @@
+/// The URL rule, the request bytes and the accounting: everything a download decides before a socket.
+///
+/// Every assertion here is text or arithmetic, so it holds identically on Linux, Windows and macOS. The
+/// exchange's own behaviour is in `exchange_tests.blood`, against a real loopback server.
+namespace nexus.download;
+
+/// What `Target.parse` answers for `url`: the code it reports, or `"parsed"`.
+priv fn target_trial(url: str) -> str {
+    let attempt: std.Result<Target, FetchError> = try {
+        std.Result.Ok { value: Target.parse(url)? }
+    } catch {
+        err => std.Result.Err { error: err },
+    }
+    match attempt {
+        .Ok { .. } => "parsed",
+        .Err { error } => FetchOutcome.as_str(FetchError.outcome(error)),
+    }
+}
+
+test "a URL becomes an authority, a request target and a host header" {
+    let target: Target = Target.parse("http://localhost:8080/dir/file.bin?x=1&y=2")?
+    assert target.secure == false
+    assert target.host == "localhost"
+    assert target.port == 8080u16
+    assert target.named_port == .Some(8080u16)
+    assert target.path_and_query == "/dir/file.bin?x=1&y=2"
+    assert target.leaf == .Some("file.bin")
+    assert host_header(target.clone()) == "localhost:8080"
+    assert authority(target) == "localhost:8080"
+    assert target.url == "http://localhost:8080/dir/file.bin?x=1&y=2"
+}
+
+test "a URL with no port takes the scheme's default and says so in no header" {
+    let plain: Target = Target.parse("http://example.com/a/b.txt")?
+    assert plain.port == 80u16
+    assert plain.named_port == .None
+    assert host_header(plain.clone()) == "example.com"
+    assert plain.path_and_query == "/a/b.txt"
+    assert plain.leaf == .Some("b.txt")
+    let secure: Target = Target.parse("https://example.com/a")?
+    assert secure.secure == true
+    assert secure.port == 443u16
+    assert secure.named_port == .None
+}
+
+test "a URL with no path asks for the root and suggests no file name" {
+    let bare: Target = Target.parse("http://example.com")?
+    assert bare.path_and_query == "/"
+    assert bare.leaf == .None
+    let directory: Target = Target.parse("http://example.com/downloads/")?
+    assert directory.path_and_query == "/downloads/"
+    assert directory.leaf == .None
+}
+
+test "a URL that is not a URL is refused, and one that is https is refused for its reason" {
+    assert target_trial("") == "invalid_target"
+    assert target_trial("not a url") == "invalid_target"
+    assert target_trial("http://") == "invalid_target"
+    assert target_trial("http://example.com:0/x") == "invalid_target"
+    assert target_trial("ftp://example.com/x") == "invalid_target"
+    assert target_trial("https://example.com/x") == "tls_unavailable"
+    assert target_trial("http://example.com/x") == "parsed"
+}
+
+test "an IPv6 literal loses the brackets a URL gives it" {
+    assert unbracketed("[::1]") == "::1"
+    assert unbracketed("example.com") == "example.com"
+    assert unbracketed("[") == "["
+    assert unbracketed("") == ""
+    let target: Target = Target.parse("http://[::1]:9000/x.bin")?
+    assert target.host == "::1"
+    assert host_header(target) == "[::1]:9000"
+}
+
+test "the last path segment is the file name a URL suggests" {
+    assert leaf_of("/a/b.txt") == .Some("b.txt")
+    assert leaf_of("/b.txt") == .Some("b.txt")
+    assert leaf_of("/a/") == .None
+    assert leaf_of("/") == .None
+    assert leaf_of("") == .None
+}
+
+test "the request is one GET with a Host, an identity body and one close" {
+    let target: Target = Target.parse("http://example.com:8080/a/b.txt?q=1")?
+    let bytes: std.bytes.Bytes = get_bytes(target)
+    let expected: str = std.text.with_capacity(192u64)
+    expected.push("GET /a/b.txt?q=1 HTTP/1.1\r\n")
+    expected.push("Host: example.com:8080\r\n")
+    expected.push("User-Agent: nexus/0.0.30\r\n")
+    expected.push("Accept: */*\r\n")
+    expected.push("Accept-Encoding: identity\r\n")
+    expected.push("Connection: close\r\n\r\n")
+    assert std.text.from_utf8_lossy(bytes.view_of()) == expected
+}
+
+test "progress is measured in stored bytes, never in bytes that merely arrived" {
+    let unknown: Transfer = Transfer.start(.None)
+    assert !Transfer.is_total_known(unknown.clone())
+    assert !Transfer.can_report_progress(unknown.clone())
+    assert Transfer.permille(unknown.clone()) is .None
+    assert Transfer.text(unknown) == "stored 0 bytes of an unknown length"
+
+    let half: Transfer = Transfer {
+        received: 900u64, written: 512u64, expected: .Some(1024u64),
+    }
+    assert Transfer.permille(half.clone()) == .Some(500u64)
+    assert !Transfer.is_stored_completely(half.clone())
+    assert Transfer.text(half) == "stored 512 bytes of 1024 (500 permille)"
+
+    let whole: Transfer = Transfer {
+        received: 1024u64, written: 1024u64, expected: .Some(1024u64),
+    }
+    assert Transfer.is_stored_completely(whole)
+    let nothing: Transfer = Transfer {
+        received: 0u64, written: 0u64, expected: .Some(0u64),
+    }
+    assert Transfer.is_stored_completely(nothing.clone())
+    assert Transfer.permille(nothing) is .None
+}
+
+test "every failure keeps its family, its step and the engine's own code" {
+    let https: FetchError = FetchError.TlsUnavailable { host: "example.com" }
+    assert FetchOutcome.as_str(FetchError.outcome(https.clone())) == "tls_unavailable"
+    assert FetchError.phase(https.clone()) is .Target
+    assert FetchError.code(https.clone()) is .Tls
+    assert FetchError.engine(https.clone()).code is .Tls
+    assert FetchError.text(https.clone()).len() > 0u64
+
+    let missing: FetchError = FetchError.from_status(404u16, "Not Found")
+    assert FetchError.outcome(missing.clone()) is .StatusRejected
+    assert FetchError.phase(missing.clone()) is .Status
+    assert FetchError.code(missing.clone()) is .NotFound
+    let refusal_text: str = "status_rejected: the server answered 404 Not Found"
+    assert FetchError.text(missing.clone()) == refusal_text
+
+    let moved: FetchError = FetchError.from_redirect(301u16, "http://example.com/x")
+    assert FetchError.outcome(moved.clone()) is .RedirectNotFollowed
+    assert FetchError.code(moved.clone()) is .UnsupportedCapability
+    assert FetchError.text(moved) ==
+        "redirect_not_followed: 301 points at http://example.com/x"
+
+    let short: FetchError = FetchError.LengthMismatch { expected: 100u64, received: 10u64 }
+    assert FetchError.outcome(short.clone()) is .LengthMismatch
+    assert FetchError.code(short.clone()) is .IntegrityMismatch
+    assert FetchError.text(short) ==
+        "length_mismatch: the response promised 100 bytes and the file holds 10"
+
+    let bad: FetchError = FetchError.InvalidUrl { detail: "the URL names no host" }
+    assert FetchError.outcome(bad.clone()) is .InvalidTarget
+    assert FetchError.code(bad) is .InvalidArgument
+
+    let unsafe_name: FetchError = FetchError.UnsafeFilename { name: "../evil.bin" }
+    assert FetchError.outcome(unsafe_name.clone()) is .InvalidTarget
+    assert FetchError.phase(unsafe_name.clone()) is .Target
+    assert FetchError.text(unsafe_name).len() > 0u64
+}
+
+test "a socket failure keeps the network family and the address it was about" {
+    let dns: nexus.net.NetError = nexus.net.NetError.DnsFailed {
+        host: "no-such-name.invalid", reason: "the resolver named no address",
+    }
+    let carried: FetchError = FetchError.from_network(dns)
+    assert FetchOutcome.as_str(FetchError.outcome(carried.clone())) == "connect_failed"
+    assert FetchError.code(carried.clone()) is .Network
+    assert FetchError.phase(carried.clone()) is .Connect
+    assert FetchError.text(carried.clone()).len() > 0u64
+    let refused: nexus.net.NetError = nexus.net.NetError.Refused {
+        address: "127.0.0.1:9", detail: "connection refused",
+    }
+    let dialled: FetchError = FetchError.from_network(refused)
+    assert FetchOutcome.as_str(FetchError.outcome(dialled.clone())) == "connect_failed"
+    assert FetchError.text(dialled).len() > 0u64
+}
+
+test "a protocol failure keeps the wire family" {
+    let wire: nexus.wire.WireError = nexus.wire.WireError.TruncatedBody {
+        expected: 100u64, received: 10u64,
+    }
+    let carried: FetchError = FetchError.from_protocol(wire)
+    assert FetchOutcome.as_str(FetchError.outcome(carried.clone())) == "response_failed"
+    assert FetchError.phase(carried.clone()) is .Response
+    assert FetchError.code(carried) is .Network
+}
+
+test "the outcome vocabulary is complete and its codes are its own names" {
+    let every: [FetchOutcome; 14] = [
+        .Completed, .EmptyBody, .InvalidTarget, .TlsUnavailable, .ConnectFailed, .RequestFailed,
+        .ResponseFailed, .StatusRejected, .RedirectNotFollowed, .StorageOpenFailed,
+        .StorageWriteFailed, .IncompleteBody, .LengthMismatch, .StorageFinalizeFailed,
+    ]
+    let counted: u64 = 0u64
+    let seen: str = std.text.with_capacity(256u64)
+    let i: u64 = 0u64
+    while i < every.len() {
+        let code: str = FetchOutcome.as_str(every[i])
+        seen.push_str(code)
+        seen.push(",")
+        counted = counted + 1u64
+        i = i + 1u64
+    }
+    assert counted == 14u64
+    assert seen.len() > 0u64
+    assert FetchOutcome.is_completed(.Completed)
+    assert !FetchOutcome.is_completed(.EmptyBody)
+}

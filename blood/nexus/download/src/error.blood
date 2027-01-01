@@ -1,0 +1,323 @@
+/// The failure vocabulary of a real exchange: one category per thing a download can get wrong.
+namespace nexus.download;
+
+/// The step of the exchange a failure belongs to: the part a diagnostic should point at.
+@derive(std.Eq, Copy, Show)
+pub enum FetchPhase {
+    /// The URL, the destination or the derived file name.
+    Target,
+    /// Resolving and dialling the authority.
+    Connect,
+    /// Writing the request bytes.
+    Send,
+    /// Reading and parsing the response head.
+    Response,
+    /// The status line's verdict: a rejection, or a redirect this phase does not follow.
+    Status,
+    /// Opening the destination, writing body bytes into it.
+    Transfer,
+    /// Flushing and publishing the finished file.
+    Finalize,
+}
+
+/// A stable snake_case name for the phase, for logs and tests.
+pub fn FetchPhase.as_str(p: FetchPhase) -> str {
+    match p {
+        .Target => "target",
+        .Connect => "connect",
+        .Send => "send",
+        .Response => "response",
+        .Status => "status",
+        .Transfer => "transfer",
+        .Finalize => "finalize",
+    }
+}
+
+/// What one exchange did, in the storage contract's own spirit: one category per ending.
+///
+/// The vocabulary is deliberately small and each variant is reachable by a test: a download either
+/// completed, or it stopped at a named step, and a caller branches on this rather than on a sentence.
+@derive(std.Eq, Copy, Show)
+pub enum FetchOutcome {
+    /// The body arrived, was stored and the file was published.
+    Completed,
+    /// The body arrived complete and carried no bytes; the storage contract cannot finalize it.
+    EmptyBody,
+    /// The URL is not one this phase can dial.
+    InvalidTarget,
+    /// The URL asked for `https` and 0.0.30 supplies no TLS this project may integrate.
+    TlsUnavailable,
+    /// Resolving or dialling failed, or the peer was gone before the request was written.
+    ConnectFailed,
+    /// The request could not be written.
+    RequestFailed,
+    /// The response was not a response this phase could read.
+    ResponseFailed,
+    /// The response arrived and its status is not a success.
+    StatusRejected,
+    /// The response is a redirect, which this phase refuses to follow rather than guesses at.
+    RedirectNotFollowed,
+    /// The destination could not be opened, so the body was never asked for.
+    StorageOpenFailed,
+    /// The destination refused a chunk.
+    StorageWriteFailed,
+    /// The body ended before the length it promised.
+    IncompleteBody,
+    /// The bytes stored are not the length the response promised.
+    LengthMismatch,
+    /// The destination refused finalization.
+    StorageFinalizeFailed,
+}
+
+/// The stable snake_case code of an outcome: `Completed.as_str()` is `"completed"`.
+pub fn FetchOutcome.as_str(o: FetchOutcome) -> str {
+    match o {
+        .Completed => "completed",
+        .EmptyBody => "empty_body",
+        .InvalidTarget => "invalid_target",
+        .TlsUnavailable => "tls_unavailable",
+        .ConnectFailed => "connect_failed",
+        .RequestFailed => "request_failed",
+        .ResponseFailed => "response_failed",
+        .StatusRejected => "status_rejected",
+        .RedirectNotFollowed => "redirect_not_followed",
+        .StorageOpenFailed => "storage_open_failed",
+        .StorageWriteFailed => "storage_write_failed",
+        .IncompleteBody => "incomplete_body",
+        .LengthMismatch => "length_mismatch",
+        .StorageFinalizeFailed => "storage_finalize_failed",
+    }
+}
+
+/// Whether this outcome means a complete file exists at the destination.
+pub fn FetchOutcome.is_completed(o: FetchOutcome) -> bool {
+    o is .Completed
+}
+
+/// One structured failure of the exchange.
+///
+/// Every variant carries the values that made it one — the family `nexus.net` or `nexus.wire` used, the
+/// status and reason phrase a server sent, the two lengths that disagree — so the sentence a caller
+/// logs is rendered from the failure, not written beside it.
+@derive(std.Eq, Show)
+pub enum FetchError {
+    /// The URL does not parse, or names no host, or names a port that is not a destination.
+    InvalidUrl { detail: str },
+    /// A scheme this workspace does not speak.
+    UnsupportedScheme { scheme: str },
+    /// An `https` URL: parsed and refused, because no verified TLS stack exists at 0.0.30.
+    TlsUnavailable { host: str },
+    /// The file name the destination or the URL would give the file is not a plain leaf.
+    UnsafeFilename { name: str },
+    /// The destination the request stated is not a place a file can be stored at.
+    InvalidDestination { detail: str },
+    /// Resolving, dialling, sending or receiving failed: `family` is `nexus.net`'s own category.
+    Network { family: str, address: str, detail: str },
+    /// The response could not be read: `family` is `nexus.wire`'s own category.
+    Protocol { family: str, detail: str },
+    /// The server answered with a status this phase does not accept as a download.
+    StatusRejected { status: u16, reason: str },
+    /// The server answered with a redirect; following one is a feature this phase does not claim.
+    RedirectNotFollowed { status: u16, location: str },
+    /// The destination was refused: `outcome` is the storage contract's own category.
+    StorageOpen { outcome: str, detail: str },
+    /// A chunk was refused by the destination.
+    StorageWrite { outcome: str, detail: str },
+    /// The body ended, but the file holds a different number of bytes than the response promised.
+    LengthMismatch { expected: u64, received: u64 },
+    /// The destination refused to finalize the file.
+    StorageFinalize { outcome: str, detail: str },
+}
+
+/// The step this failure belongs to.
+pub fn FetchError.phase(e: FetchError) -> FetchPhase {
+    match e {
+        .InvalidUrl { .. } => .Target,
+        .UnsupportedScheme { .. } => .Target,
+        .TlsUnavailable { .. } => .Target,
+        .UnsafeFilename { .. } => .Target,
+        .InvalidDestination { .. } => .Target,
+        .Network { .. } => .Connect,
+        .Protocol { .. } => .Response,
+        .StatusRejected { .. } => .Status,
+        .RedirectNotFollowed { .. } => .Status,
+        .StorageOpen { .. } => .Transfer,
+        .StorageWrite { .. } => .Transfer,
+        .LengthMismatch { .. } => .Transfer,
+        .StorageFinalize { .. } => .Finalize,
+    }
+}
+
+/// The outcome this failure ends an exchange with.
+pub fn FetchError.outcome(e: FetchError) -> FetchOutcome {
+    match e {
+        .InvalidUrl { .. } => .InvalidTarget,
+        .UnsupportedScheme { .. } => .InvalidTarget,
+        .TlsUnavailable { .. } => .TlsUnavailable,
+        .UnsafeFilename { .. } => .InvalidTarget,
+        .InvalidDestination { .. } => .InvalidTarget,
+        .Network { family, .. } => {
+            if family == "send" { .RequestFailed } else { .ConnectFailed }
+        }
+        .Protocol { .. } => .ResponseFailed,
+        .StatusRejected { .. } => .StatusRejected,
+        .RedirectNotFollowed { .. } => .RedirectNotFollowed,
+        .StorageOpen { .. } => .StorageOpenFailed,
+        .StorageWrite { .. } => .StorageWriteFailed,
+        .LengthMismatch { .. } => .LengthMismatch,
+        .StorageFinalize { .. } => .StorageFinalizeFailed,
+    }
+}
+
+/// The engine's own category for this failure.
+///
+/// `.Tls` for the one thing that is missing rather than wrong, `.Network` for everything the socket
+/// said, `.InvalidArgument` for a URL or a destination the caller wrote, `.IntegrityMismatch` when the
+/// bytes are not the promised ones, and `.Filesystem` for the destination.
+pub fn FetchError.code(e: FetchError) -> nexus.core.ErrorCode {
+    match e {
+        .InvalidUrl { .. } => nexus.core.ErrorCode.InvalidArgument,
+        .UnsupportedScheme { .. } => nexus.core.ErrorCode.UnsupportedProtocol,
+        .TlsUnavailable { .. } => nexus.core.ErrorCode.Tls,
+        .UnsafeFilename { .. } => nexus.core.ErrorCode.InvalidArgument,
+        .InvalidDestination { .. } => nexus.core.ErrorCode.InvalidArgument,
+        .Network { .. } => nexus.core.ErrorCode.Network,
+        .Protocol { .. } => nexus.core.ErrorCode.Network,
+        .StatusRejected { .. } => nexus.core.ErrorCode.NotFound,
+        .RedirectNotFollowed { .. } => nexus.core.ErrorCode.UnsupportedCapability,
+        .StorageOpen { .. } => nexus.core.ErrorCode.Filesystem,
+        .StorageWrite { .. } => nexus.core.ErrorCode.Filesystem,
+        .LengthMismatch { .. } => nexus.core.ErrorCode.IntegrityMismatch,
+        .StorageFinalize { .. } => nexus.core.ErrorCode.Filesystem,
+    }
+}
+
+/// One sentence: the family, the step, and the values.
+pub fn FetchError.text(e: FetchError) -> str {
+    match e {
+        .InvalidUrl { detail } => pair("invalid_url", detail.clone()),
+        .UnsupportedScheme { scheme } => two(
+            "unsupported_scheme", "the scheme is ", scheme.clone(),
+        ),
+        .TlsUnavailable { host } => two(
+            "tls_unavailable",
+            "no verified TLS stack exists at 0.0.30, so https is refused for ",
+            host.clone(),
+        ),
+        .UnsafeFilename { name } => two(
+            "unsafe_filename", "the file name is not one plain leaf: ", name.clone(),
+        ),
+        .InvalidDestination { detail } => pair("invalid_destination", detail.clone()),
+        .Network { family, address, detail } => {
+            address_detail(family.clone(), address.clone(), detail.clone())
+        }
+        .Protocol { family, detail } => address_detail(
+            family.clone(), "the response".clone(), detail.clone(),
+        ),
+        .StatusRejected { status, reason } => {
+            let out: str = std.text.with_capacity(48u64 + reason.len)
+            out.push("status_rejected: the server answered ")
+            std.text.push_u64(mut out, status.to_u64())
+            out.push(" ")
+            out.push_str(reason)
+            out
+        }
+        .RedirectNotFollowed { status, location } => {
+            let out: str = std.text.with_capacity(56u64 + location.len)
+            out.push("redirect_not_followed: ")
+            std.text.push_u64(mut out, status.to_u64())
+            out.push(" points at ")
+            out.push_str(location)
+            out
+        }
+        .StorageOpen { outcome, detail } => pair(
+            "storage_open", outcome_and_detail(outcome.clone(), detail.clone()),
+        ),
+        .StorageWrite { outcome, detail } => pair(
+            "storage_write", outcome_and_detail(outcome.clone(), detail.clone()),
+        ),
+        .LengthMismatch { expected, received } => {
+            let out: str = std.text.with_capacity(64u64)
+            out.push("length_mismatch: the response promised ")
+            std.text.push_u64(mut out, expected)
+            out.push(" bytes and the file holds ")
+            std.text.push_u64(mut out, received)
+            out
+        }
+        .StorageFinalize { outcome, detail } => pair(
+            "storage_finalize", outcome_and_detail(outcome.clone(), detail.clone()),
+        ),
+    }
+}
+
+/// The failure as the engine carries it.
+pub fn FetchError.engine(e: FetchError) -> nexus.core.EngineError {
+    let code: nexus.core.ErrorCode = FetchError.code(e.clone())
+    nexus.core.EngineError.new(code, FetchError.text(e))
+}
+
+/// A failure `nexus.net` raised, kept with its own family and the address it was about.
+pub fn FetchError.from_network(err: nexus.net.NetError) -> FetchError {
+    FetchError.Network {
+        family: nexus.net.NetError.category(err.clone()),
+        address: nexus.net.NetError.address(err.clone()),
+        detail: nexus.net.NetError.detail(err),
+    }
+}
+
+/// A failure `nexus.wire` raised, kept with its own family.
+pub fn FetchError.from_protocol(err: nexus.wire.WireError) -> FetchError {
+    FetchError.Protocol {
+        family: nexus.wire.WireError.category(err.clone()),
+        detail: nexus.wire.WireError.text(err),
+    }
+}
+
+/// The response that is a redirect rather than a download.
+pub fn FetchError.from_redirect(status: u16, location: str) -> FetchError {
+    FetchError.RedirectNotFollowed { status: status, location: location.clone() }
+}
+
+/// The status that is not a success: the code and the reason the server gave.
+pub fn FetchError.from_status(status: u16, reason: str) -> FetchError {
+    FetchError.StatusRejected { status: status, reason: reason.clone() }
+}
+
+/// `family: text`.
+fn pair(family: str, text: str) -> str {
+    let out: str = std.text.with_capacity(family.len + text.len + 3u64)
+    out.push_str(family)
+    out.push_str(": ")
+    out.push_str(text)
+    out
+}
+
+/// `family: labeltext`.
+fn two(family: str, label: str, text: str) -> str {
+    let out: str = std.text.with_capacity(family.len + label.len + text.len + 4u64)
+    out.push_str(family)
+    out.push_str(": ")
+    out.push_str(label)
+    out.push_str(text)
+    out
+}
+
+/// `family: what — detail`, the shape every carried failure renders.
+fn address_detail(family: str, what: str, detail: str) -> str {
+    let out: str = std.text.with_capacity(family.len + what.len + detail.len + 6u64)
+    out.push_str(family)
+    out.push_str(": ")
+    out.push_str(what)
+    out.push_str(" — ")
+    out.push_str(detail)
+    out
+}
+
+/// `outcome: detail`, for a storage answer kept inside a failure.
+fn outcome_and_detail(outcome: str, detail: str) -> str {
+    let out: str = std.text.with_capacity(outcome.len + detail.len + 3u64)
+    out.push_str(outcome)
+    out.push_str(": ")
+    out.push_str(detail)
+    out
+}
