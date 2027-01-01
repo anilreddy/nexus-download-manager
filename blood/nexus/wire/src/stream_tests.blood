@@ -21,6 +21,7 @@ priv struct Drain {
     ended: bool,
     category: str,
     text: str,
+    said: str,
 }
 
 /// Reads `s` to its end in pieces of at most `cap`, keeps the bytes and closes the stream.
@@ -42,18 +43,21 @@ priv fn drain(move s: ResponseStream, cap: u64) -> Drain needs { std.sys.Net } {
                     ended: true,
                     category: "ended",
                     text: text,
+                    said: "",
                 }
             }
             .Failed { stream, error } => {
                 let total: u64 = ResponseStream.received(stream)
                 ResponseStream.close(move stream)
-                let text: str = WireError.text(error)
+                let text: str = std.text.from_utf8_lossy(body.view_of())
+                let said: str = WireError.text(error)
                 return Drain {
                     body: body,
                     total: total,
                     ended: false,
                     category: WireError.category(error),
                     text: text,
+                    said: said,
                 }
             }
         }
@@ -101,7 +105,7 @@ priv fn push(fd: std.os.Fd, bytes: [u8]) -> bool needs { std.sys.Net } {
         std.sys.Net.send(fd, bytes)?
         true
     } catch {
-        _ => false
+        std.sys.IoError { .. } => false
     }
     sent
 }
@@ -112,7 +116,7 @@ priv fn finish(fd: std.os.Fd) -> bool needs { std.sys.Net } {
         std.sys.Net.shutdown_write(fd)?
         true
     } catch {
-        _ => false
+        std.sys.IoError { .. } => false
     }
     closed
 }
@@ -145,7 +149,7 @@ test "a Content-Length body streams in order and ends with the promised total" {
         let conn: nexus.net.Connection = pair.0
         let peer: std.os.Fd = pair.1
         defer std.sys.Net.close_quiet(move peer)
-        let head_bytes: str = "HTTP/1.1 200 OK\r\nContent-Length: 16\r\n\r\n"
+        let head_bytes: str = "HTTP/1.1 200 OK\r\nContent-Length: 17\r\n\r\n"
         assert push(peer, head_bytes) == true
         let opened: Opened = ResponseStream.open(conn, Limits.standard())
         match opened {
@@ -156,13 +160,13 @@ test "a Content-Length body streams in order and ends with the promised total" {
             .Ready { head, stream } => {
                 assert Head.status_code(head) == 200u16
                 assert Framing.as_str(Head.framing(head)) == "content-length"
-                assert Head.expected(head) == .Some(16u64)
+                assert Head.expected(head) == .Some(17u64)
                 assert push(peer, "hello, wire world") == true
                 let outcome: Drain = drain(stream, 3u64)
                 assert outcome.ended == true
-                assert outcome.total == 16u64
+                assert outcome.total == 17u64
                 assert outcome.text == "hello, wire world"
-                assert outcome.body.len() == 16u64
+                assert outcome.body.len() == 17u64
             }
         }
     }
@@ -176,19 +180,25 @@ test "a head larger than one read window is assembled from several reads" {
         let conn: nexus.net.Connection = pair.0
         let peer: std.os.Fd = pair.1
         defer std.sys.Net.close_quiet(move peer)
-        let head_bytes: str = large_head(400u64)
+        let roomy: Limits = Limits {
+            max_head_bytes: 65536u64,
+            max_headers: 300u64,
+            max_chunk_line: 8192u64,
+            max_body_bytes: 0u64,
+        }
+        let head_bytes: str = large_head(260u64)
         assert head_bytes.len > 8192u64
         assert push(peer, head_bytes) == true
         assert push(peer, "abcdef") == true
-        let opened: Opened = ResponseStream.open(conn, Limits.standard())
+        let opened: Opened = ResponseStream.open(conn, roomy)
         match opened {
             .Failed { error } => {
                 let text: str = WireError.text(error)
                 assert text == "<unexpected open failure>"
             }
             .Ready { head, stream } => {
-                assert Head.header_count(head) == 401u64
-                assert Head.get(head, "x-pad-399") == .Some("0123456789012345678901234567")
+                assert Head.header_count(head) == 261u64
+                assert Head.get(head, "x-pad-259") == .Some("0123456789012345678901234567")
                 let outcome: Drain = drain(stream, 64u64)
                 assert outcome.ended == true
                 assert outcome.text == "abcdef"
@@ -304,10 +314,14 @@ test "a chunk that is not followed by CRLF is refused" {
                 assert outcome.ended == false
                 assert outcome.category == "malformed"
                 assert outcome.text == "abc"
-                let said: Option<u64> = std.text.find_sub_in(
+                let mentions: Option<u64> = std.text.find_sub_in(
+                    outcome.said, 0u64, outcome.said.len, "CRLF",
+                )
+                assert mentions != .None
+                let marker: Option<u64> = std.text.find_sub_in(
                     outcome.category, 0u64, outcome.category.len, "malformed",
                 )
-                assert said == .Some(0u64)
+                assert marker == .Some(0u64)
             }
         }
     }
@@ -331,7 +345,7 @@ test "an empty body ends immediately" {
             }
             .Ready { head, stream } => {
                 assert Framing.as_str(Head.framing(head)) == "empty"
-                assert Head.expected(head) == .Some(0u64)
+                assert Head.expected(head) == .None
                 let outcome: Drain = drain(stream, 16u64)
                 assert outcome.ended == true
                 assert outcome.total == 0u64
