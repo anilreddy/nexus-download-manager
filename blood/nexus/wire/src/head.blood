@@ -102,7 +102,7 @@ pub fn Headers.len(h: Headers) -> u64 {
 pub fn Headers.get(h: Headers, name: str) -> Option<str> {
     let i: u64 = 0u64
     while i < h.items.len() {
-        if same_name(h.items[i].name.clone(), name.clone()) {
+        if same_name(h.items[i].name.clone(), name) {
             return .Some(h.items[i].value.clone())
         }
         i = i + 1u64
@@ -115,7 +115,7 @@ pub fn Headers.count(h: Headers, name: str) -> u64 {
     let seen: u64 = 0u64
     let i: u64 = 0u64
     while i < h.items.len() {
-        if same_name(h.items[i].name.clone(), name.clone()) {
+        if same_name(h.items[i].name.clone(), name) {
             seen = seen + 1u64
         }
         i = i + 1u64
@@ -128,7 +128,7 @@ pub fn Headers.all(h: Headers, name: str) -> Vec<str> {
     let found: Vec<str> = Vec.new<str>()
     let i: u64 = 0u64
     while i < h.items.len() {
-        if same_name(h.items[i].name.clone(), name.clone()) {
+        if same_name(h.items[i].name.clone(), name) {
             found.push(h.items[i].value.clone())
         }
         i = i + 1u64
@@ -326,7 +326,7 @@ fn parse_status_line(line: str) -> StatusLine fails { WireError } {
     }
     let token: str = parts[0u64].clone()
     let version: Version = try {
-        version_of(token.clone())?
+        version_of(token)?
     } catch {
         err => fail err,
     }
