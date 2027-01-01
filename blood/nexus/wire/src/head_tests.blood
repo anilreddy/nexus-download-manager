@@ -1,0 +1,267 @@
+/// The head parser, without a socket: what a well-formed response decides, and what is refused.
+///
+/// Every case here is a byte string and an answer — the same function the stream calls after it has
+/// found the blank line. The socket cases live in `stream_tests.blood`; these are the protocol rules
+/// themselves, so a rule that breaks names the rule instead of a network symptom.
+namespace nexus.wire;
+
+/// The framing name for `section`, or the failure category when it is refused.
+priv fn verdict(section: [u8]) -> str {
+    verdict_with(section, nexus.wire.Limits.standard())
+}
+
+/// The framing name for `section` under `limits`, or the failure category when it is refused.
+priv fn verdict_with(section: [u8], limits: nexus.wire.Limits) -> str {
+    let answer: str = try {
+        let head: nexus.wire.Head = nexus.wire.parse_head(section, limits)?
+        nexus.wire.Framing.as_str(nexus.wire.Head.framing(head))
+    } catch {
+        err => nexus.wire.WireError.category(err)
+    }
+    answer
+}
+
+/// The first value of `name` in `head`, or `<absent>` when the head has none.
+priv fn value_of(head: nexus.wire.Head, name: str) -> str {
+    match nexus.wire.Head.get(head, name) {
+        .Some(value) => value,
+        .None => "<absent>",
+    }
+}
+
+/// `line` verbatim, then `field` verbatim, then the blank line that ends the head.
+priv fn head_of(line: str, field: str) -> str {
+    let out: str = std.text.with_capacity(line.len + field.len + 8u64)
+    out.push(line)
+    out.push("\r\n")
+    if field.len > 0u64 {
+        out.push(field)
+        out.push("\r\n")
+    }
+    out.push("\r\n")
+    out
+}
+
+/// A `200 OK` head carrying `field` as its only field lines.
+priv fn head_with(field: str) -> str {
+    head_of("HTTP/1.1 200 OK", field)
+}
+
+/// A head whose only line is `line`.
+priv fn bare_head(line: str) -> str {
+    head_of(line, "")
+}
+
+/// A head with three fields and a five-byte body.
+priv fn sampled() -> str {
+    head_with("Server: nexus-test\r\nContent-Length: 5\r\nContent-Type: text/plain")
+}
+
+/// The failure text of parsing `section`, or `<accepted>` when it parsed.
+priv fn failure_text(section: [u8]) -> str {
+    let text: str = try {
+        let head: nexus.wire.Head =
+            nexus.wire.parse_head(section, nexus.wire.Limits.standard())?
+        let reason: str = nexus.wire.Head.reason(head)
+        reason
+    } catch {
+        err => nexus.wire.WireError.text(err)
+    }
+    text
+}
+
+test "a normal response head parses into its version, code, phrase and fields" {
+    let head: nexus.wire.Head = nexus.wire.parse_head(sampled(), nexus.wire.Limits.standard())?
+    assert nexus.wire.Version.as_str(nexus.wire.Head.version(head)) == "HTTP/1.1"
+    assert nexus.wire.Head.status_code(head) == 200u16
+    assert nexus.wire.Head.reason(head) == "OK"
+    assert nexus.wire.Head.header_count(head) == 3u64
+    assert value_of(head, "server") == "nexus-test"
+    assert value_of(head, "content-type") == "text/plain"
+    assert nexus.wire.Head.expected(head) == .Some(5u64)
+    assert nexus.wire.Framing.as_str(nexus.wire.Head.framing(head)) == "content-length"
+}
+
+test "fields are matched without regard to ASCII case, in either direction" {
+    let head: nexus.wire.Head =
+        nexus.wire.parse_head(head_with("CoNtEnT-LeNgTh: 7"), nexus.wire.Limits.standard())?
+    assert value_of(head, "Content-Length") == "7"
+    assert value_of(head, "content-length") == "7"
+    assert value_of(head, "CONTENT-LENGTH") == "7"
+    assert nexus.wire.Head.header_count(head) == 1u64
+    assert nexus.wire.Head.expected(head) == .Some(7u64)
+}
+
+test "a repeated field keeps every value in the order it arrived" {
+    let head: nexus.wire.Head = nexus.wire.parse_head(
+        head_with("Cache-Control: no-store\r\nCache-Control: max-age=0"),
+        nexus.wire.Limits.standard(),
+    )?
+    let values: Vec<str> = nexus.wire.Head.all(head, "cache-control")
+    assert values.len == 2u64
+    assert values[0u64].clone() == "no-store"
+    assert values[1u64].clone() == "max-age=0"
+    assert value_of(head, "cache-control") == "no-store"
+}
+
+test "the reason phrase may be empty and is never inspected" {
+    let head: nexus.wire.Head =
+        nexus.wire.parse_head(head_with("Content-Length: 0"), nexus.wire.Limits.standard())?
+    assert nexus.wire.Head.status_code(head) == 200u16
+    let empty: nexus.wire.Head = nexus.wire.parse_head(
+        bare_head("HTTP/1.1 204"), nexus.wire.Limits.standard(),
+    )?
+    assert nexus.wire.Head.reason(empty) == ""
+}
+
+test "a status line without a code is refused" {
+    assert verdict(bare_head("HTTP/1.1 200OK")) == "malformed"
+    assert verdict(bare_head("HTTP/1.1")) == "malformed"
+    assert verdict(bare_head("")) == "malformed"
+}
+
+test "a version this layer does not speak is refused with the token that arrived" {
+    assert verdict(bare_head("HTTP/2.0 200 OK")) == "unsupported_version"
+    assert verdict(bare_head("HTTP/0.9 200 OK")) == "unsupported_version"
+    assert verdict(bare_head("HTTP/1.2 200 OK")) == "unsupported_version"
+    assert verdict(bare_head("ICY 200 OK")) == "unsupported_version"
+}
+
+test "a status code that is not three decimal digits is refused" {
+    assert verdict(bare_head("HTTP/1.1 20 OK")) == "malformed"
+    assert verdict(bare_head("HTTP/1.1 2000 OK")) == "malformed"
+    assert verdict(bare_head("HTTP/1.1 2OO OK")) == "malformed"
+    assert verdict(bare_head("HTTP/1.1 099 Low")) == "malformed"
+}
+
+test "a head without a terminating blank line is refused" {
+    assert verdict("HTTP/1.1 200 OK\r\nContent-Length: 5") == "malformed"
+    assert verdict("HTTP/1.1 200 OK\r\n") == "malformed"
+    assert verdict("HTTP/1.1 200 OK") == "malformed"
+}
+
+test "a head over its byte limit is refused before it is parsed" {
+    let tight: nexus.wire.Limits = nexus.wire.Limits {
+        max_head_bytes: 40u64,
+        max_headers: 128u64,
+        max_chunk_line: 8192u64,
+        max_body_bytes: 0u64,
+    }
+    assert verdict_with(sampled(), tight) == "head_too_large"
+    assert verdict_with(sampled(), nexus.wire.Limits.standard()) == "content-length"
+}
+
+test "more field lines than the limit allows are refused, and the limit is reported" {
+    let narrow: nexus.wire.Limits = nexus.wire.Limits {
+        max_head_bytes: 4096u64,
+        max_headers: 2u64,
+        max_chunk_line: 8192u64,
+        max_body_bytes: 0u64,
+    }
+    assert verdict_with(sampled(), narrow) == "too_many_headers"
+    let refused: str = try {
+        let head: nexus.wire.Head = nexus.wire.parse_head(sampled(), narrow)?
+        nexus.wire.Head.reason(head)
+    } catch {
+        err => nexus.wire.WireError.text(err)
+    }
+    assert std.text.find_sub_in(refused, 0u64, refused.len, "limit 2") != .None
+}
+
+test "limits that cannot accept a status line are refused as configuration" {
+    let broken: nexus.wire.Limits = nexus.wire.Limits {
+        max_head_bytes: 0u64,
+        max_headers: 8u64,
+        max_chunk_line: 8192u64,
+        max_body_bytes: 0u64,
+    }
+    assert !nexus.wire.Limits.is_usable(broken)
+    assert verdict_with(sampled(), broken) == "invalid_limits"
+}
+
+test "a field line without a colon, or with a bad name, is refused" {
+    assert verdict(head_with("Broken")) == "malformed"
+    assert verdict(head_with(": value")) == "malformed"
+    assert verdict(head_with("Name : value")) == "malformed"
+    assert verdict(head_with("Na me: value")) == "malformed"
+}
+
+test "an obsolete folded continuation line is refused rather than unfolded" {
+    assert verdict(head_with("Name: one\r\n two")) == "malformed"
+    assert verdict(head_with("Name: one\r\n\ttwo")) == "malformed"
+}
+
+test "a field value may not carry a control byte" {
+    let raw: std.bytes.Bytes = std.bytes.Bytes.new()
+    raw.push_str("HTTP/1.1 200 OK\r\nX-Note: a")
+    raw.push_byte(0u8)
+    raw.push_str("b\r\n\r\n")
+    assert verdict(raw.view_of()) == "malformed"
+    assert verdict(head_with("X-Note: a\u{0}b")) == "malformed"
+}
+
+test "a head that is not valid UTF-8 is refused" {
+    let raw: std.bytes.Bytes = std.bytes.Bytes.new()
+    raw.push_str("HTTP/1.1 200 OK\r\nX-Note: ")
+    raw.push_byte(255u8)
+    raw.push_str("\r\n\r\n")
+    assert verdict(raw.view_of()) == "malformed"
+    let text: str = failure_text(raw.view_of())
+    assert std.text.find_sub_in(text, 0u64, text.len, "UTF-8") != .None
+}
+
+test "a content-length that is not a plain decimal is refused" {
+    assert verdict(head_with("Content-Length: +5")) == "invalid_content_length"
+    assert verdict(head_with("Content-Length: -5")) == "invalid_content_length"
+    assert verdict(head_with("Content-Length: 5x")) == "invalid_content_length"
+    assert verdict(head_with("Content-Length:")) == "invalid_content_length"
+}
+
+test "a content-length that would overflow u64 is refused rather than truncated" {
+    assert verdict(head_with("Content-Length: 18446744073709551615")) == "content-length"
+    let overflowing: str = head_with("Content-Length: 18446744073709551616")
+    assert verdict(overflowing) == "invalid_content_length"
+}
+
+test "two content-length fields must agree, and disagreement is conflicting framing" {
+    assert verdict(head_with("Content-Length: 5\r\ncontent-length: 5")) == "content-length"
+    assert verdict(head_with("Content-Length: 5\r\nContent-Length: 6")) == "conflicting_framing"
+}
+
+test "a transfer coding other than exactly one chunked is refused" {
+    assert verdict(head_with("Transfer-Encoding: chunked")) == "chunked"
+    assert verdict(head_with("Transfer-Encoding: CHUNKED")) == "chunked"
+    assert verdict(head_with("Transfer-Encoding: gzip")) == "unsupported_transfer_encoding"
+    let gzip_then_chunked: str = head_with("Transfer-Encoding: gzip, chunked")
+    assert verdict(gzip_then_chunked) == "unsupported_transfer_encoding"
+    let twice: str = head_with("Transfer-Encoding: chunked, chunked")
+    assert verdict(twice) == "unsupported_transfer_encoding"
+    assert verdict(head_with("Transfer-Encoding: identity")) == "unsupported_transfer_encoding"
+}
+
+test "chunked together with content-length is refused, never resolved by preferring one" {
+    let coding_first: str = head_with("Transfer-Encoding: chunked\r\nContent-Length: 5")
+    assert verdict(coding_first) == "conflicting_framing"
+    let length_first: str = head_with("Content-Length: 5\r\nTransfer-Encoding: chunked")
+    assert verdict(length_first) == "conflicting_framing"
+}
+
+test "a status that forbids a body decides an empty framing whatever the fields say" {
+    assert verdict(bare_head("HTTP/1.1 204 No Content")) == "empty"
+    assert verdict(head_of("HTTP/1.1 304 Not Modified", "Content-Length: 12")) == "empty"
+    assert verdict(bare_head("HTTP/1.1 100 Continue")) == "empty"
+    assert verdict(head_with("Content-Length: 0")) == "content-length"
+}
+
+test "a response with no framing field is delimited by the close, on either version" {
+    assert verdict(head_with("Server: nexus-test")) == "close-delimited"
+    assert verdict(bare_head("HTTP/1.0 200 OK")) == "close-delimited"
+    assert verdict(bare_head("HTTP/1.0 200 OK\r\nContent-Length: 9")) == "content-length"
+}
+
+test "the failure text names the category, the phase and the value" {
+    let text: str = failure_text(head_with("Content-Length: many"))
+    assert std.text.find_sub_in(text, 0u64, text.len, "invalid_content_length") != .None
+    assert std.text.find_sub_in(text, 0u64, text.len, "header line") != .None
+    assert std.text.find_sub_in(text, 0u64, text.len, "many") != .None
+}
