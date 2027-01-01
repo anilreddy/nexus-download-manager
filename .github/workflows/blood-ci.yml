@@ -257,9 +257,6 @@ jobs:
               # Compiler diagnostics and test verdicts, without the surrounding source excerpts.
               annotate "blood $* (${{ matrix.os }}): diagnostics" "$(grep -aE '^\[(check|lint)\]|^error|^ *--> |fail cases=|assert failed|^blood ' "$name.log" | head -c 24000)"
               annotate "blood $* (${{ matrix.os }}): tail" "$(tail -c 3000 "$name.log")"
-              # The clip-noise above is a known baseline; the head is what names the new failure.
-              annotate "blood $* (${{ matrix.os }}): signal" \
-                "$(grep -av 'advice lint\[needless_clone\]' "$name.log" | head -c 3800)"
               failures=$((failures + 1))
               if [ "$diagnosed" -eq 0 ]; then
                 diagnosed=1
