@@ -190,7 +190,7 @@ fn with_head(move stream: nexus.wire.ResponseStream, head: nexus.wire.Head, plan
         let location: Option<str> = nexus.wire.Head.get(head.clone(), "location")
         nexus.wire.ResponseStream.close(move stream)
         let answer: DownloadResult = stopped(plan, status_refusal(status, reason, location))
-        answer.head = .Some(head)
+        answer.head = .Some(head.clone())
         return answer
     }
     open_and_stream(move stream, head, plan)
@@ -219,7 +219,7 @@ fn open_and_stream(
                 detail: carried(accepted.error.clone()),
             },
         )
-        answer.head = .Some(head)
+        answer.head = .Some(head.clone())
         answer.storage = .Some(accepted)
         return answer
     }
@@ -297,7 +297,7 @@ fn stream_body(
                                 },
                             )
                             answer.progress = progress
-                            answer.head = .Some(head)
+                            answer.head = .Some(head.clone())
                             answer.chunks = sequence
                             return answer
                         }
@@ -314,13 +314,13 @@ fn stream_body(
                         },
                     )
                     answer.progress = progress
-                    answer.head = .Some(head)
+                    answer.head = .Some(head.clone())
                     answer.chunks = sequence
                     answer.storage = .Some(done)
                     return answer
                 }
                 let answer: DownloadResult = completed(plan, progress, sequence)
-                answer.head = .Some(head)
+                answer.head = .Some(head.clone())
                 answer.storage = .Some(done)
                 return answer
             }
@@ -332,7 +332,7 @@ fn stream_body(
                 answer.progress = Transfer {
                     received: received, written: written, expected: expected,
                 }
-                answer.head = .Some(head)
+                answer.head = .Some(head.clone())
                 answer.chunks = sequence
                 return answer
             }
