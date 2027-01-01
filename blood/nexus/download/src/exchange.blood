@@ -6,7 +6,6 @@ namespace nexus.download;
 /// It is a value, not a handle: no descriptor lives here, so an exchange that is refused leaks nothing,
 /// and `finish` consumes the begun value, so "forgot to finish" is a compile error rather than a leaked
 /// socket.
-@derive(std.Eq, Show)
 pub struct Plan {
     /// Where the request went and what it asked for.
     pub target: Target,
@@ -283,7 +282,7 @@ fn stream_body(
                 if total == 0u64 {
                     nexus.storage.StorageSink.abort(holding)
                     let answer: DownloadResult = empty_body(plan, progress, sequence)
-                    answer.head = .Some(head)
+                    answer.head = .Some(head.clone())
                     return answer
                 }
                 let promised: Option<u64> = expected
@@ -405,7 +404,7 @@ fn refused_result(url: str, error: FetchError) -> DownloadResult {
         outcome: FetchError.outcome(error.clone()),
         code: FetchOutcome.as_str(FetchError.outcome(error.clone())),
         message: FetchError.text(error.clone()),
-        url: url,
+        url: url.clone(),
         directory: "".clone(),
         filename: .None,
         progress: Transfer.start(.None),
