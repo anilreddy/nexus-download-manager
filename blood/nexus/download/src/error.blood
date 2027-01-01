@@ -219,7 +219,7 @@ pub fn FetchError.text(e: FetchError) -> str {
             out.push("status_rejected: the server answered ")
             std.text.push_u64(mut out, status.to_u64())
             out.push(" ")
-            out.push_str(reason)
+            out.push(reason)
             out
         }
         .RedirectNotFollowed { status, location } => {
@@ -227,7 +227,7 @@ pub fn FetchError.text(e: FetchError) -> str {
             out.push("redirect_not_followed: ")
             std.text.push_u64(mut out, status.to_u64())
             out.push(" points at ")
-            out.push_str(location)
+            out.push(location)
             out
         }
         .StorageOpen { outcome, detail } => pair(
@@ -286,38 +286,38 @@ pub fn FetchError.from_status(status: u16, reason: str) -> FetchError {
 /// `family: text`.
 fn pair(family: str, text: str) -> str {
     let out: str = std.text.with_capacity(family.len + text.len + 3u64)
-    out.push_str(family)
-    out.push_str(": ")
-    out.push_str(text)
+    out.push(family)
+    out.push(": ")
+    out.push(text)
     out
 }
 
 /// `family: labeltext`.
 fn two(family: str, label: str, text: str) -> str {
     let out: str = std.text.with_capacity(family.len + label.len + text.len + 4u64)
-    out.push_str(family)
-    out.push_str(": ")
-    out.push_str(label)
-    out.push_str(text)
+    out.push(family)
+    out.push(": ")
+    out.push(label)
+    out.push(text)
     out
 }
 
 /// `family: what — detail`, the shape every carried failure renders.
 fn address_detail(family: str, what: str, detail: str) -> str {
     let out: str = std.text.with_capacity(family.len + what.len + detail.len + 6u64)
-    out.push_str(family)
-    out.push_str(": ")
-    out.push_str(what)
-    out.push_str(" — ")
-    out.push_str(detail)
+    out.push(family)
+    out.push(": ")
+    out.push(what)
+    out.push(" — ")
+    out.push(detail)
     out
 }
 
 /// `outcome: detail`, for a storage answer kept inside a failure.
 fn outcome_and_detail(outcome: str, detail: str) -> str {
     let out: str = std.text.with_capacity(outcome.len + detail.len + 3u64)
-    out.push_str(outcome)
-    out.push_str(": ")
-    out.push_str(detail)
+    out.push(outcome)
+    out.push(": ")
+    out.push(detail)
     out
 }

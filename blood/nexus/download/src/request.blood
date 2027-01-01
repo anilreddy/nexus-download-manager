@@ -26,11 +26,11 @@ pub fn user_agent() -> str {
 pub fn get_bytes(t: Target) -> std.bytes.Bytes {
     let body: str = std.text.with_capacity(96u64 + t.path_and_query.len + t.host.len)
     body.push("GET ")
-    body.push_str(t.path_and_query)
+    body.push(t.path_and_query)
     body.push(" HTTP/1.1\r\nHost: ")
-    body.push_str(host_header(t))
+    body.push(host_header(t))
     body.push("\r\nUser-Agent: ")
-    body.push_str(user_agent())
+    body.push(user_agent())
     body.push("\r\nAccept: */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n")
-    std.bytes.of_str(body)
+    std.bytes.Bytes.from_vec(std.bytes.of_str(body))
 }

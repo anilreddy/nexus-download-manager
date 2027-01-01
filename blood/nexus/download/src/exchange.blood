@@ -101,7 +101,7 @@ pub fn begin(
     window: u64,
 ) -> Begun needs { std.sys.Net } {
     let attempt: std.Result<Begun, FetchError> = try {
-        std.Result.Ok { value: dial(url.clone(), destination, policy, limits, window)? }
+        dial(url.clone(), destination, policy, limits, window)?
     } catch {
         err => std.Result.Err { error: err },
     }
@@ -125,12 +125,12 @@ fn dial(
     }
     let filename: str = chosen_filename(target.clone(), destination.clone())?
     let endpoint: nexus.net.Endpoint = try {
-        std.Result.Ok { value: nexus.net.Endpoint.parse(target.host.clone(), target.port)? }
+        nexus.net.Endpoint.parse(target.host.clone(), target.port)?
     } catch {
         err => fail FetchError.from_network(err),
     }
     let connection: nexus.net.Connection = try {
-        std.Result.Ok { value: nexus.net.Connection.open(endpoint)? }
+        nexus.net.Connection.open(endpoint)?
     } catch {
         err => fail FetchError.from_network(err),
     }
@@ -467,18 +467,18 @@ fn empty_body(plan: Plan, progress: Transfer, chunks: u64) -> DownloadResult {
 /// The line a finished download reports.
 fn completed_message(name: str, progress: Transfer) -> str {
     let out: str = std.text.with_capacity(64u64 + name.len)
-    out.push_str("stored ")
+    out.push("stored ")
     std.text.push_u64(mut out, progress.written)
     out.push(" bytes in ")
-    out.push_str(name)
+    out.push(name)
     out
 }
 
 /// The line an empty body reports.
 fn empty_body_message(name: str) -> str {
     let out: str = std.text.with_capacity(96u64 + name.len)
-    out.push_str("the response carried no bytes for ")
-    out.push_str(name)
-    out.push_str("; a zero-byte destination cannot be finalized by the storage contract")
+    out.push("the response carried no bytes for ")
+    out.push(name)
+    out.push("; a zero-byte destination cannot be finalized by the storage contract")
     out
 }

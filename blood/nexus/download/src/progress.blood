@@ -71,14 +71,14 @@ pub fn Transfer.text(t: Transfer) -> str {
     std.text.push_u64(mut out, t.written)
     out.push(" bytes of ")
     match t.expected {
-        .None => out.push_str("an unknown length"),
+        .None => out.push("an unknown length"),
         .Some(total) => {
             std.text.push_u64(mut out, total)
             out.push(" (")
             let share: Option<u64> = Transfer.permille(t)
             match share {
                 .Some(stored) => std.text.push_u64(mut out, stored),
-                .None => out.push_str("0"),
+                .None => out.push("0"),
             }
             out.push(" permille)")
         }

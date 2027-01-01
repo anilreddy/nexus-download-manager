@@ -91,7 +91,7 @@ pub fn host_header(t: Target) -> str {
         .None => t.host.clone(),
         .Some(port) => {
             let out: str = std.text.with_capacity(t.host.len + 8u64)
-            out.push_str(t.host)
+            out.push(t.host)
             out.push(":")
             std.text.push_u64(mut out, port.to_u64())
             out
@@ -106,9 +106,9 @@ fn request_target(path: str, query: Option<str>) -> str {
         .None => base,
         .Some(text) => {
             let out: str = std.text.with_capacity(base.len + text.len + 2u64)
-            out.push_str(base)
+            out.push(base)
             out.push("?")
-            out.push_str(text)
+            out.push(text)
             out
         }
     }
@@ -138,7 +138,7 @@ pub fn leaf_of(path: str) -> Option<str> {
 /// `host:port`, for diagnostics: the address the socket was asked to reach.
 pub fn authority(t: Target) -> str {
     let out: str = std.text.with_capacity(t.host.len + 8u64)
-    out.push_str(t.host)
+    out.push(t.host)
     out.push(":")
     std.text.push_u64(mut out, t.port.to_u64())
     out

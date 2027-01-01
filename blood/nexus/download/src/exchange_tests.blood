@@ -50,7 +50,7 @@ priv fn dl_url(port: u16, path: str) -> str {
     let out: str = std.text.with_capacity(32u64 + path.len)
     out.push("http://127.0.0.1:")
     std.text.push_u64(mut out, port.to_u64())
-    out.push_str(path)
+    out.push(path)
     out
 }
 
@@ -91,7 +91,7 @@ priv fn dl_respond(move peer: std.os.Fd, bytes: [u8])
 /// Writes `text` to `peer` as a response and closes it.
 priv fn dl_respond_text(move peer: std.os.Fd, text: str)
     needs { std.sys.Net } fails { std.sys.IoError } {
-    let wire_bytes: std.bytes.Bytes = std.bytes.of_str(text.clone())
+    let wire_bytes: std.bytes.Bytes = std.bytes.Bytes.from_vec(std.bytes.of_str(text.clone()))
     dl_respond(move peer, wire_bytes.view_of())?
 }
 
@@ -113,7 +113,7 @@ priv fn dl_body_response(body: str) -> str {
     out.push("HTTP/1.1 200 OK\r\nContent-Length: ")
     std.text.push_u64(mut out, body.len)
     out.push("\r\nContent-Type: application/octet-stream\r\n\r\n")
-    out.push_str(body)
+    out.push(body)
     out
 }
 
@@ -169,8 +169,8 @@ test "binary content reaches the file byte for byte" {
             payload.set(i, i.to_u8())
             i = i + 1u64
         }
-        let wire_bytes: std.bytes.Bytes =
-            std.bytes.of_str("HTTP/1.1 200 OK\r\nContent-Length: 256\r\n\r\n")
+        let head_text: str = "HTTP/1.1 200 OK\r\nContent-Length: 256\r\n\r\n"
+        let wire_bytes: std.bytes.Bytes = std.bytes.Bytes.from_vec(std.bytes.of_str(head_text))
         std.bytes.Bytes.push_bytes(mut wire_bytes, payload.view_of())
         let (listener, port) = dl_listen()?
         let begun = dl_begin(port, "/all-bytes.bin", room.clone())
@@ -213,7 +213,7 @@ test "a large body streams in many pieces and the file is the whole of it" {
         let body: str = std.text.with_capacity(8192u64 * 64u64)
         let r: u64 = 0u64
         while r < 64u64 {
-            body.push_str(block)
+            body.push(block)
             r = r + 1u64
         }
         let (listener, port) = dl_listen()?
