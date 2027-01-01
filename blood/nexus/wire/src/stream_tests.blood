@@ -65,7 +65,14 @@ priv fn listen() -> (std.os.Fd, u16) needs { std.sys.Net } fails { std.sys.IoErr
     let listener: std.os.Fd = std.sys.Net.listen(
         std.sys.SocketAddr.localhost(0u16), std.sys.ListenOptions { backlog: 8 },
     )?
-    let port: u16 = std.sys.Net.local_port(listener)?
+    let port: u16 = try {
+        std.sys.Net.local_port(listener)?
+    } catch {
+        err => {
+            std.sys.Net.close_quiet(move listener)
+            fail err
+        }
+    }
     (listener, port)
 }
 
@@ -76,8 +83,16 @@ priv fn connect(listener: std.os.Fd, port: u16)
     needs { std.sys.Dns, std.sys.Net } fails { std.sys.IoError, nexus.net.NetError } {
     let endpoint: nexus.net.Endpoint = nexus.net.Endpoint.parse("127.0.0.1", port)?
     let conn: nexus.net.Connection = nexus.net.Connection.open(endpoint)?
-    let peer: std.os.Fd = std.sys.Net.accept(listener)?
-    (conn, peer)
+    let peer: std.os.Fd = try {
+        std.sys.Net.accept(listener)?
+    } catch {
+        err => {
+            nexus.net.Connection.close(move conn)
+            fail err
+        }
+    }
+    let dialled: nexus.net.Connection = conn
+    (dialled, peer)
 }
 
 /// Writes `bytes` to `fd`, answering whether they all went: `false` instead of a failure to propagate.
@@ -289,10 +304,10 @@ test "a chunk that is not followed by CRLF is refused" {
                 assert outcome.ended == false
                 assert outcome.category == "malformed"
                 assert outcome.text == "abc"
-                let where: u64 = std.text.find_sub_in(
+                let said: Option<u64> = std.text.find_sub_in(
                     outcome.category, 0u64, outcome.category.len, "malformed",
                 )
-                assert where == 0u64
+                assert said == .Some(0u64)
             }
         }
     }
@@ -403,7 +418,10 @@ test "a peer that closes before the head is a truncated head" {
         assert finish(peer) == true
         let opened: Opened = ResponseStream.open(conn, Limits.standard())
         match opened {
-            .Ready { head: _, stream: _ } => assert false,
+            .Ready { head: _, stream } => {
+                ResponseStream.close(move stream)
+                assert false
+            }
             .Failed { error } => assert WireError.category(error) == "truncated_head",
         }
     }
@@ -427,7 +445,10 @@ test "a head over its limit is refused before the blank line arrives" {
         assert push(peer, noisy) == true
         let opened: Opened = ResponseStream.open(conn, tight)
         match opened {
-            .Ready { head: _, stream: _ } => assert false,
+            .Ready { head: _, stream } => {
+                ResponseStream.close(move stream)
+                assert false
+            }
             .Failed { error } => assert WireError.category(error) == "head_too_large",
         }
     }

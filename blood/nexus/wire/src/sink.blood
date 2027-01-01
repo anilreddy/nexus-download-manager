@@ -156,19 +156,19 @@ pub layer BodySink.Collect(): BodySink, BodySinkControl {
     // --- BodySinkControl ---
 
     fn chunks() -> u64 {
-        std.sync.Mutex.with<Collected, u64>(held, |c: Collected| -> u64 {
+        std.sync.Mutex.with<Collected, u64>(held, |mut c: Collected| -> u64 {
             c.chunks
         })
     }
 
     fn total() -> u64 {
-        std.sync.Mutex.with<Collected, u64>(held, |c: Collected| -> u64 {
+        std.sync.Mutex.with<Collected, u64>(held, |mut c: Collected| -> u64 {
             c.total
         })
     }
 
     fn expected() -> Option<u64> {
-        std.sync.Mutex.with<Collected, Option<u64>>(held, |c: Collected| -> Option<u64> {
+        std.sync.Mutex.with<Collected, Option<u64>>(held, |mut c: Collected| -> Option<u64> {
             match c.expected {
                 .Some(length) => .Some(length),
                 .None => .None,
@@ -177,19 +177,19 @@ pub layer BodySink.Collect(): BodySink, BodySinkControl {
     }
 
     fn framing() -> str {
-        std.sync.Mutex.with<Collected, str>(held, |c: Collected| -> str {
+        std.sync.Mutex.with<Collected, str>(held, |mut c: Collected| -> str {
             c.framing.clone()
         })
     }
 
     fn body() -> str {
-        std.sync.Mutex.with<Collected, str>(held, |c: Collected| -> str {
+        std.sync.Mutex.with<Collected, str>(held, |mut c: Collected| -> str {
             std.text.from_utf8_lossy(c.body.view_of())
         })
     }
 
     fn ended() -> bool {
-        std.sync.Mutex.with<Collected, bool>(held, |c: Collected| -> bool {
+        std.sync.Mutex.with<Collected, bool>(held, |mut c: Collected| -> bool {
             c.ended
         })
     }

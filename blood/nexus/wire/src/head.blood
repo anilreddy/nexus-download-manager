@@ -293,8 +293,12 @@ pub fn parse_head(section: [u8], limits: Limits) -> Head fails { WireError } {
     let opening: StatusLine = parse_status_line(lines[0u64].clone())?
     let headers: Headers = parse_fields(lines, limits)?
     let length: Option<u64> = content_length_of(headers)?
-    let coding: Option<str> = transfer_encoding_of(headers)?
-    let framing: Framing = decide_framing(opening.status, length, coding)?
+    let chunked: bool = if Status.body_forbidden(opening.status) {
+        false
+    } else {
+        transfer_coding(headers)?
+    }
+    let framing: Framing = decide_framing(opening.status, length, chunked)?
     Head {
         version: opening.version,
         status: opening.status,
@@ -518,8 +522,13 @@ fn decimal_of(text: str) -> Option<u64> {
     .Some(value)
 }
 
-/// The transfer coding the head asked for, as one lower-cased comma-joined token list, or `.None`.
-fn transfer_encoding_of(headers: Headers) -> Option<str> fails { WireError } {
+/// Whether the head asked for `chunked`, refusing any other transfer coding.
+///
+/// The coding is joined and lower-cased here, and the joined text never leaves this function: it is
+/// compared against the one coding this phase implements and, when it is something else, it is the
+/// refusal's payload. Nothing downstream carries a view of it, which is what keeps the parser free of
+/// borrows that outlive the header list.
+fn transfer_coding(headers: Headers) -> bool fails { WireError } {
     let joined: str = std.text.with_capacity(32u64)
     let any: bool = false
     let i: u64 = 0u64
@@ -545,25 +554,25 @@ fn transfer_encoding_of(headers: Headers) -> Option<str> fails { WireError } {
         i = i + 1u64
     }
     if !any {
-        return .None
+        return false
     }
-    .Some(joined)
+    if joined != "chunked" {
+        fail WireError.UnsupportedTransferEncoding { value: joined }
+    }
+    true
 }
 
 /// The framing the head decided, or one refusal.
-fn decide_framing(status: Status, length: Option<u64>, coding: Option<str>)
+///
+/// `chunked` says the head named `Transfer-Encoding: chunked` and nothing else; any other coding has
+/// already been refused by [[transfer_coding]], so the only question left is whether a promised length
+/// arrived beside it.
+fn decide_framing(status: Status, length: Option<u64>, chunked: bool)
     -> Framing fails { WireError } {
     if Status.body_forbidden(status) {
         return Framing.Empty
     }
-    let tokens: str = match coding {
-        .Some(view) => view.to_owned(),
-        .None => "",
-    }
-    if tokens.len > 0u64 {
-        if tokens != "chunked" {
-            fail WireError.UnsupportedTransferEncoding { value: tokens }
-        }
+    if chunked {
         let .None = length else {
             fail WireError.ConflictingFraming {
                 detail: "Transfer-Encoding and Content-Length arrived together",

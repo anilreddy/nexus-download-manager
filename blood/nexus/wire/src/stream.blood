@@ -148,6 +148,24 @@ pub fn ResponseStream.next(move s: ResponseStream, mut into: std.bytes.Bytes, ma
     }
     match outcome {
         .Ok { value } => {
+            if limits.max_body_bytes > 0u64 && value.received > limits.max_body_bytes {
+                let stopped: ResponseStream = ResponseStream {
+                    conn: conn,
+                    buf: buf,
+                    framing: framing,
+                    expected_length: expected_length,
+                    received: received,
+                    limits: limits,
+                    phase: .Unusable,
+                }
+                return Pull.Failed {
+                    stream: stopped,
+                    error: WireError.BodyTooLarge {
+                        limit: limits.max_body_bytes,
+                        received: value.received,
+                    },
+                }
+            }
             let carried: ResponseStream = ResponseStream {
                 conn: conn,
                 buf: buf,
@@ -211,7 +229,8 @@ priv struct Advance {
 }
 
 /// Reads until the head's blank line has arrived, then parses it.
-priv fn read_head(conn: nexus.net.Connection, limits: Limits) -> HeadRead fails { WireError } {
+priv fn read_head(conn: nexus.net.Connection, limits: Limits) -> HeadRead
+    needs { std.sys.Net } fails { WireError } {
     if !limits.is_usable() {
         fail WireError.LimitInvalid {
             detail: "head bytes, header count and chunk line must each be at least one",
@@ -330,12 +349,12 @@ priv fn advance(
                 if buf.len() > 0u64 {
                     let room: u64 = smallest(left, buf.len())
                     let taken: u64 = deliver(mut into, mut buf, smallest(max_bytes, room))
-                    return bounded(Advance {
+                    return Advance {
                         phase: .Length { left: left - taken },
                         received: total + taken,
                         length: taken,
                         done: false,
-                    }, limits)
+                    }
                 }
                 let room: u64 = smallest(max_bytes, left)
                 let landed: std.Result<u64, nexus.net.NetError> = try {
@@ -346,24 +365,24 @@ priv fn advance(
                     err => std.Result.Err { error: err }
                 }
                 match landed {
-                    .Ok { value } => return bounded(Advance {
+                    .Ok { value } => return Advance {
                         phase: .Length { left: left - value },
                         received: total + value,
                         length: value,
                         done: false,
-                    }, limits),
+                    },
                     .Err { error } => fail short_body(error, total + left, total),
                 }
             }
             .CloseDelimited => {
                 if buf.len() > 0u64 {
                     let taken: u64 = deliver(mut into, mut buf, smallest(max_bytes, buf.len()))
-                    return bounded(Advance {
+                    return Advance {
                         phase: .CloseDelimited,
                         received: total + taken,
                         length: taken,
                         done: false,
-                    }, limits)
+                    }
                 }
                 let landed: std.Result<u64, nexus.net.NetError> = try {
                     std.Result.Ok {
@@ -373,12 +392,12 @@ priv fn advance(
                     err => std.Result.Err { error: err }
                 }
                 match landed {
-                    .Ok { value } => return bounded(Advance {
+                    .Ok { value } => return Advance {
                         phase: .CloseDelimited,
                         received: total + value,
                         length: value,
                         done: false,
-                    }, limits),
+                    },
                     .Err { error } => match error {
                         .PeerClosed { .. } => return Advance {
                             phase: .Done,
@@ -417,12 +436,12 @@ priv fn advance(
                 if buf.len() > 0u64 {
                     let room: u64 = smallest(left, buf.len())
                     let taken: u64 = deliver(mut into, mut buf, smallest(max_bytes, room))
-                    return bounded(Advance {
+                    return Advance {
                         phase: .ChunkData { left: left - taken },
                         received: total + taken,
                         length: taken,
                         done: false,
-                    }, limits)
+                    }
                 }
                 let room: u64 = smallest(max_bytes, left)
                 let landed: std.Result<u64, nexus.net.NetError> = try {
@@ -433,12 +452,12 @@ priv fn advance(
                     err => std.Result.Err { error: err }
                 }
                 match landed {
-                    .Ok { value } => return bounded(Advance {
+                    .Ok { value } => return Advance {
                         phase: .ChunkData { left: left - value },
                         received: total + value,
                         length: value,
                         done: false,
-                    }, limits),
+                    },
                     .Err { error } => fail chunk_error(error),
                 }
             }
@@ -490,14 +509,6 @@ priv fn deliver(mut into: std.bytes.Bytes, mut buf: std.bytes.Bytes, count: u64)
     into.push_bytes(buf.view_range(0u64, count))
     buf.consume(count)
     count
-}
-
-/// Refuses a body that has delivered more than the caller's limit allows.
-priv fn bounded(a: Advance, limits: Limits) -> Advance fails { WireError } {
-    if limits.max_body_bytes > 0u64 && a.received > limits.max_body_bytes {
-        fail WireError.BodyTooLarge { limit: limits.max_body_bytes, received: a.received }
-    }
-    a
 }
 
 /// A `Content-Length` body that stops early, with both numbers.
