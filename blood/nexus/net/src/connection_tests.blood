@@ -1,0 +1,243 @@
+/// Real TCP over the loopback interface: connecting, sending, reading in pieces, closing, failing and
+/// cleaning up.
+///
+/// Every test here wires the machine layers (`std.sys.Net.Live`, `std.sys.Dns.Live`) and talks to a
+/// listening socket this process bound on `127.0.0.1` at an ephemeral port. The listener is a real
+/// kernel socket, not a test double: what is being verified is the client, against the operating
+/// system's own TCP stack. Nothing reaches the public internet, no test needs a server elsewhere, and
+/// no test depends on a name resolving outside the machine.
+///
+/// Linearity is what makes the cleanup claims testable: every descriptor a test opens is closed by a
+/// `defer`, so a path that fails halfway cannot leave one behind — and a path that forgot to would not
+/// compile.
+namespace nexus.net;
+
+/// The category of opening `host`/`port`, or `"accepted"` when a connection was made (and closed).
+priv fn open_category(host: str, port: u16) -> str
+    needs { std.sys.Dns, std.sys.Net } {
+    try {
+        let endpoint: nexus.net.Endpoint = nexus.net.Endpoint.parse(host, port)?
+        let c: nexus.net.Connection = nexus.net.Connection.open(endpoint)?
+        nexus.net.Connection.close(move c)
+        "accepted"
+    } catch {
+        err => nexus.net.NetError.category(err)
+    }
+}
+
+test "a connection carries binary bytes both ways over loopback TCP" {
+    provide { std.sys.Net.Live, std.sys.Dns.Live } {
+        let listener: std.os.Fd = std.sys.Net.listen(
+            std.sys.SocketAddr.localhost(0u16), std.sys.ListenOptions { backlog: 16 },
+        )?
+        defer std.sys.Net.close_quiet(move listener)
+        let port: u16 = std.sys.Net.local_port(listener)?
+
+        let endpoint: nexus.net.Endpoint = nexus.net.Endpoint.parse("127.0.0.1", port)?
+        let client: nexus.net.Connection = nexus.net.Connection.open(endpoint)?
+        defer nexus.net.Connection.close(move client)
+        let peer: std.os.Fd = std.sys.Net.accept(listener)?
+        defer std.sys.Net.close_quiet(move peer)
+
+        let address: str = nexus.net.Connection.address(client)
+        assert address == nexus.net.endpoint_text("127.0.0.1", port)
+
+        // A payload with a NUL, low bytes and 0xFF: binary, not text.
+        let up: Vec<u8> = [0u8, 1u8, 2u8, 255u8]
+        nexus.net.Connection.send_all(client, up.view_of())?
+        let inbound: std.bytes.Bytes = std.bytes.Bytes.new()
+        let got: u64 = std.sys.Net.recv_upto(peer, mut inbound, 16u64)?
+        assert got == 4u64
+        assert inbound.view_of().eq(up.view_of())
+
+        // And the same in the other direction, through the client's own read path.
+        let back: Vec<u8> = [127u8, 128u8, 129u8, 0u8]
+        std.sys.Net.send(peer, back.view_of())?
+        let down: std.bytes.Bytes = std.bytes.Bytes.new()
+        let landed: u64 = nexus.net.Connection.recv_some(client, mut down, 16u64)?
+        assert landed == 4u64
+        assert down.view_of().eq(back.view_of())
+    }
+}
+
+test "a body arrives over several reads because one read is never the whole body" {
+    provide { std.sys.Net.Live, std.sys.Dns.Live } {
+        let listener: std.os.Fd = std.sys.Net.listen(
+            std.sys.SocketAddr.localhost(0u16), std.sys.ListenOptions { backlog: 16 },
+        )?
+        defer std.sys.Net.close_quiet(move listener)
+        let port: u16 = std.sys.Net.local_port(listener)?
+        let endpoint: nexus.net.Endpoint = nexus.net.Endpoint.parse("127.0.0.1", port)?
+        let client: nexus.net.Connection = nexus.net.Connection.open(endpoint)?
+        defer nexus.net.Connection.close(move client)
+        let peer: std.os.Fd = std.sys.Net.accept(listener)?
+        defer std.sys.Net.close_quiet(move peer)
+
+        // Three writes, one stream: TCP is free to coalesce them, so the reader must not care.
+        std.sys.Net.send(peer, b"first-chunk-")?
+        std.sys.Net.send(peer, b"second")?
+        std.sys.Net.send(peer, b"-third")?
+
+        let body: std.bytes.Bytes = std.bytes.Bytes.new()
+        let total: u64 = 0u64
+        while total < 24u64 {
+            let n: u64 = nexus.net.Connection.recv_some(client, mut body, 5u64)?
+            assert n > 0u64
+            assert n <= 5u64
+            total = total + n
+        }
+        assert total == 24u64
+        assert body.view_of().eq(b"first-chunk-second-third")
+    }
+}
+
+test "a peer that finishes sending is reported as closed, not as an empty read" {
+    provide { std.sys.Net.Live, std.sys.Dns.Live } {
+        let listener: std.os.Fd = std.sys.Net.listen(
+            std.sys.SocketAddr.localhost(0u16), std.sys.ListenOptions { backlog: 16 },
+        )?
+        defer std.sys.Net.close_quiet(move listener)
+        let port: u16 = std.sys.Net.local_port(listener)?
+        let endpoint: nexus.net.Endpoint = nexus.net.Endpoint.parse("127.0.0.1", port)?
+        let client: nexus.net.Connection = nexus.net.Connection.open(endpoint)?
+        defer nexus.net.Connection.close(move client)
+        let peer: std.os.Fd = std.sys.Net.accept(listener)?
+        defer std.sys.Net.close_quiet(move peer)
+
+        std.sys.Net.send(peer, b"bye")?
+        std.sys.Net.shutdown_write(peer)?
+
+        let body: std.bytes.Bytes = std.bytes.Bytes.new()
+        assert nexus.net.Connection.recv_some(client, mut body, 16u64)? == 3u64
+        assert body.view_of().eq(b"bye")
+        let closed: bool = try {
+            let _ = nexus.net.Connection.recv_some(client, mut body, 16u64)?
+            false
+        } catch {
+            err => nexus.net.NetError.category(err) == "closed"
+        }
+        assert closed
+    }
+}
+
+test "a read capped at zero bytes is refused instead of reading as closed" {
+    provide { std.sys.Net.Live, std.sys.Dns.Live } {
+        let listener: std.os.Fd = std.sys.Net.listen(
+            std.sys.SocketAddr.localhost(0u16), std.sys.ListenOptions { backlog: 16 },
+        )?
+        defer std.sys.Net.close_quiet(move listener)
+        let port: u16 = std.sys.Net.local_port(listener)?
+        let endpoint: nexus.net.Endpoint = nexus.net.Endpoint.parse("127.0.0.1", port)?
+        let client: nexus.net.Connection = nexus.net.Connection.open(endpoint)?
+        defer nexus.net.Connection.close(move client)
+        let peer: std.os.Fd = std.sys.Net.accept(listener)?
+        defer std.sys.Net.close_quiet(move peer)
+
+        let body: std.bytes.Bytes = std.bytes.Bytes.new()
+        let refused: bool = try {
+            let _ = nexus.net.Connection.recv_some(client, mut body, 0u64)?
+            false
+        } catch {
+            err => nexus.net.NetError.category(err) == "receive"
+        }
+        assert refused
+    }
+}
+
+test "closing a connection finishes the peer's read, and many cycles leak no descriptor" {
+    provide { std.sys.Net.Live, std.sys.Dns.Live } {
+        let listener: std.os.Fd = std.sys.Net.listen(
+            std.sys.SocketAddr.localhost(0u16), std.sys.ListenOptions { backlog: 16 },
+        )?
+        defer std.sys.Net.close_quiet(move listener)
+        let port: u16 = std.sys.Net.local_port(listener)?
+
+        let round: u64 = 0u64
+        while round < 32u64 {
+            let endpoint: nexus.net.Endpoint = nexus.net.Endpoint.parse("127.0.0.1", port)?
+
+            // The client is opened, written to and closed inside this block, so the FIN is on the wire
+            // before the peer below is read. The `defer` is what consumes the connection on a path that
+            // fails after opening it: a `?` cannot strand the descriptor.
+            let peer: std.os.Fd = {
+                let client: nexus.net.Connection = nexus.net.Connection.open(endpoint)?
+                defer nexus.net.Connection.close(move client)
+                nexus.net.Connection.send_all(client, b"x")?
+                std.sys.Net.accept(listener)?
+            }
+            defer std.sys.Net.close_quiet(move peer)
+
+            // The peer reads what was sent and then a clean end-of-file: the close released the
+            // descriptor and finished the stream, rather than leaking the socket.
+            let body: std.bytes.Bytes = std.bytes.Bytes.new()
+            assert std.sys.Net.recv_upto(peer, mut body, 8u64)? == 1u64
+            assert body.view_of().eq(b"x")
+            assert std.sys.Net.recv_upto(peer, mut body, 8u64)? == 0u64
+            round = round + 1u64
+        }
+    }
+}
+
+test "a destination with nothing listening is reported as refused" {
+    provide { std.sys.Net.Live, std.sys.Dns.Live } {
+        // A port that was bound and released: nothing can be listening on it now.
+        let listener: std.os.Fd = std.sys.Net.listen(
+            std.sys.SocketAddr.localhost(0u16), std.sys.ListenOptions { backlog: 16 },
+        )?
+        errdefer std.sys.Net.close_quiet(move listener)
+        let port: u16 = std.sys.Net.local_port(listener)?
+        std.sys.Net.close_quiet(move listener)
+        assert open_category("127.0.0.1", port) == "refused"
+    }
+}
+
+test "a name that does not exist is reported as a DNS failure" {
+    provide { std.sys.Net.Live, std.sys.Dns.Live } {
+        // `.invalid` is reserved (RFC 2606): it never resolves, on any machine.
+        assert open_category("nexus-audit.invalid", 80u16) == "dns"
+    }
+}
+
+test "a connection opened under an explicit deadline still completes" {
+    provide { std.sys.Net.Live, std.sys.Dns.Live } {
+        let listener: std.os.Fd = std.sys.Net.listen(
+            std.sys.SocketAddr.localhost(0u16), std.sys.ListenOptions { backlog: 16 },
+        )?
+        defer std.sys.Net.close_quiet(move listener)
+        let port: u16 = std.sys.Net.local_port(listener)?
+        let endpoint: nexus.net.Endpoint = nexus.net.Endpoint.parse("127.0.0.1", port)?
+        let deadline: std.os.Timespec = std.os.Timespec { sec: 10i64, nsec: 0i64 }
+        let client: nexus.net.Connection =
+            nexus.net.Connection.open_with_timeout(endpoint, deadline)?
+        defer nexus.net.Connection.close(move client)
+        let peer: std.os.Fd = std.sys.Net.accept(listener)?
+        defer std.sys.Net.close_quiet(move peer)
+
+        nexus.net.Connection.send_all(client, b"deadline")?
+        let body: std.bytes.Bytes = std.bytes.Bytes.new()
+        assert std.sys.Net.recv_upto(peer, mut body, 16u64)? == 8u64
+        assert body.view_of().eq(b"deadline")
+    }
+}
+
+test "a host name resolves through the resolver and connects to its loopback address" {
+    provide { std.sys.Net.Live, std.sys.Dns.Live } {
+        let listener: std.os.Fd = std.sys.Net.listen(
+            std.sys.SocketAddr.localhost(0u16), std.sys.ListenOptions { backlog: 16 },
+        )?
+        defer std.sys.Net.close_quiet(move listener)
+        let port: u16 = std.sys.Net.local_port(listener)?
+
+        // `localhost` is the machine's own name for this host: a real resolver answer, no internet.
+        let endpoint: nexus.net.Endpoint = nexus.net.Endpoint.parse("localhost", port)?
+        let client: nexus.net.Connection = nexus.net.Connection.open(endpoint)?
+        defer nexus.net.Connection.close(move client)
+        let peer: std.os.Fd = std.sys.Net.accept(listener)?
+        defer std.sys.Net.close_quiet(move peer)
+
+        nexus.net.Connection.send_all(client, b"named")?
+        let body: std.bytes.Bytes = std.bytes.Bytes.new()
+        assert std.sys.Net.recv_upto(peer, mut body, 16u64)? == 5u64
+        assert body.view_of().eq(b"named")
+    }
+}

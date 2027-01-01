@@ -1,0 +1,32 @@
+/// `nexus.net`: real TCP — one connection, its bytes and its failures.
+///
+/// Phase 2.32. This package is the workspace's first host-capability member: it opens sockets,
+/// resolves names and moves bytes over the network, and it does nothing else. It parses no HTTP,
+/// negotiates no TLS, writes no file, spawns no worker and knows nothing about downloads or the UI.
+///
+/// It exists because Phase 2.31 proved those capabilities rather than assuming them: `std.sys.Net`
+/// (real descriptors through `socket`/`connect`/`send`/`recv`), `std.sys.Dns` (`getaddrinfo`) and
+/// `std.bytes.Bytes` all passed on Linux, Windows and macOS in the capability audit
+/// (`blood/docs/blood-capability-audit.md`). Everything here is built from what that audit verified.
+///
+/// What is here:
+///
+/// - `Endpoint` — a validated destination: a host that `std`'s own host rule accepts and a port that
+///   is not `0`, so a connection attempt cannot start from a name the resolver would reject later;
+/// - `NetError` — the failure vocabulary: invalid endpoint, DNS, refused, timeout, reset, unreachable,
+///   send, receive, peer-closed and unknown, each keeping the operating system's own error name and
+///   text so a real diagnosis survives the mapping;
+/// - `Connection` — a `linear` TCP connection: `open`, `open_with_timeout`, `send_all`, `recv_some`,
+///   `shutdown_write` and `close`. It is linear on purpose: a closed connection is not a value that
+///   can exist, so "operate on a closed connection" is a compile error rather than a runtime check.
+///
+/// What is deliberately **not** here: no HTTP request or response parsing, no TLS, no HTTPS, no
+/// redirect, no range request, no authentication, no cookie, no proxy, no pool, no concurrency, no
+/// background worker, no file, no directory, no UI and no dependency. The package declares exactly one
+/// capability — `.Net` — so the compiler, not a code review, guarantees that this layer cannot touch
+/// the filesystem, the clock, the environment or a thread pool.
+Package {
+    name: "nexus.net"
+    caps: [.Net]
+    test_caps: [.Net]
+}

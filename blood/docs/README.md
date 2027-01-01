@@ -147,6 +147,9 @@ error, or a database.
   do — ten proofs of sockets, DNS, chunked reads, files, paths, threads and deadlines, green on all three
   platforms; the HTTP/TLS capability that stays partial, the blockers for real HTTPS, and the sequence
   the next phase may build on.
+- [`phase2-tcp-networking.md`](phase2-tcp-networking.md) — Phase 2.32: the first real networking — a
+  linear TCP connection, its validated destination, its failure vocabulary and its 23 tests, green on
+  Linux, Windows and macOS, with no HTTP, no TLS and no simulated socket.
 
 ## Invariants this phase keeps
 

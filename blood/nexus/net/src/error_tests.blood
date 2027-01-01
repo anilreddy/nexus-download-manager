@@ -1,0 +1,83 @@
+/// The failure vocabulary: the operating-system code → `NetError` table, and the text it keeps.
+///
+/// Pure tests, no socket: the mapping is a function of an `std.sys.IoError` value, so the classification
+/// of a refusal, a timeout, a reset and an unreachable host is checked on every platform for the codes
+/// that platform actually uses (`std.os.ECONNREFUSED` is 111 on Linux, 61 on macOS and 107 on Windows).
+namespace nexus.net;
+
+/// The mapped category of `kind` when it fails during `when`.
+priv fn mapped(when: nexus.net.FailurePhase, kind: std.sys.IoKind) -> str {
+    let err: std.sys.IoError = std.sys.IoError { kind: kind, path: "" }
+    nexus.net.NetError.category(nexus.net.NetError.from_io(when, "127.0.0.1:9", err))
+}
+
+test "a refused connection is classified by its platform code, not by its message" {
+    assert mapped(.Connect, .Other { code: std.os.ECONNREFUSED }) == "refused"
+}
+
+test "a deadline is a timeout whether it arrives as a class or as a bare errno" {
+    assert mapped(.Connect, .TimedOut) == "timeout"
+    assert mapped(.Connect, .Other { code: std.os.ETIMEDOUT }) == "timeout"
+}
+
+test "a reset, an aborted connect and a dead send side are all lost peers" {
+    assert mapped(.Receive, .Other { code: std.os.ECONNRESET }) == "reset"
+    assert mapped(.Connect, .Other { code: std.os.ECONNABORTED }) == "reset"
+    assert mapped(.Send, .BrokenPipe) == "reset"
+    assert mapped(.Send, .Other { code: std.os.EPIPE }) == "reset"
+}
+
+test "an unroutable network and an unreachable host are their own family" {
+    assert mapped(.Connect, .Other { code: std.os.ENETUNREACH }) == "unreachable"
+    assert mapped(.Connect, .Other { code: std.os.EHOSTUNREACH }) == "unreachable"
+}
+
+test "an unclassified failure keeps the phase it happened in" {
+    assert mapped(.Send, .Other { code: std.os.EINVAL }) == "send"
+    assert mapped(.Receive, .Other { code: std.os.EINVAL }) == "receive"
+    assert mapped(.Connect, .Other { code: std.os.EINVAL }) == "unknown"
+}
+
+test "every mapped failure keeps the operating system's own name and text" {
+    let err: std.sys.IoError = std.sys.IoError {
+        kind: .Other { code: std.os.ECONNREFUSED },
+        path: "",
+    }
+    let text: str = nexus.net.NetError.errno_text(err)
+    assert text.len > 0u64
+    let refused: nexus.net.NetError = nexus.net.NetError.from_io(.Connect, "127.0.0.1:9", err)
+    assert nexus.net.NetError.detail(refused) == text
+    assert nexus.net.NetError.address(refused) == "127.0.0.1:9"
+    assert nexus.net.NetError.text(refused).len > 0u64
+}
+
+test "a peer that closed is a category of its own, with no OS text to give" {
+    let closed: nexus.net.NetError =
+        nexus.net.NetError.PeerClosed { address: "host:80" }
+    assert nexus.net.NetError.category(closed) == "closed"
+    assert nexus.net.NetError.detail(closed) == ""
+    assert nexus.net.NetError.text(closed) == "closed: host:80"
+}
+
+test "the resolver's answers map to a missing name or an invalid one" {
+    let missing: nexus.net.NetError = nexus.net.NetError.from_dns(
+        "nexus.invalid", 80u16, .NotFound { host: "nexus.invalid" },
+    )
+    assert nexus.net.NetError.category(missing) == "dns"
+    assert nexus.net.NetError.detail(missing) == "host not found"
+    let invalid: nexus.net.NetError = nexus.net.NetError.from_dns(
+        "bad name", 80u16, .InvalidHost { host: "bad name" },
+    )
+    assert nexus.net.NetError.category(invalid) == "invalid_endpoint"
+    let platform: nexus.net.NetError = nexus.net.NetError.from_dns(
+        "nexus.test", 80u16, .Platform { host: "nexus.test", code: -2i32 },
+    )
+    assert nexus.net.NetError.category(platform) == "dns"
+    assert nexus.net.NetError.detail(platform).len > 0u64
+}
+
+test "the three failure phases name themselves in stable text" {
+    assert nexus.net.FailurePhase.as_str(.Connect) == "connect"
+    assert nexus.net.FailurePhase.as_str(.Send) == "send"
+    assert nexus.net.FailurePhase.as_str(.Receive) == "receive"
+}
