@@ -219,27 +219,6 @@ jobs:
           version="$(blood --version 2>&1 | head -n 1)"
           printf '::notice title=Blood compiler (%s)::%s\n' "${{ matrix.os }}" "$version"
 
-      - name: TEMP probe - is there a window in this toolchain
-        if: matrix.os == 'ubuntu-latest'
-        continue-on-error: true
-        shell: bash
-        run: |
-          set +e
-          say() { printf '::warning title=%s::%s\n' "$1" "$(printf '%s' "$2" | head -c 3500 | tr '\n' ' ')"; }
-          store="${BLOOD_STD_STORE:-}"
-          say "probe store" "BLOOD_STD_STORE=$store
-          top: $(ls -1 "$store" 2>&1 | head -30 | tr '\n' ' ')"
-          say "probe verbs" "$(blood --help-all 2>&1 | grep -iE 'window|gui|ui|render|serve|tray' | head -12)"
-          say "probe guides" "$(blood guide list 2>&1 | head -40)"
-          say "probe pkg help" "$(blood pkg --help 2>&1 | head -25)"
-          say "probe pkg search ui" "$(blood pkg search ui 2>&1 | head -25)"
-          say "probe pkg info ui" "$(blood pkg info ui 2>&1 | head -25)"
-          scratch="$RUNNER_TEMP/probe-ui"
-          rm -rf "$scratch"; cp -a "$WORKSPACE_DIR" "$scratch"
-          cd "$scratch"
-          say "probe pkg add ui" "$(timeout 120 blood pkg add ui 2>&1 | tail -25; echo exit=$?)"
-          say "probe lock file" "$(ls -1 *.lock 2>&1; head -c 800 package.lock 2>/dev/null)"
-
       - name: Run the Blood checks
         shell: bash
         working-directory: ${{ env.WORKSPACE_DIR }}
