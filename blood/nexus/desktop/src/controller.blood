@@ -189,6 +189,11 @@ pub fn Controller.add(c: Controller, url: str) -> Added {
         .Ok { value } => value,
         .Err { error } => return Added.Refused { reason: error },
     }
+    if target.secure {
+        return Added.Refused {
+            reason: "This build has no TLS, so https links cannot be downloaded yet.",
+        }
+    }
     let filename: str = match target.leaf {
         .None => return Added.Refused { reason: "The link does not name a file to save." },
         .Some(leaf) => leaf.clone(),
