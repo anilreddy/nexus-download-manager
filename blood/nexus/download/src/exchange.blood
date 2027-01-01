@@ -1,5 +1,5 @@
 /// One exchange: the request written, the response read, the body stored, the file published.
-namespace nexus.zzdownload;
+namespace nexus.download;
 
 /// Everything a begun exchange still needs when its response arrives.
 ///
@@ -405,7 +405,7 @@ fn refused_result(url: str, error: FetchError) -> DownloadResult {
         code: FetchOutcome.as_str(FetchError.outcome(error)),
         message: FetchError.text(error.clone()),
         url: url.clone(),
-        directory: "".clone(),
+        directory: "",
         filename: .None,
         progress: Transfer.start(.None),
         chunks: 0u64,

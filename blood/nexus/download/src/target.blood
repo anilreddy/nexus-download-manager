@@ -1,5 +1,5 @@
 /// The URL, read into the three things a GET needs, and nothing else.
-namespace nexus.zzdownload;
+namespace nexus.download;
 
 /// Where one GET goes.
 ///
@@ -118,7 +118,7 @@ pub fn host_header(t: Target) -> str {
 
 /// The request target for `path` and `query`: a path that always begins with `/`, then `?query`.
 fn request_target(path: str, query: Option<str>) -> str {
-    let base: str = if path.len() == 0u64 { "/".clone() } else { path }
+    let base: str = if path.len() == 0u64 { "/" } else { path }
     match query {
         .None => base,
         .Some(text) => {

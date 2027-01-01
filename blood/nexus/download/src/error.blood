@@ -1,5 +1,5 @@
 /// The failure vocabulary of a real exchange: one category per thing a download can get wrong.
-namespace nexus.zzdownload;
+namespace nexus.download;
 
 /// The step of the exchange a failure belongs to: the part a diagnostic should point at.
 @derive(std.Eq, Copy, Show)
