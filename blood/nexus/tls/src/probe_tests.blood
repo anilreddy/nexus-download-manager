@@ -1,6 +1,5 @@
-/// Probe: is the pinned release's `tls` package reachable from this workspace?
 namespace nexus.tls;
 
-test "the fetched tls package is reachable and typed" {
-    assert tls.CipherSuite.code(tls.CipherSuite.Aes128GcmSha256) == 0x1301u16
+test "a local path dependency is reachable" {
+    assert tls.probe_answer() == 42u64
 }

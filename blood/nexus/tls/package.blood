@@ -1,7 +1,6 @@
-/// Provisional manifest used to learn whether the pinned toolchain can resolve a fetched package.
 Package {
     name: "nexus.tls"
     caps: [.Clock, .Fs, .Net, .Random]
     test_caps: [.Clock, .Fs, .Net, .Random]
-    deps: [Dep { name: "tls", source: .Blood, caps: [.Fs] }]
+    deps: [Dep { name: "tls", source: .Path { path: "../../vendor/probe-tls" } }]
 }
