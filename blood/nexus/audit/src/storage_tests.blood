@@ -21,7 +21,7 @@ priv fn scratch(name: str) -> str needs { std.sys.Env, std.sys.Fs } fails { std.
 
 test "SystemFs publishes a body by durable atomic replace and reads it back" {
     provide { std.sys.SystemFs, std.sys.SystemEnv } {
-        let root: str = scratch("nexus-audit-publish")
+        let root: str = scratch("nexus-audit-publish")?
         defer { let _ = (try std.sys.Fs.remove_tree(root)).ok() }
         let file: str = std.path.join(root, "nested/payload.bin")
         std.sys.Fs.make_dir_all(std.path.join(root, "nested"))?
@@ -44,7 +44,7 @@ test "SystemFs publishes a body by durable atomic replace and reads it back" {
 
 test "a streamed part file is closed, then renamed into its final name" {
     provide { std.sys.SystemFs, std.sys.SystemEnv } {
-        let root: str = scratch("nexus-audit-finalize")
+        let root: str = scratch("nexus-audit-finalize")?
         defer { let _ = (try std.sys.Fs.remove_tree(root)).ok() }
         let part: str = std.path.join(root, "payload.part")
         let final: str = std.path.join(root, "payload.bin")
