@@ -62,7 +62,7 @@ Workspace {
         "nexus/net",
         "nexus/wire",
         "nexus/disk",
-        "nexus/download",
+        "nexus/zzdownload",
     ]
     toolchain: "0.0.30"
 }

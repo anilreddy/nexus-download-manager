@@ -1,4 +1,4 @@
-/// `nexus.download`: one real HTTP download, executed end to end.
+/// `nexus.zzdownload`: one real HTTP download, executed end to end.
 ///
 /// Phase 2.36. Every earlier phase built one honest piece of a download: a validated request
 /// (`nexus.core`, `nexus.http`), a real TCP connection (`nexus.net`), a real HTTP/1.1 response read
@@ -30,7 +30,7 @@
 /// body that carries none, and a body that arrives empty cannot be finalized through the storage
 /// contract — both are stated in the phase report rather than papered over.
 Package {
-    name: "nexus.download"
+    name: "nexus.zzdownload"
     caps: [.Fs, .Net]
     test_caps: [.Env, .Fs, .Net]
     deps: [

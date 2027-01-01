@@ -1,5 +1,5 @@
 /// The request this phase sends: one GET, one Host, one close.
-namespace nexus.download;
+namespace nexus.zzdownload;
 
 /// The product token the request states.
 ///
