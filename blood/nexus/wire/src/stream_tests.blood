@@ -86,7 +86,7 @@ priv fn push(fd: std.os.Fd, bytes: [u8]) -> bool needs { std.sys.Net } {
         std.sys.Net.send(fd, bytes)?
         true
     } catch {
-        err => false
+        _ => false
     }
     sent
 }
@@ -97,7 +97,7 @@ priv fn finish(fd: std.os.Fd) -> bool needs { std.sys.Net } {
         std.sys.Net.shutdown_write(fd)?
         true
     } catch {
-        err => false
+        _ => false
     }
     closed
 }
@@ -289,9 +289,10 @@ test "a chunk that is not followed by CRLF is refused" {
                 assert outcome.ended == false
                 assert outcome.category == "malformed"
                 assert outcome.text == "abc"
-                let mentions: Option<u64> =
-                    std.text.find_sub_in(outcome.category, 0u64, outcome.category.len, "malformed")
-                assert mentions != .None
+                let where: u64 = std.text.find_sub_in(
+                    outcome.category, 0u64, outcome.category.len, "malformed",
+                )
+                assert where == 0u64
             }
         }
     }

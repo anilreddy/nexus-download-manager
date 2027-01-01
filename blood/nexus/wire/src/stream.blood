@@ -610,5 +610,3 @@ fn smallest(a: u64, b: u64) -> u64 {
 /// The most this package reads into a buffer of its own in one call.
 const READ_WINDOW: u64 = 8192u64
 
-/// The largest `u64`, as a constant a shift check can compare against.
-const U64_MAX: u64 = 18446744073709551615u64
