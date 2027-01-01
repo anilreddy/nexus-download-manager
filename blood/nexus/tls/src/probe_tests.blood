@@ -1,6 +1,0 @@
-namespace nexus.tls;
-
-test "the vendored TLS package is reachable from a member dependency" {
-    let store: tls.TrustStore = tls.TrustStore.new()
-    assert store.len() == 0u64
-}

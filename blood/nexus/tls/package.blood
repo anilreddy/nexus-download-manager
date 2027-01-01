@@ -1,6 +1,0 @@
-Package {
-    name: "nexus.tls"
-    caps: [.Clock, .Fs, .Net, .Random]
-    test_caps: [.Clock, .Fs, .Net, .Random]
-    deps: [Dep { name: "tls", source: .Path { path: "../../vendor/blood-tls" }, caps: [.Fs] }]
-}
