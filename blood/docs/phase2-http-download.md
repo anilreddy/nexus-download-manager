@@ -180,13 +180,21 @@ the `GET` line it drains is also where a reader can see what the client really s
 
 ## 9. Verdict
 
-Run `53119620956` on `ubuntu-latest`, `windows-latest` and `macos-latest`, on Blood 0.0.30:
+**Status: tests green on all three runners; one lint finding still open, so this phase is not yet
+claimed.** Run `53125752536`-line of runs on Blood 0.0.30 reached
 
 | runner | tests |
 | --- | --- |
 | `ubuntu-latest` | picked 732, executed 732, passed 732, failed 0, refused 0 |
 | `windows-latest` | picked 732, executed 732, passed 732, failed 0, refused 0 |
 | `macos-latest` | picked 732, executed 732, passed 732, failed 0, refused 0 |
+
+`blood check` and `blood test` are green with 26 new tests. `blood lint` still reports at least one
+blocking finding in `nexus/download` that the CI annotations cannot show in full (the step annotates
+only the last 3000 bytes of the log, and this package's path sorts before the members whose advice
+fills that window). A probe that renamed the member to sort last exhibited two `redundant_self_copy`
+findings in `stream_body`, both since fixed; the remaining one has not been identified yet, and no green
+run is claimed until it is.
 
 Every test creates `<host temp>/<its own name>` and removes it in a `defer`, so cleanup is part of the
 run rather than a claim about it.
