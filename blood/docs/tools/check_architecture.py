@@ -117,7 +117,7 @@ def package_files(workspace_dir: pathlib.Path) -> dict[str, dict]:
         deps = re.findall(r'Dep\s*\{\s*name:\s*"([^"]+)"', text)
         caps = re.search(r"^\s*caps:\s*\[([^\]]*)\]", text, re.M)
         entry = re.search(r'^\s*entry:\s*"([^"]+)"', text, re.M)
-        ffi = re.search(r"^\s*ffi:\s*Ffi\s*\{", text, re.M)
+        ffi = re.search(r"^\s*ffi:\s*(?!\.None)", text, re.M)
         caps_declared = re.search(r"^\s*caps:\s*\[", text, re.M) is not None
         packages[name.group(1)] = {
             "dir": manifest.parent,
@@ -258,24 +258,24 @@ def main() -> int:
         if name in PURE and meta["caps"]:
             failures.append(f"{name}: is pure and must declare no capability, found {meta['caps']}")
         if name in HOST_FFI and not meta["ffi"]:
-            violations.append(f"{name}: is in HOST_FFI but declares no `ffi` block")
+            failures.append(f"{name}: is in HOST_FFI but declares no `ffi` block")
         if meta["ffi"] and name not in HOST_FFI:
-            violations.append(
+            failures.append(
                 f"{name}: declares `ffi`, and only {', '.join(HOST_FFI)} may: a native call is the "
                 "platform package's job, not a package's own"
             )
         if name in HOST_FFI and meta["caps_declared"]:
-            violations.append(
+            failures.append(
                 f"{name}: declares `caps`, and must not: `.Ffi` and `.Unsafe` are not manifest capability "
                 "names, so narrowing the default set takes away the ability to name a C function"
             )
         if name not in HOST_FFI and not meta["caps_declared"]:
-            violations.append(
+            failures.append(
                 f"{name}: declares no `caps` — every package but {', '.join(HOST_FFI)} states the host "
                 "access it wants; omitting the line means every capability locally"
             )
         if name in HOST_FFI and meta["entry"]:
-            violations.append(f"{name}: is in HOST_FFI and declares an entry; the adapter is a library")
+            failures.append(f"{name}: is in HOST_FFI and declares an entry; the adapter is a library")
         if meta["entry"] and name not in ROOTS:
             failures.append(f"{name}: declares an entry but is not a program root")
         if name in ROOTS and not meta["entry"]:
