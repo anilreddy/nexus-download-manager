@@ -79,7 +79,9 @@ test "every row that is drawn sits inside the clip that will cut it" {
     }
     assert inside
     assert l.visible_rows > 0u64
-    assert Scene.texts(s) == l.visible_rows * 3u64
+    // Two text runs per row while the source column is drawn: the file name, and where it came from.
+    let per_row: u64 = if l.show_source { 2u64 } else { 1u64 }
+    assert Scene.texts(s) == l.visible_rows * per_row
 }
 
 test "a compact window drops the source column instead of shrinking it" {
