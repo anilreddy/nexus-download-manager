@@ -28,15 +28,17 @@ queue's validation is the engine's own parser; the operations are the operations
 menu bar, no focus management, no responsive rendering, no screenshots, and no measurement of UI
 responsiveness (there is no UI thread to be responsive).
 
-**Not exercised end to end through the controller:** the engine seam (`start`/`complete`) compiles
-against `nexus.download`'s published API but no loopback transfer was driven through it in this phase.
-The engine's own loopback tests (Phases 2.36 and 2.38, 14 and 7 of them) remain the real evidence that
-transfers work; what is untested is the wiring between the queue and them, and that is stated here
-rather than implied by a green tick.
+**Exercised end to end through the controller since this report was first written:** seven loopback
+tests in `loopback_tests.blood` drive a real socket and a real file through `Controller.add`, `start`
+and `complete`, and one of them found a defect this document had missed — `start` did not consult the
+concurrency setting. They are described, with what each one proves and what none of them can prove, in
+[`phase2-loopback-verification.md`](phase2-loopback-verification.md). What remains untested is anything
+that needs a second thread: a transfer cancelled while its body is on the wire, and progress reported
+before the transfer ends.
 
 ## Evidence from the run
 
-- `blood test`: `listed=0 picked=862 executed=862 passed=862 failed=0 skipped=0 refused=0` — the 20
+- `blood test`: `listed=0 picked=869 executed=869 passed=869 failed=0 skipped=0 refused=0` — the 27
   tests of this member among them, on ubuntu-latest, windows-latest and macos-latest.
 - `blood check`, `blood lint`, `blood load`, `build` and both conformance runs: green; no lint finding
   above `advice` anywhere in the workspace; `.github/workflows/blood-ci.yml` byte-identical to the

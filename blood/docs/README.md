@@ -199,6 +199,15 @@ error, or a database.
   interactions and notice policy, the https-at-the-door defect the tests found, and the parts no
   renderer exists to exercise.
 
+- [`phase2-loopback-verification.md`](phase2-loopback-verification.md) — Phase 2.42b: the queue proven
+  end to end over a real socket and a real file — seven loopback tests through `add`/`start`/`complete`,
+  the concurrency defect they found, and the five things they cannot prove (mid-transfer cancel, live
+  progress, two simultaneous transfers, TLS, resume wiring).
+- [`phase2-desktop-window-architecture.md`](phase2-desktop-window-architecture.md) — Phase 2.42c: the
+  minimum architecture for a native window, event loop and renderer on the three platforms, written
+  against the capabilities Blood `0.0.30` was verified to have — and an explicit statement that none of
+  it is implemented.
+
 ## Invariants this phase keeps
 
 1. **No Rust was removed** and no Rust dependency was added.
