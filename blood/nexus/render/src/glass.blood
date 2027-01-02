@@ -125,7 +125,7 @@ pub fn Layer.backdrop(l: Layer) -> u64 {
 /// The edge is the full rectangle in the border role and the face is that rectangle inset by one pixel,
 /// which is how a one-pixel border follows a rounded corner without a line primitive. The canvas layer is
 /// the exception: nothing is behind it to blur, nothing is under it to cast a shadow, and it has no edge.
-pub fn Glass.surface(mut out: Vec<Paint>, area: Area, layer: Layer, e: Effects) {
+pub fn glass(mut out: Vec<Paint>, area: Area, layer: Layer, e: Effects) {
     if Area.is_empty(area) {
         return
     }

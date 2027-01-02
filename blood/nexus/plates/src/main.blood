@@ -28,30 +28,30 @@ priv fn run() -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     let plain: nexus.render.Effects = nexus.render.Effects.reduced()
     let made: u64 = 0u64
 
-    made = made + shoot("01-library-light", plate(1180u64, 760u64, light, nexus.plates.compose(
+    made = made + shoot("01-library-light", plate(1180u64, 760u64, light, compose(
         1180u64, 760u64, nexus.ui.Section.All, nexus.ui.Screen.Content, .Some(1u64), false, false,
         false, full,
     )))
-    made = made + shoot("02-library-dark", plate(1180u64, 760u64, dark, nexus.plates.compose(
+    made = made + shoot("02-library-dark", plate(1180u64, 760u64, dark, compose(
         1180u64, 760u64, nexus.ui.Section.All, nexus.ui.Screen.Content, .Some(1u64), false, false,
         false, full,
     )))
-    made = made + shoot("03-details-light", plate(1180u64, 760u64, light, nexus.plates.compose(
+    made = made + shoot("03-details-light", plate(1180u64, 760u64, light, compose(
         1180u64, 760u64, nexus.ui.Section.Downloading, nexus.ui.Screen.Content, .Some(1u64), true,
         false, false, full,
     )))
-    made = made + shoot("04-compact-rail", plate(800u64, 560u64, light, nexus.plates.compose(
+    made = made + shoot("04-compact-rail", plate(800u64, 560u64, light, compose(
         800u64, 560u64, nexus.ui.Section.All, nexus.ui.Screen.Content, .None, false, false, false, plain,
     )))
-    made = made + shoot("05-dialog-light", plate(1180u64, 760u64, light, nexus.plates.compose(
+    made = made + shoot("05-dialog-light", plate(1180u64, 760u64, light, compose(
         1180u64, 760u64, nexus.ui.Section.Completed, nexus.ui.Screen.Content, .Some(5u64), true, true,
         false, full,
     )))
-    made = made + shoot("06-menu-dark", plate(1180u64, 760u64, dark, nexus.plates.compose(
+    made = made + shoot("06-menu-dark", plate(1180u64, 760u64, dark, compose(
         1180u64, 760u64, nexus.ui.Section.All, nexus.ui.Screen.Content, .Some(3u64), false, false, true,
         full,
     )))
-    made = made + shoot("07-empty-light", plate(1180u64, 760u64, light, nexus.plates.compose(
+    made = made + shoot("07-empty-light", plate(1180u64, 760u64, light, compose(
         1180u64, 760u64, nexus.ui.Section.Queued, nexus.ui.Screen.Empty, .None, false, false, false,
         full,
     )))
@@ -83,7 +83,7 @@ priv fn plate(
 priv fn shoot(name: str, img: nexus.raster.Image) -> u64 needs { std.sys.Fs, std.sys.Stdio } {
     let path: str = "${OUT_DIR}/${name}.png"
     let written: std.Result<nexus.raster.Written, std.sys.IoError> = try {
-        std.Result.Ok { value: nexus.plates.save(path, img) }
+        std.Result.Ok { value: save(path, img) }
     } catch {
         err => std.Result.Err { error: err }
     }

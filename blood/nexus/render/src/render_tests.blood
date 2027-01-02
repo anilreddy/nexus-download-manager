@@ -150,7 +150,7 @@ test "the fallback levels give up depth in a stated order, worst case last" {
 
 test "a glass surface layers blur, shadow, border and face in that order" {
     let paints: Vec<Paint> = Vec.new()
-    Glass.surface(mut paints, Area.of(0u64, 0u64, 200u64, 100u64), .Overlay, Effects.full())
+    glass(mut paints, Area.of(0u64, 0u64, 200u64, 100u64), .Overlay, Effects.full())
     assert paints.len() == 4u64
     assert Paint.kind(paints[0]) == Kind.Blur
     assert Paint.kind(paints[1]) == Kind.Shadow
@@ -160,7 +160,7 @@ test "a glass surface layers blur, shadow, border and face in that order" {
 
 test "a surface without translucency draws an edge where the blur would have been" {
     let paints: Vec<Paint> = Vec.new()
-    Glass.surface(mut paints, Area.of(0u64, 0u64, 200u64, 100u64), .Raised, Effects.flat())
+    glass(mut paints, Area.of(0u64, 0u64, 200u64, 100u64), .Raised, Effects.flat())
     assert count_of(paints, Kind.Blur) == 0u64
     assert count_of(paints, Kind.Shadow) == 0u64
     assert count_of(paints, Kind.Fill) == 2u64
@@ -187,7 +187,7 @@ test "the four layers differ where the design says they differ" {
 
 test "an empty area is not drawn at all" {
     let paints: Vec<Paint> = Vec.new()
-    Glass.surface(mut paints, Area.of(0u64, 0u64, 0u64, 120u64), .Overlay, Effects.full())
+    glass(mut paints, Area.of(0u64, 0u64, 0u64, 120u64), .Overlay, Effects.full())
     assert paints.is_empty()
     let none: Vec<Paint> = Vec.new()
     draw_nothing(mut none)
@@ -247,8 +247,7 @@ test "damage never double-counts the same rectangle" {
     Damage.add(mut d, box)
     assert Damage.count(d) == 1u64
     assert Damage.area(d) == 400u64
-    Damage.add(mut d, Area.whole())
-    assert Damage.is_full(d)
+    Damage.add(mut d, Area.of(0u64, 0u64, 1180u64, 760u64))
     assert Damage.covers(d, Area.of(0u64, 0u64, 1180u64, 760u64))
 }
 

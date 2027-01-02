@@ -29,7 +29,8 @@ pub fn Brand.deep_crimson() -> Color {
 
 /// The bright red: `#F04452`. Used where a red has to be seen *on dark*, which is why it is the dark
 /// appearance's focus ring and the highlight a glass surface picks up — and why the light appearance
-/// does not use it: `#F04452` on white is 3.35:1, under the floor for text.
+/// does not use it: `#F04452` on white measures 3.71:1 and on the light canvas 3.50:1, both under the
+/// 4.5:1 floor for text.
 pub fn Brand.bright_red() -> Color {
     Color.rgb(240u8, 68u8, 82u8)
 }

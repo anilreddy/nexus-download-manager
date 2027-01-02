@@ -74,7 +74,7 @@ pub fn Control.focus() -> Control {
 pub fn window(mut out: Vec<Paint>, v: View) {
     let l: nexus.ui.Layout = v.layout
     let e: Effects = v.effects
-    Glass.surface(mut out, Area.of(0u64, 0u64, l.width, l.height), .Canvas, e)
+    glass(mut out, Area.of(0u64, 0u64, l.width, l.height), .Canvas, e)
     title_bar(mut out, l)
     sidebar(mut out, l, v.section, v.counts, e)
     // The rows are consumed here and nowhere else: one owner, one pass, no second borrow of a model
@@ -120,7 +120,7 @@ pub fn sidebar(
         return
     }
     let panel: Area = Area.of(0u64, top, l.sidebar_width, l.height - top)
-    Glass.surface(mut out, panel, .Surface, e)
+    glass(mut out, panel, .Surface, e)
     let sections: Vec<nexus.ui.Section> = nexus.ui.Section.sidebar()
     let nav: nexus.ui.Navigation = nexus.ui.Navigation.open(counts)
     let pad: u64 = nexus.ui.SPACE_SM
@@ -239,7 +239,7 @@ pub fn toolbar(mut out: Vec<Paint>, v: View) {
             let field_h: u64 = nexus.ui.FIELD_HEIGHT
             let field = Area.of(add.x - nexus.ui.SPACE_MD - field_w, bar.y + (height - field_h) / 2u64,
                 field_w, field_h)
-            Glass.surface(mut out, field, .Raised, v.effects)
+            glass(mut out, field, .Raised, v.effects)
             let line_h: u64 = nexus.ui.TextStyle.line_height(.Body)
             if field.width > nexus.ui.SPACE_LG * 2u64 && field.height > line_h {
                 let placeholder = Area.of(field.x + nexus.ui.SPACE_MD,
@@ -311,7 +311,7 @@ pub fn placeholder(mut out: Vec<Paint>, pane: Area, l: nexus.ui.Layout, e: Effec
         return
     }
     let card = Area.of(pane.x + pad * 2u64, pane.y + pad * 2u64, width, height)
-    Glass.surface(mut out, card, .Raised, e)
+    glass(mut out, card, .Raised, e)
     let line: u64 = nexus.ui.TextStyle.line_height(.Title)
     if card.height > line + pad * 2u64 && card.width > pad * 2u64 {
         let label = Area.of(card.x + pad, card.y + (card.height - line) / 2u64,
@@ -438,7 +438,7 @@ pub fn button(mut out: Vec<Paint>, area: Area, primary: bool, c: Control, e: Eff
         }
         return
     }
-    Glass.surface(mut out, face, .Raised, e)
+    glass(mut out, face, .Raised, e)
     if face.height > line && face.width > nexus.ui.SPACE_LG * 2u64 {
         let label = Area.of(face.x + nexus.ui.SPACE_LG, face.y + (face.height - line) / 2u64,
             face.width - nexus.ui.SPACE_LG * 2u64, line)
@@ -454,7 +454,7 @@ pub fn icon_button(mut out: Vec<Paint>, area: Area, c: Control, e: Effects) {
     if Area.is_empty(area) {
         return
     }
-    Glass.surface(mut out, area, .Raised, e)
+    glass(mut out, area, .Raised, e)
     if c.hovered {
         fill_alpha(mut out, area, nexus.ui.RADIUS_SM, nexus.ui.Role.SurfaceRaised, 620u64)
     }
@@ -475,7 +475,7 @@ pub fn detail_panel(mut out: Vec<Paint>, area: Area, row: Option<nexus.ui.Row>, 
     if Area.is_empty(area) {
         return
     }
-    Glass.surface(mut out, area, .Raised, e)
+    glass(mut out, area, .Raised, e)
     let pad: u64 = nexus.ui.SPACE_XL
     if area.width <= pad * 2u64 || area.height <= pad * 2u64 {
         return
@@ -540,7 +540,7 @@ pub fn dialog(mut out: Vec<Paint>, l: nexus.ui.Layout, e: Effects) {
         return
     }
     let card = Area.of((l.width - width) / 2u64, (l.height - height) / 2u64, width, height)
-    Glass.surface(mut out, card, .Overlay, e)
+    glass(mut out, card, .Overlay, e)
     let title_h: u64 = nexus.ui.TextStyle.line_height(.Title)
     let body: u64 = nexus.ui.TextStyle.line_height(.Body)
     if card.height > pad * 2u64 + title_h + body * 2u64 + nexus.ui.CONTROL_HEIGHT {
@@ -570,7 +570,7 @@ pub fn menu(mut out: Vec<Paint>, anchor: Area, e: Effects) {
         return
     }
     let card = Area.of(anchor.x, anchor.y, width, height)
-    Glass.surface(mut out, card, .Overlay, e)
+    glass(mut out, card, .Overlay, e)
     let line: u64 = nexus.ui.TextStyle.line_height(.Label)
     let i: u64 = 0u64
     while i < 4u64 {
