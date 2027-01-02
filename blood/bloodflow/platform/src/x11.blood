@@ -295,7 +295,7 @@ priv fn x11_wait(display: XDisplay, mut event: XEvent) -> i32 {
 }
 
 /// Opens the window, or says why not.
-pub fn x11_open(spec: WindowSpec, display_name: str) -> OpenOutcome {
+pub fn x11_open(move spec: WindowSpec, display_name: str) -> OpenOutcome {
     let opened: Option<XDisplay> = x11_display(display_name)
     let .Some(display) = opened else {
         return OpenOutcome.NoDisplay { reason: "display" }

@@ -36,12 +36,14 @@ Package {
     // or a trailing `*`, and nothing outside this list can be called. Xlib's whole surface is listed as
     // `X*`; a Win32 or Cocoa adapter adds its own names here when it lands, and the declarations the
     // compiler prunes on other targets are never symbols a build asks the linker for.
-    ffi: Ffi {
-        symbols: [
-            "X*",
-        ]
-        linux: Link {
-            libs: ["X11"]
+    ffi: .Some {
+        value: Ffi {
+            symbols: [
+                "X*",
+            ]
+            linux: Link {
+                libs: ["X11"]
+            }
         }
     }
 }

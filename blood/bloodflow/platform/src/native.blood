@@ -47,7 +47,7 @@ pub struct WindowSpec {
 
 /// The window this application opens, described: the product's own title, the size the design was drawn
 /// at, and the palette's canvas colour so a resize shows the theme rather than a flash of grey.
-pub fn WindowSpec.window(title: str, width: u64, height: u64, background: u32) -> WindowSpec {
+pub fn WindowSpec.window(move title: str, width: u64, height: u64, background: u32) -> WindowSpec {
     WindowSpec {
         title: title,
         width: width,
@@ -148,6 +148,7 @@ pub struct Window {
 
 /// What the adapter underneath is holding. Every variant exists on every target — they are plain data —
 /// and only the one whose `@target` matches the host can ever be constructed.
+@derive(Copy)
 priv enum WindowKind {
     /// Linux: an X11 display connection and the window on it.
     X11(X11Surface),
@@ -159,12 +160,12 @@ priv enum WindowKind {
 /// ignore it. It is an argument rather than a read of the environment because this package declares no
 /// capability, and a library that reads the environment behind its caller's back is a library that cannot
 /// be run in two environments at once.
-pub fn open(spec: WindowSpec, display_name: str) -> OpenOutcome {
+pub fn open(move spec: WindowSpec, display_name: str) -> OpenOutcome {
     if !WindowSpec.usable(spec) {
         return OpenOutcome.NoDisplay { reason: "spec" }
     }
     if std.os.target_os() == 0u8 {
-        return x11_open(spec, display_name)
+        return x11_open(move spec, display_name)
     }
     OpenOutcome.Unsupported { platform: std.os.target_os() }
 }
@@ -215,7 +216,7 @@ pub fn Window.handle(w: Window) -> u64 {
 
 /// The title the window was opened with.
 pub fn Window.title(w: Window) -> str {
-    w.spec.title
+    w.spec.title.clone()
 }
 
 /// Whether the window is still open. False after [[Window.close]], and false once the host destroyed it.
