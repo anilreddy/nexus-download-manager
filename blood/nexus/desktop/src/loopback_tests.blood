@@ -122,6 +122,9 @@ priv fn lb_served(move listener: std.os.Fd, response: str) -> bool needs { std.s
 
 /// A deterministic ASCII payload: fourteen repetitions of a 64-byte line, 896 bytes in all.
 ///
+/// The unit is pushed by reference — a `str` argument is a read borrow — so the loop allocates nothing
+/// per line. A copy inside a loop is a copy per line, which is the lint this file takes seriously.
+///
 /// Small enough to compare with the published file byte for byte afterwards — the integrity check this
 /// test makes — and large enough to arrive as several chunks across the engine's 8 KiB read window.
 priv fn lb_payload() -> str {
@@ -129,7 +132,7 @@ priv fn lb_payload() -> str {
     let out: str = std.text.with_capacity(1024u64)
     let i: u64 = 0u64
     while i < 14u64 {
-        out.push(unit.clone())
+        out.push(unit)
         i = i + 1u64
     }
     out
