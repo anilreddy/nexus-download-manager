@@ -156,6 +156,34 @@ priv fn lb_exists(room: str, name: str) -> bool needs { std.sys.Fs } {
     found
 }
 
+/// The started exchange for `id`, or a failed assertion.
+///
+/// `Started` carries the engine's live connection, so it is a linear value: it has to be matched and its
+/// `begun` handed to `complete`, not stored and forgotten. This is that match, once.
+priv fn lb_start(c: Controller, id: u64) -> Started needs { std.sys.Dns, std.sys.Net } {
+    match Controller.start(c, id) {
+        .None => assert false,
+        .Some(s) => s,
+    }
+}
+
+/// Whether the queue refuses to start `id`.
+///
+/// The `Some` arm is the failure the caller's assertion reports. It is still written so the linear
+/// exchange is finished rather than left open — a test that leaks a socket would be a worse bug than the
+/// one it is reporting.
+priv fn lb_refuses(c: Controller, id: u64) -> bool
+    needs { std.sys.Dns, std.sys.Net, nexus.storage.StorageSink } {
+    match Controller.start(c, id) {
+        .None => true,
+        .Some(s) => {
+            let done: Finished = Controller.complete(s.controller.clone(), id, s.begun)
+            assert !done.result.is_completed()
+            false
+        }
+    }
+}
+
 /// Whether `name` in `room` holds exactly `expected`.
 priv fn lb_holds(room: str, name: str, expected: str)
     -> bool needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
@@ -195,8 +223,7 @@ test "a queued download is started, answered and completed as a real file" {
         assert Controller.counts(q).queued == 1u64
         assert !lb_holds(room.clone(), "payload.bin", payload.clone())?
 
-        let started: Option<Started> = Controller.start(q, id)
-        let .Some(s) = started else { assert false }
+        let s: Started = lb_start(q, id)
         let running: Controller = s.controller.clone()
         assert running.entries[0].status is .Downloading
         assert Controller.running(running.clone()) == 1u64
@@ -239,8 +266,7 @@ test "a response that states no length completes with no percentage to show" {
             assert false
         }
 
-        let started: Option<Started> = Controller.start(q, id)
-        let .Some(s) = started else { assert false }
+        let s: Started = lb_start(q, id)
         let response: str = std.text.with_capacity(64u64 + payload.len)
         response.push("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n")
         response.push(payload.clone())
@@ -273,8 +299,7 @@ test "a body that stops short fails the row, keeps its count and publishes nothi
             assert false
         }
 
-        let started: Option<Started> = Controller.start(q, id)
-        let .Some(s) = started else { assert false }
+        let s: Started = lb_start(q, id)
         let sent: str = std.text.with_capacity(128u64 + promised.len)
         sent.push("HTTP/1.1 200 OK\r\nContent-Length: ")
         std.text.push_u64(mut sent, promised.len * 4u64)
@@ -313,8 +338,7 @@ test "a 404 is recorded in the engine's own words and leaves the disk untouched"
             assert false
         }
 
-        let started: Option<Started> = Controller.start(q, id)
-        let .Some(s) = started else { assert false }
+        let s: Started = lb_start(q, id)
         assert lb_served(listener, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")
 
         let done: Finished = Controller.complete(s.controller.clone(), id, s.begun)
@@ -334,7 +358,7 @@ test "a 404 is recorded in the engine's own words and leaves the disk untouched"
 }
 
 test "the queue refuses to start a paused download and starts it again after resume" {
-    provide { std.sys.Net.Live, std.sys.Dns.Live } {
+    provide { std.sys.Net.Live, std.sys.Dns.Live, nexus.storage.StorageSink.File } {
         let room: str = "/tmp/nexus-loopback-paused"
         let opened: Controller = Controller.open(Settings.defaults(room))
         let .Queued { id, controller: q } =
@@ -347,10 +371,8 @@ test "the queue refuses to start a paused download and starts it again after res
         assert Controller.has_capacity(paused.clone())
 
         // Nothing dials: the entry is not startable, and `start` says so first.
-        let withheld: Option<Started> = Controller.start(paused.clone(), id)
-        assert withheld is .None
-        let unknown: Option<Started> = Controller.start(paused.clone(), 99u64)
-        assert unknown is .None
+        assert lb_refuses(paused.clone(), id)
+        assert lb_refuses(paused.clone(), 99u64)
 
         let stopped: ShutDown = Controller.stop_all(paused.clone())
         assert stopped.stopped == 0u64
@@ -395,13 +417,11 @@ test "one slot runs one transfer, and the slot is taken from the entries themsel
         assert Controller.queue_position(two.clone(), second) == .Some(2u64)
         assert Controller.next_ready(two.clone()) == .Some(first)
 
-        let started: Option<Started> = Controller.start(two, first)
-        let .Some(s) = started else { assert false }
+        let s: Started = lb_start(two, first)
         let full: Controller = s.controller.clone()
         assert !Controller.has_capacity(full.clone())
         assert Controller.next_ready(full.clone()) == .None
-        let withheld: Option<Started> = Controller.start(full.clone(), second)
-        assert withheld is .None
+        assert lb_refuses(full.clone(), second)
 
         assert lb_served(listener, lb_body_response(payload.clone()))
         let done: Finished = Controller.complete(full, first, s.begun)
@@ -425,8 +445,7 @@ test "stopping a running transfer is the queue's intent; the engine's answer sti
             Controller.add(Controller.open(Settings.defaults(room.clone())),
                 lb_url(port, "/stop.bin")) else { assert false }
 
-        let started: Option<Started> = Controller.start(q, id)
-        let .Some(s) = started else { assert false }
+        let s: Started = lb_start(q, id)
         assert lb_served(listener, lb_body_response(payload.clone()))
 
         // `stop_all` marks what it knew was running and counts it. It cannot interrupt `finish`: the
