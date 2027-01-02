@@ -242,6 +242,8 @@ jobs:
           e names-head "$(tr -d '\000' < "$names" 2>/dev/null | head -c 3000)"
           e catalog "$(tr -d '\000' < "$catalog" 2>/dev/null | head -c 2000)"
           e gpu-search "$(blood pkg show gpu 2>&1 | head -c 2000)"
+          ( cd "${WORKSPACE_DIR:-blood}" && blood lint 2>&1 | grep -a 'warning lint' | head -6 | cut -c1-240 ) > /tmp/warns.txt || true
+          e warnings "$(cat /tmp/warns.txt)"
           exit 0
 
       - name: Run the Blood checks
