@@ -391,10 +391,12 @@ jobs:
           fi
           # The header says how big the frame is; a render that wrote the wrong geometry would still be
           # a valid PNG, so the dimensions are read back out of the file rather than trusted.
+          # BSD od wraps its output over several lines, GNU od does not; both are squeezed to one
+          # record of eight numbers first, so the same awk reads the same eight fields on every host.
           frame_size() {
-            od -An -tu1 -j16 -N8 "$1" | awk '{ w = $1 * 16777216 + $2 * 65536 + $3 * 256 + $4
-                                              h = $5 * 16777216 + $6 * 65536 + $7 * 256 + $8
-                                              printf "%dx%d", w, h }'
+            od -An -tu1 -j16 -N8 "$1" | tr -s '[:space:]' ' ' | awk '{ w = $1 * 16777216 + $2 * 65536 + $3 * 256 + $4
+                                                                     h = $5 * 16777216 + $6 * 65536 + $7 * 256 + $8
+                                                                     printf "%dx%d", w, h }'
           }
           for expect in "01-library-light.png:1180x760" "04-compact-rail.png:800x560"; do
             frame="dist/plates/${expect%%:*}"
