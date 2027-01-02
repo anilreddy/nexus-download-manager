@@ -6,6 +6,12 @@ priv fn standard() -> Settings {
     Settings.defaults("/tmp/nexus-downloads")
 }
 
+test "a download is staged under the name the storage layer writes, not one invented here" {
+    let staged: str = partial_path("/tmp/nexus", "movie.mkv")
+    assert staged == std.path.join("/tmp/nexus", "movie.mkv.nexus-part")
+    assert staged == std.path.join("/tmp/nexus", nexus.disk.staging_name("movie.mkv"))
+}
+
 test "the settings a first launch has are valid" {
     let s: Settings = standard()
     assert s.max_concurrent == 3u64

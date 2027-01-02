@@ -219,6 +219,26 @@ jobs:
           version="$(blood --version 2>&1 | head -n 1)"
           printf '::notice title=Blood compiler (%s)::%s\n' "${{ matrix.os }}" "$version"
 
+      - name: Probe the toolchain's own surface
+        # TEMPORARY (Phase 2.42d): the questions this phase has to answer — is there a thread, a channel,
+        # a GPU surface, any window verb — are answered by the pinned compiler or not at all. Read back
+        # from check-run annotations, then reverted.
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          set +e
+          e() { printf '::notice title=probe %s::%s\n' "$1" "$(printf '%s' "$2" | head -c 4000 | tr '\n' ' | ')"; }
+          e verbs "$(blood --help-all 2>&1)"
+          e search-thread "$(blood pkg search thread 2>&1)"
+          e search-sync "$(blood pkg search sync 2>&1)"
+          e search-gpu "$(blood pkg search gpu 2>&1)"
+          e search-window "$(blood pkg search window 2>&1)"
+          e search-sys "$(blood pkg search sys 2>&1)"
+          e stdstore "$(ls -1 "${BLOOD_STD_STORE:-/nonexistent}" 2>&1)"
+          e stddocs "$(ls -1 "${BLOOD_STD_STORE:-/nonexistent}"/docs 2>&1 | head -60)"
+          e grep-thread "$(grep -ril 'thread\|spawn' "${BLOOD_STD_STORE:-/nonexistent}" 2>/dev/null | head -20)"
+          exit 0
+
       - name: Run the Blood checks
         shell: bash
         working-directory: ${{ env.WORKSPACE_DIR }}

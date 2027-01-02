@@ -200,6 +200,99 @@ priv fn lb_holds(room: str, name: str, expected: str)
     std.sys.Fs.read_text(path)? == expected
 }
 
+/// Serves one answer over a listener that stays open, for a test that needs a second exchange on the
+/// same port afterwards.
+priv fn lb_served_keep(listener: std.os.Fd, response: str) -> bool needs { std.sys.Net } {
+    let accepted: std.Result<std.os.Fd, std.sys.IoError> = try {
+        let peer: std.os.Fd = std.sys.Net.accept(listener)?
+        std.Result.Ok { value: peer }
+    } catch {
+        err => std.Result.Err { error: err },
+    }
+    match accepted {
+        .Ok { value } => lb_answer(move value, response),
+        .Err { .. } => false,
+    }
+}
+
+/// Accepts the peer, reads the request and closes without answering: a server that goes away.
+priv fn lb_served_nothing(listener: std.os.Fd) -> bool needs { std.sys.Net } {
+    let accepted: std.Result<std.os.Fd, std.sys.IoError> = try {
+        let peer: std.os.Fd = std.sys.Net.accept(listener)?
+        std.Result.Ok { value: peer }
+    } catch {
+        err => std.Result.Err { error: err },
+    }
+    match accepted {
+        .Ok { value } => {
+            let read: bool = try {
+                let _counted: u64 = lb_drain(value)?
+                true
+            } catch {
+                std.sys.IoError { .. } => false,
+            }
+            let peer: std.os.Fd = value
+            std.sys.Net.close_quiet(move peer)
+            read
+        }
+        .Err { .. } => false,
+    }
+}
+
+/// A `200 OK` that promises `promised` bytes and carries fewer: the shape of a dropped connection.
+priv fn lb_cut_response(body: str, promised: u64, tag: str) -> str {
+    let out: str = std.text.with_capacity(200u64 + body.len + tag.len)
+    out.push("HTTP/1.1 200 OK\r\nContent-Length: ")
+    std.text.push_u64(mut out, promised)
+    out.push("\r\nAccept-Ranges: bytes\r\nETag: ")
+    out.push(tag)
+    out.push("\r\nContent-Type: application/octet-stream\r\n\r\n")
+    out.push(body)
+    out
+}
+
+/// A `206 Partial Content` for `from..=to` of a `total`-byte resource.
+priv fn lb_partial_response(body: str, from: u64, to: u64, total: u64, tag: str) -> str {
+    let out: str = std.text.with_capacity(240u64 + body.len + tag.len)
+    out.push("HTTP/1.1 206 Partial Content\r\nContent-Length: ")
+    std.text.push_u64(mut out, body.len)
+    out.push("\r\nContent-Range: bytes ")
+    std.text.push_u64(mut out, from)
+    out.push("-")
+    std.text.push_u64(mut out, to)
+    out.push("/")
+    std.text.push_u64(mut out, total)
+    out.push("\r\nETag: ")
+    out.push(tag)
+    out.push("\r\n\r\n")
+    out.push(body)
+    out
+}
+
+/// The started resumable exchange for `id`, or a failed assertion.
+priv fn lb_start_resumed(c: Controller, id: u64) -> Resumed
+    needs { std.sys.Dns, std.sys.Fs, std.sys.Net } {
+    match Controller.start_resumed(c, id) {
+        .None => assert false,
+        .Some(r) => r,
+    }
+}
+
+/// The size of `path`, or zero when it cannot be asked for.
+priv fn lb_size(path: str) -> u64 needs { std.sys.Fs } {
+    let answer: u64 = try {
+        std.sys.Fs.stat(path)?.len
+    } catch {
+        std.sys.IoError { .. } => 0u64,
+    }
+    answer
+}
+
+/// The staging path the storage layer writes for `name` in `room`.
+priv fn lb_staging(room: str, name: str) -> str {
+    std.path.join(room.clone(), nexus.disk.staging_name(name))
+}
+
 test "a queued download is started, answered and completed as a real file" {
     provide {
         std.sys.SystemFs, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Dns.Live,
@@ -470,5 +563,228 @@ test "stopping a running transfer is the queue's intent; the engine's answer sti
         assert done.result.outcome is .Completed
         assert done.controller.entries[0].status is .Completed
         assert lb_holds(room, "stop.bin", payload)?
+    }
+}
+
+test "a dropped transfer keeps its staging file and resumes at the byte it stopped at" {
+    provide {
+        std.sys.SystemFs, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Dns.Live,
+        nexus.storage.StorageSink.File,
+    } {
+        let room: str = lb_room("nexus-loopback-resume")?
+        defer { let _ = (try std.sys.Fs.remove_tree(room.clone())).ok() }
+        let payload: str = lb_payload()
+        let tag: str = "\"v1\""
+        let (listener, port) = lb_listen()?
+        let .Queued { id, controller: q } =
+            Controller.add(Controller.open(Settings.defaults(room.clone())),
+                lb_url(port, "/payload.bin")) else { assert false }
+
+        // First leg: the server promises the whole file and delivers a tenth of it, then closes.
+        let first_leg: Resumed = lb_start_resumed(q, id)
+        assert first_leg.controller.entries[0].status is .Downloading
+        let cut: str = lb_cut_response(payload[0u64..89u64].clone(), payload.len, tag.clone())
+        assert lb_served_keep(listener, cut)
+
+        let first: Finished =
+            Controller.complete_resumed(first_leg.controller, id, first_leg.begun)
+        assert !first.result.is_completed()
+        assert first.controller.entries[0].status is .Failed
+        assert first.controller.entries[0].written == 89u64
+        assert first.controller.entries[0].expected == .Some(payload.len)
+        assert first.controller.entries[0].error is .Some
+
+        // The staging file and its record are really there, holding exactly what was stored.
+        let staging: str = lb_staging(room.clone(), "payload.bin")
+        assert lb_exists(room.clone(), "payload.bin.nexus-part")
+        assert lb_size(staging.clone()) == 89u64
+        assert lb_exists(room.clone(), nexus.download.record_name("payload.bin"))
+
+        // Second leg: the row goes back in the queue and asks for the rest of the file.
+        let again: Controller = Controller.resume(first.controller, id)
+        assert again.entries[0].status is .Queued
+        assert again.entries[0].error == .None
+        assert Controller.next_ready(again.clone()) == .Some(id)
+        let second_leg: Resumed = lb_start_resumed(again, id)
+        let finished_at: u64 = payload.len - 1u64
+        let rest: str = lb_partial_response(
+            payload[89u64..payload.len].clone(), 89u64, finished_at, payload.len, tag.clone(),
+        )
+        assert lb_served_keep(listener, rest)
+        std.sys.Net.close_quiet(move listener)
+
+        let done: Finished =
+            Controller.complete_resumed(second_leg.controller, id, second_leg.begun)
+        assert done.result.outcome is .Completed
+        assert done.result.resumed_from == 89u64
+        assert done.controller.entries[0].status is .Completed
+        assert done.controller.entries[0].written == payload.len
+        assert Controller.counts(done.controller.clone()).completed == 1u64
+        assert lb_holds(room.clone(), "payload.bin", payload)?
+        assert !lb_exists(room.clone(), "payload.bin.nexus-part")
+        assert !lb_exists(room, nexus.download.record_name("payload.bin"))
+    }
+}
+
+test "a server error fails the row, and the next attempt finishes it" {
+    provide {
+        std.sys.SystemFs, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Dns.Live,
+        nexus.storage.StorageSink.File,
+    } {
+        let room: str = lb_room("nexus-loopback-error")?
+        defer { let _ = (try std.sys.Fs.remove_tree(room.clone())).ok() }
+        let payload: str = lb_payload()
+        let (listener, port) = lb_listen()?
+        let .Queued { id, controller: q } =
+            Controller.add(Controller.open(Settings.defaults(room.clone())),
+                lb_url(port, "/flaky.bin")) else { assert false }
+
+        let s: Started = lb_start(q, id)
+        let refused: str = "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n"
+        assert lb_served_keep(listener, refused)
+        let failed: Finished = Controller.complete(s.controller, id, s.begun)
+        assert failed.result.outcome is .StatusRejected
+        assert failed.controller.entries[0].status is .Failed
+        assert failed.controller.entries[0].written == 0u64
+        let row: Entry = copy_of(failed.controller.entries[0])
+        let .Some(said) = row.error else { assert false }
+        assert said.len > 0u64
+        assert !lb_exists(room.clone(), "flaky.bin")
+
+        let again: Controller = Controller.resume(failed.controller, id)
+        let s2: Started = lb_start(again, id)
+        assert lb_served_keep(listener, lb_body_response(payload.clone()))
+        std.sys.Net.close_quiet(move listener)
+        let done: Finished = Controller.complete(s2.controller, id, s2.begun)
+        assert done.result.outcome is .Completed
+        assert done.controller.entries[0].status is .Completed
+        assert lb_holds(room, "flaky.bin", payload)?
+    }
+}
+
+test "a server that answers nothing fails the row and leaves the disk clean" {
+    provide {
+        std.sys.SystemFs, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Dns.Live,
+        nexus.storage.StorageSink.File,
+    } {
+        let room: str = lb_room("nexus-loopback-silent")?
+        defer { let _ = (try std.sys.Fs.remove_tree(room.clone())).ok() }
+        let (listener, port) = lb_listen()?
+        let .Queued { id, controller: q } =
+            Controller.add(Controller.open(Settings.defaults(room.clone())),
+                lb_url(port, "/silent.bin")) else { assert false }
+
+        let s: Started = lb_start(q, id)
+        assert lb_served_nothing(listener)
+        std.sys.Net.close_quiet(move listener)
+
+        let done: Finished = Controller.complete(s.controller, id, s.begun)
+        assert !done.result.is_completed()
+        assert done.result.progress.written == 0u64
+        assert done.controller.entries[0].status is .Failed
+        assert done.controller.entries[0].written == 0u64
+        assert Controller.counts(done.controller.clone()).failed == 1u64
+        assert Controller.counts(done.controller.clone()).queued == 0u64
+        assert Controller.running(done.controller.clone()) == 0u64
+        assert Controller.next_ready(done.controller.clone()) == .None
+        assert !lb_exists(room.clone(), "silent.bin")
+        assert !lb_exists(room.clone(), "silent.bin.nexus-part")
+
+        // A failed row is removable, and removing it leaves the queue empty rather than half-updated.
+        let cleaned: Controller = Controller.remove(done.controller, id)
+        assert cleaned.entries.len() == 0u64
+        assert Controller.counts(cleaned).failed == 0u64
+    }
+}
+
+test "cancelling keeps the staged bytes when the policy keeps them" {
+    provide {
+        std.sys.SystemFs, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Dns.Live,
+        nexus.storage.StorageSink.File,
+    } {
+        let room: str = lb_room("nexus-loopback-cancel-keep")?
+        defer { let _ = (try std.sys.Fs.remove_tree(room.clone())).ok() }
+        let payload: str = lb_payload()
+        let (listener, port) = lb_listen()?
+        let .Queued { id, controller: q } =
+            Controller.add(Controller.open(Settings.defaults(room.clone())),
+                lb_url(port, "/cancel.bin")) else { assert false }
+
+        let leg: Resumed = lb_start_resumed(q, id)
+        let head: str = payload[0u64..89u64].clone()
+        let cut: str = lb_cut_response(head, payload.len, "\"v1\"".clone())
+        assert lb_served_keep(listener, cut)
+        std.sys.Net.close_quiet(move listener)
+        let failed: Finished = Controller.complete_resumed(leg.controller, id, leg.begun)
+        assert lb_exists(room.clone(), "cancel.bin.nexus-part")
+
+        let stopped: Cancelled =
+            Controller.cancel(failed.controller, id, ShutdownPolicy.KeepPartials)
+        assert stopped.controller.entries.len() == 0u64
+        assert stopped.discarded == false
+        assert Controller.counts(stopped.controller.clone()).failed == 0u64
+        assert lb_exists(room.clone(), "cancel.bin.nexus-part")
+        assert lb_exists(room, nexus.download.record_name("cancel.bin"))
+    }
+}
+
+test "cancelling discards the staged bytes and the record when the policy says so" {
+    provide {
+        std.sys.SystemFs, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Dns.Live,
+        nexus.storage.StorageSink.File,
+    } {
+        let room: str = lb_room("nexus-loopback-cancel-drop")?
+        defer { let _ = (try std.sys.Fs.remove_tree(room.clone())).ok() }
+        let payload: str = lb_payload()
+        let (listener, port) = lb_listen()?
+        let .Queued { id, controller: q } =
+            Controller.add(Controller.open(Settings.defaults(room.clone())),
+                lb_url(port, "/drop.bin")) else { assert false }
+
+        let leg: Resumed = lb_start_resumed(q, id)
+        let head: str = payload[0u64..89u64].clone()
+        let cut: str = lb_cut_response(head, payload.len, "\"v1\"".clone())
+        assert lb_served_keep(listener, cut)
+        std.sys.Net.close_quiet(move listener)
+        let failed: Finished = Controller.complete_resumed(leg.controller, id, leg.begun)
+        assert lb_exists(room.clone(), "drop.bin.nexus-part")
+
+        let stopped: Cancelled =
+            Controller.cancel(failed.controller, id, ShutdownPolicy.DiscardPartials)
+        assert stopped.controller.entries.len() == 0u64
+        assert stopped.discarded
+        assert !lb_exists(room.clone(), "drop.bin.nexus-part")
+        assert !lb_exists(room.clone(), nexus.download.record_name("drop.bin"))
+        assert !lb_exists(room, "drop.bin")
+    }
+}
+
+test "a cancelled row is not brought back by the answer that arrives afterwards" {
+    provide {
+        std.sys.SystemFs, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Dns.Live,
+        nexus.storage.StorageSink.File,
+    } {
+        let room: str = lb_room("nexus-loopback-late")?
+        defer { let _ = (try std.sys.Fs.remove_tree(room.clone())).ok() }
+        let payload: str = lb_payload()
+        let (listener, port) = lb_listen()?
+        let .Queued { id, controller: q } =
+            Controller.add(Controller.open(Settings.defaults(room.clone())),
+                lb_url(port, "/late.bin")) else { assert false }
+
+        let s: Started = lb_start(q, id)
+        assert lb_served_keep(listener, lb_body_response(payload.clone()))
+        std.sys.Net.close_quiet(move listener)
+
+        // The person cancels while the answer is already on the wire. The queue drops the row; the
+        // exchange still has to be closed, and what it says is recorded nowhere.
+        let stopped: Cancelled =
+            Controller.cancel(s.controller, id, ShutdownPolicy.DiscardPartials)
+        assert stopped.controller.entries.len() == 0u64
+        let done: Finished = Controller.complete(stopped.controller, id, s.begun)
+        assert done.result.outcome is .Completed
+        assert done.controller.entries.len() == 0u64
+        assert Controller.counts(done.controller.clone()).completed == 0u64
+        assert Controller.running(done.controller) == 0u64
     }
 }
