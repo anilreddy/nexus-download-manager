@@ -24,7 +24,9 @@
 /// - `query.blood` — search, section filter and sort, as pure functions over a `Vec<Row>`;
 /// - `layout.blood` — what the shell shows at a given window size, including the smallest one it
 ///   supports;
-/// - `state.blood` — loading, empty, no-results, error and content, and which one wins.
+/// - `state.blood` — loading, empty, no-results, error and content, and which one wins;
+/// - `product.blood` — the product's name, short name and tagline, and the identifiers the
+///   NEXUS-to-BloodFlow rename deliberately left alone.
 ///
 /// What is deliberately **not** here: no window, no renderer, no event loop, no FFI, no fetched
 /// dependency, no capability at all (`caps: []`), no download control, no fabricated speed or ETA,
