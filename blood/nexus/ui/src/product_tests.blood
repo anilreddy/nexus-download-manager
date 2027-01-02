@@ -18,7 +18,7 @@ test "the short name starts the long one, so a title bar cannot drift from a rel
 
 test "the About line carries the name, the version it was built as, and the tagline" {
     let version: str = "0.5.0-beta.2"
-    let line: str = product_about(version.clone())
+    let line: str = product_about(version)
     let name: str = product_name()
     assert line.len > name.len
     assert line.contains("0.5.0-beta.2")
