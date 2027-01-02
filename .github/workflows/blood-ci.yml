@@ -258,6 +258,16 @@ jobs:
           e names-head "$(tr -d '\000' < "$names" 2>/dev/null | head -c 3000)"
           e catalog "$(tr -d '\000' < "$catalog" 2>/dev/null | head -c 2000)"
           e gpu-search "$(blood pkg show gpu 2>&1 | head -c 2000)"
+          # Phase 2.46: what can this toolchain draw *with*? A renderer must not be invented if the
+          # standard library already ships one, so the drawing, image and font surface is read before
+          # a single line of it is written.
+          e search-draw "$(blood pkg search draw 2>&1 | head -c 1200)"
+          e search-image "$(blood pkg search image 2>&1 | head -c 1200)"
+          e search-font "$(blood pkg search font 2>&1 | head -c 800)"
+          e guide-std "$( cd "${WORKSPACE_DIR:-blood}" && blood guide std 2>&1 | head -c 3500 )"
+          e show-draw "$( cd "${WORKSPACE_DIR:-blood}" && blood show std.draw 2>&1 | head -c 2500 )"
+          e sig-draw "$( cd "${WORKSPACE_DIR:-blood}" && blood show std.draw --sig 2>&1 | head -c 2500 )"
+          e names-draw "$(tr -d '\000' < "$names" 2>/dev/null | grep -aiE 'draw|pixel|png|font|glyph|raster|canvas|blend|composite' | head -60)"
           ( cd "${WORKSPACE_DIR:-blood}" && blood lint 2>&1 | grep -a 'warning lint' | head -6 | cut -c1-240 ) > /tmp/warns.txt || true
           e warnings "$(cat /tmp/warns.txt)"
           exit 0
