@@ -177,7 +177,7 @@ priv fn lb_refuses(c: Controller, id: u64) -> bool
     match Controller.start(c, id) {
         .None => true,
         .Some(s) => {
-            let done: Finished = Controller.complete(s.controller.clone(), id, s.begun)
+            let done: Finished = Controller.complete(s.controller, id, s.begun)
             assert !done.result.is_completed()
             false
         }
@@ -202,6 +202,7 @@ test "a queued download is started, answered and completed as a real file" {
         let room: str = lb_room("nexus-loopback-basic")?
         defer { let _ = (try std.sys.Fs.remove_tree(room.clone())).ok() }
         let payload: str = lb_payload()
+        assert !lb_holds(room.clone(), "payload.bin", payload.clone())?
         let (listener, port) = lb_listen()?
         let url: str = lb_url(port, "/payload.bin")
 
@@ -221,7 +222,6 @@ test "a queued download is started, answered and completed as a real file" {
         assert Controller.has_capacity(q)
         assert Controller.next_ready(q) == .Some(id)
         assert Controller.counts(q).queued == 1u64
-        assert !lb_holds(room.clone(), "payload.bin", payload.clone())?
 
         let s: Started = lb_start(q, id)
         let running: Controller = s.controller.clone()
@@ -358,7 +358,9 @@ test "a 404 is recorded in the engine's own words and leaves the disk untouched"
 }
 
 test "the queue refuses to start a paused download and starts it again after resume" {
-    provide { std.sys.Net.Live, std.sys.Dns.Live, nexus.storage.StorageSink.File } {
+    provide {
+        std.sys.SystemFs, std.sys.Net.Live, std.sys.Dns.Live, nexus.storage.StorageSink.File,
+    } {
         let room: str = "/tmp/nexus-loopback-paused"
         let opened: Controller = Controller.open(Settings.defaults(room))
         let .Queued { id, controller: q } =
