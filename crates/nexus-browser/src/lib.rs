@@ -1,4 +1,4 @@
-//! Authenticated, loopback-only browser integration for NEXUS.
+//! Authenticated, loopback-only browser integration for BloodFlow.
 //!
 //! The bridge is a transport boundary, not a download engine. Applications
 //! provide a [`BrowserHandler`] and decide how validated requests are handed
@@ -543,7 +543,7 @@ pub struct RunningBridge {
 
 impl RunningBridge {
     pub async fn serve(self) -> Result<(), BridgeError> {
-        tracing::info!(address = %self.address, "NEXUS browser bridge listening");
+        tracing::info!(address = %self.address, "BloodFlow browser bridge listening");
         axum::serve(self.listener, self.router).await?;
         Ok(())
     }

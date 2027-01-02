@@ -19,7 +19,7 @@ use thiserror::Error;
 use url::Url;
 
 pub const DEFAULT_USER_AGENT: &str =
-    concat!("NEXUS/", env!("CARGO_PKG_VERSION"), " (Download Manager)");
+    concat!("BloodFlow/", env!("CARGO_PKG_VERSION"), " (Download Manager)");
 
 #[derive(Clone, Debug, Eq, Error, PartialEq)]
 pub enum HttpError {

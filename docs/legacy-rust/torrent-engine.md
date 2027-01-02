@@ -1,14 +1,20 @@
 # BitTorrent engine design (Phase 3)
 
+> **ARCHIVED — describes the retired Rust implementation.**
+>
+> Active development of BloodFlow is the Blood workspace in [`blood/`](../../blood/workspace.blood).
+> This document is kept as a historical record: it is not maintained, and it describes no shipped
+> feature. See [`LEGACY-RUST.md`](../../LEGACY-RUST.md) for what was archived and where it lives.
+
 ## Scope
 
 The `nexus-torrent` crate adapts the pinned `librqbit` 9.1.0 integration to the
-NEXUS download-engine contract. It supports BitTorrent v1 `.torrent` files,
+BloodFlow download-engine contract. It supports BitTorrent v1 `.torrent` files,
 HTTP(S) `.torrent` URLs, `file:` URLs and v1 magnet links. BitTorrent v2 and
 hybrid input and HTTP web seeds are rejected rather than silently misinterpreted.
 Metainfo downloads and local reads are bounded at 16 MiB.
 
-NEXUS owns task identity, lifecycle state, SQLite snapshots, event delivery and
+BloodFlow owns task identity, lifecycle state, SQLite snapshots, event delivery and
 output-path validation. `librqbit` owns peer discovery, the peer wire protocol,
 piece scheduling and piece verification. The storage adapter rejects unsafe or
 duplicate output paths and never materializes padding entries as user files.
@@ -21,7 +27,7 @@ a saved task can be reconstructed without fetching its source again. Loading
 validates indices, offsets, sizes, paths, piece hashes and the metadata invariant
 checks before returning it to the engine.
 
-Before `rqbit` loads its session file, NEXUS removes known terminal/cancelled
+Before `rqbit` loads its session file, BloodFlow removes known terminal/cancelled
 entries and their companion metainfo/bitfield files so they cannot be recreated
 by the upstream restoration pass or reused as stale piece state. Unknown legacy
 entries are retained and forced paused instead of being deleted blindly.
@@ -36,12 +42,12 @@ Magnet metadata is resolved with a list-only request before a managed torrent is
 created. Cancellation and retry delete upstream handles without deleting files.
 Task deletion is refused when upstream cancellation fails so the saved task is
 not orphaned. The pinned upstream deletion implementation can panic for an
-unresolved magnet. NEXUS checks metadata first and returns a controlled error
+unresolved magnet. BloodFlow checks metadata first and returns a controlled error
 for that case instead of invoking the panic path.
 
-NEXUS's focused `librqbit` backport shares one limiter between managed and live
+BloodFlow's focused `librqbit` backport shares one limiter between managed and live
 torrent state. Runtime queue-rate changes therefore update existing active
-handles as well as future torrents; the limiter composition includes NEXUS's
+handles as well as future torrents; the limiter composition includes BloodFlow's
 session cap and the assigned queue share. Queue rates are derived from the
 persisted queue on each resume, not saved as independent unlimited defaults.
 Connection-limit changes are not applied retroactively to existing handles.

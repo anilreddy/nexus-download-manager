@@ -1,3 +1,17 @@
+# ============================================================================
+# ARCHIVED — the Rust implementation of NEXUS / BloodFlow. READ-ONLY HISTORY.
+#
+# This workspace built the retired NEXUS betas. It is not the product: the
+# active implementation is the Blood workspace in `blood/`, and no workflow in
+# this repository compiles, packages or publishes anything from here.
+#
+#   What was archived and why:  LEGACY-RUST.md
+#   Its documentation:          docs/legacy-rust/
+#   Active implementation:      blood/workspace.blood
+#
+# Do not add features here. Do not depend on it from `blood/`.
+# ============================================================================
+
 [workspace]
 members = [
     "crates/nexus-app",
@@ -14,7 +28,7 @@ members = [
 resolver = "2"
 # The vendored rqbit libraries have their own upstream workspace manifest.
 # Exclude them here so workspace-inherited dependencies do not resolve against
-# NEXUS's manifest instead.
+# BloodFlow's manifest instead.
 exclude = ["vendor/rqbit"]
 
 [workspace.package]
@@ -81,7 +95,7 @@ strip = "debuginfo"
 zbus = { path = "vendor/zbus/zbus" }
 # librqbit 9.1.0 does not expose live per-torrent limiters. Keep the upstream
 # sources and add that API without changing the peer/tracker implementation.
-# Patch the internal crates too so NEXUS's direct bencode/core dependencies and
+# Patch the internal crates too so BloodFlow's direct bencode/core dependencies and
 # librqbit itself use identical Rust types.
 librqbit = { path = "vendor/rqbit/crates/librqbit" }
 librqbit-bencode = { path = "vendor/rqbit/crates/bencode" }
@@ -100,3 +114,12 @@ librqbit-upnp-serve = { path = "vendor/rqbit/crates/upnp-serve" }
 # requirement to ringbuf 0.5.2 and its lockfile; the uTP implementation is
 # unchanged. Keep the source revision pinned for reproducible builds.
 librqbit-utp = { git = "https://github.com/ikatson/librqbit-utp", rev = "f119a999657d66fe2c2322613428241ce8a69f23" }
+
+# ============================================================================
+# Machine-readable archive marker. Cargo ignores workspace metadata; scripts and reviewers do not
+# have to parse a comment to learn that this tree is retired.
+# ============================================================================
+[workspace.metadata.legacy]
+archived = true
+superseded-by = "blood/workspace.blood"
+notice = "LEGACY-RUST.md"

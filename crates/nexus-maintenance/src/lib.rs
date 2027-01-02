@@ -1,4 +1,4 @@
-//! Production-readiness services for NEXUS.
+//! Production-readiness services for BloodFlow.
 //!
 //! The crate keeps SQLite maintenance, redacted diagnostics, and signed update
 //! verification separate from the transfer engines. No service in this crate

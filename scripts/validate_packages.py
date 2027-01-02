@@ -1,4 +1,10 @@
 #!/usr/bin/env python3
+# ARCHIVED — the Rust implementation's release tooling.
+#
+# Part of the retired Rust tree (LEGACY-RUST.md). Nothing in CI runs this any more, and the NEXUS
+# assets it validates and signs are no longer published: both beta releases were withdrawn
+# (docs/legacy-rust/release-inventory.md). Kept as the record of how those packages were built and
+# verified. The BloodFlow release pipeline is planned in blood/docs/bloodflow-release-plan.md.
 """Structural package checks; this is not a desktop installation test."""
 
 from __future__ import annotations
@@ -53,7 +59,7 @@ def check_archives(dist: Path) -> None:
     for pattern in (REQUIRED["macos-arm64-zip"], REQUIRED["macos-x64-zip"]):
         with zipfile.ZipFile(one(dist, pattern)) as archive:
             names = set(archive.namelist())
-            if not any(name.endswith("Contents/MacOS/NEXUS") for name in names):
+            if not any(name.endswith("Contents/MacOS/BloodFlow") for name in names):
                 raise ValueError(f"macOS ZIP has no app executable: {pattern}")
     with tarfile.open(one(dist, REQUIRED["linux-x64-tar"]), "r:gz") as archive:
         if not any(name.endswith("usr/bin/nexus") for name in archive.getnames()):

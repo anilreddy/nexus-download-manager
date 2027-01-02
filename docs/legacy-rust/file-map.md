@@ -1,5 +1,11 @@
 # Repository file map
 
+> **ARCHIVED — describes the retired Rust implementation.**
+>
+> Active development of BloodFlow is the Blood workspace in [`blood/`](../../blood/workspace.blood).
+> This document is kept as a historical record: it is not maintained, and it describes no shipped
+> feature. See [`LEGACY-RUST.md`](../../LEGACY-RUST.md) for what was archived and where it lives.
+
 This map describes the current Phase 3 code layout. Design and validation status
 are documented separately; the presence of a file does not imply that its
 behavior has received real-network or hands-on graphical acceptance.

@@ -1,5 +1,11 @@
 # Browser integration — Phase 4
 
+> **ARCHIVED — describes the retired Rust implementation.**
+>
+> Active development of BloodFlow is the Blood workspace in [`blood/`](../../blood/workspace.blood).
+> This document is kept as a historical record: it is not maintained, and it describes no shipped
+> feature. See [`LEGACY-RUST.md`](../../LEGACY-RUST.md) for what was archived and where it lives.
+
 ## Implemented
 
 - The `nexus-browser` transport crate provides authenticated, IPv4
@@ -19,12 +25,12 @@
   build script concatenates the shared transport into Chrome's service worker
   and uses ordered scripts for Firefox.
 
-See [the extension guide](../browser-extensions/README.md) for installation,
+See [the extension guide](../../browser-extensions/README.md) for installation,
 permissions and the wire protocol.
 
 ## Connection details and secret handling
 
-The desktop worker keeps the bridge token in `browser-token` below the NEXUS
+The desktop worker keeps the bridge token in `browser-token` below the BloodFlow
 application data directory. When the listener starts, it writes
 `browser-connection.json` in the same directory with this shape:
 

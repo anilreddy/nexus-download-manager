@@ -1,0 +1,89 @@
+/// The product this interface belongs to, in one place.
+///
+/// Every user-visible string that names the product comes from here, and every identifier that is
+/// deliberately **not** the product name is written down here with the reason. The two lists are the
+/// point of this file: a rename is a change to four literals and a review of the second list, not a
+/// search across a hundred files with a regular expression.
+///
+/// The migration from NEXUS to BloodFlow is exactly that kind of change. The product-facing names moved;
+/// the identifiers that carry a person's data did not, because a data directory that changes its name is
+/// a data directory that has lost its contents.
+namespace nexus.ui;
+
+/// The full product name, as an installer, a window title and a release page print it.
+pub fn product_name() -> str {
+    "BloodFlow Download Manager"
+}
+
+/// The short name: a window title bar, a tray label, a sidebar header.
+pub fn product_short() -> str {
+    "BloodFlow"
+}
+
+/// The technology identity: who makes this, in three words.
+pub fn product_tagline() -> str {
+    "Powered by Blood"
+}
+
+/// The one-line identity a window's About section shows, given the version the build reported.
+pub fn product_about(version: str) -> str {
+    let out: str = std.text.with_capacity(96u64 + version.len)
+    out.push(product_name())
+    out.push(" ")
+    out.push(version)
+    out.push(" — ")
+    out.push(product_tagline())
+    out
+}
+
+/// The window title: the product name, and nothing else.
+pub fn product_window_title() -> str {
+    product_name()
+}
+
+/// One identifier that must keep its old name, and the reason it must.
+///
+/// `identifier` is the name as it is written in the code, the environment or the filesystem;
+/// `reason` says what it addresses and what would break if it were renamed.
+pub struct LegacyIdentifier {
+    pub identifier: str,
+    pub reason: str,
+}
+
+/// Every identifier the rename deliberately left alone.
+///
+/// This list is the compatibility contract of the migration. A future release that renames one of these
+/// must ship a migration that reads the old name first and writes the new one — and that is a change to
+/// this list, made on purpose, not a side effect of a find-and-replace.
+pub fn legacy_identifiers() -> Vec<LegacyIdentifier> {
+    let kept: Vec<LegacyIdentifier> = Vec.new()
+    kept.push(LegacyIdentifier {
+        identifier: "NEXUS_DATA_DIR",
+        reason: "the environment variable that points at a person's existing data directory",
+    })
+    kept.push(LegacyIdentifier {
+        identifier: "NEXUS_DATABASE_PATH",
+        reason: "the environment variable that points at an existing database file",
+    })
+    kept.push(LegacyIdentifier {
+        identifier: "NEXUS_UPDATE_PUBLIC_KEY / _KEY_ID / _METADATA_URL",
+        reason: "release-time variables the signed update metadata was built and verified with",
+    })
+    kept.push(LegacyIdentifier {
+        identifier: "<data dir>/NEXUS and <data dir>/nexus.db",
+        reason: "where tasks, settings and history already live",
+    })
+    kept.push(LegacyIdentifier {
+        identifier: "nexus-* crates, the nexus binary, nexus.db",
+        reason: "the build graph and the binary name every package script matches",
+    })
+    kept.push(LegacyIdentifier {
+        identifier: "NEXUS-<version>-<platform>.<ext> release assets",
+        reason: "the asset names an already-installed updater looks for",
+    })
+    kept.push(LegacyIdentifier {
+        identifier: "application.name = \"NEXUS\" in an existing configuration file",
+        reason: "a value already written to disk; only the default changes",
+    })
+    kept
+}

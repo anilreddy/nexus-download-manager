@@ -32,7 +32,7 @@ test "the default configuration is valid" {
     let config = Config.default()
     assert Config.issues(config).is_empty()
     Config.check(config)?
-    assert config.application.name == "NEXUS"
+    assert config.application.name == "BloodFlow"
     assert config.downloads.max_concurrent_downloads == 5u64
     assert config.logging.min_level is .Info
     assert !config.features.experimental_engine

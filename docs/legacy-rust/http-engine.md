@@ -1,5 +1,11 @@
 # HTTP engine design (Phase 2)
 
+> **ARCHIVED — describes the retired Rust implementation.**
+>
+> Active development of BloodFlow is the Blood workspace in [`blood/`](../../blood/workspace.blood).
+> This document is kept as a historical record: it is not maintained, and it describes no shipped
+> feature. See [`LEGACY-RUST.md`](../../LEGACY-RUST.md) for what was archived and where it lives.
+
 ## Scope
 
 `nexus-http` implements real HTTP/HTTPS transfers. BitTorrent remains a

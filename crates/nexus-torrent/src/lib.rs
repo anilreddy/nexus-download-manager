@@ -1,4 +1,4 @@
-//! BitTorrent v1 support for NEXUS.
+//! BitTorrent v1 support for BloodFlow.
 //!
 //! The crate combines strict source/metainfo validation, safe filesystem
 //! storage, and an asynchronous adapter around the maintained `librqbit`

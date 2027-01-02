@@ -119,7 +119,7 @@ pub struct ResumeMetadata {
     /// Number of retry attempts already spent on the current run.
     pub retry_count: u32,
     /// Optional integrity hint from the server (`Content-MD5`), if any.
-    /// NEXUS does not trust it as a sole proof of integrity; it is stored
+    /// BloodFlow does not trust it as a sole proof of integrity; it is stored
     /// for reporting only. Use `expected_sha256` for verified SHA-256 checks.
     pub content_md5: Option<String>,
     /// Optional expected SHA-256 hex digest. When present, the completed

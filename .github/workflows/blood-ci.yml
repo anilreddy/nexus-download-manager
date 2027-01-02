@@ -219,6 +219,22 @@ jobs:
           version="$(blood --version 2>&1 | head -n 1)"
           printf '::notice title=Blood compiler (%s)::%s\n' "${{ matrix.os }}" "$version"
 
+      - name: The active implementation contains no Rust
+        # The Rust application is archived (LEGACY-RUST.md) and lives outside this workspace. This
+        # step is the machine-readable half of that statement: if a Cargo manifest, a Rust source or
+        # a build script ever appears under `blood/`, the active build has started to depend on the
+        # archive, and the job fails before a single test can pass on top of it.
+        shell: bash
+        run: |
+          set -euo pipefail
+          stale="$(find "${WORKSPACE_DIR:-blood}" \( -name 'Cargo.toml' -o -name 'Cargo.lock' -o -name '*.rs' -o -name 'build.rs' \) -print | head -n 20)"
+          if [ -n "$stale" ]; then
+            echo "::error title=Rust in the active workspace (${{ matrix.os }})::The Blood workspace must not contain Rust sources or manifests; the Rust tree is archived under crates/."
+            printf '%s\n' "$stale"
+            exit 1
+          fi
+          echo "active workspace (${{ matrix.os }}): no Cargo.toml, no Cargo.lock, no .rs, no build.rs"
+
       - name: Probe the toolchain's own surface
         # TEMPORARY (Phase 2.42d): the questions this phase has to answer — is there a thread, a channel,
         # a GPU surface, any window verb — are answered by the pinned compiler or not at all. Read back
@@ -354,4 +370,5 @@ jobs:
           else
             echo "::error title=Blood foundation ($OS_NAME)::Job did not complete successfully; inspect the failed step above. No claim is made that later checks ran."
           fi
-          echo "Rust checks live in ci.yml and were not modified by this workflow."
+          echo "The Rust implementation is archived (LEGACY-RUST.md): this is the only workflow in"
+          echo "the repository, it runs Blood verbs only, and no job invokes cargo."

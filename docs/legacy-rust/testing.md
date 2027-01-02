@@ -1,5 +1,11 @@
 # Testing and acceptance
 
+> **ARCHIVED — describes the retired Rust implementation.**
+>
+> Active development of BloodFlow is the Blood workspace in [`blood/`](../../blood/workspace.blood).
+> This document is kept as a historical record: it is not maintained, and it describes no shipped
+> feature. See [`LEGACY-RUST.md`](../../LEGACY-RUST.md) for what was archived and where it lives.
+
 ## Evidence baseline
 
 This document separates checks of the current Phase 3 revision from historical
@@ -50,8 +56,8 @@ incomplete.
 The current workflow runs formatting, Clippy with warnings denied, workspace
 tests and release builds on Windows, Ubuntu 24.04 and macOS 15 Intel. Ubuntu
 also runs the zbus regression check and native graphical launch/window/close
-smoke test. See [the CI workflow](../.github/workflows/ci.yml) and
-[toolchain workflow](../.github/workflows/phase-3-toolchain.yml). A successful
+smoke test. See [the CI workflow](the `ci.yml` workflow as it existed then) and
+[toolchain workflow](the `phase-3-toolchain.yml` workflow as it existed then). A successful
 automated run is not a substitute for the manual checklist below.
 
 ## Manual desktop acceptance — still required
@@ -97,7 +103,7 @@ for artifact provenance.
   alias rejection/rollback, and signed-update tamper rejection on a desktop build.
 - Exercise unresolved-metadata and interrupted-torrent recovery on a real
   application restart. The upstream unresolved-metadata deletion path still has
-  an `expect` panic hazard; the NEXUS guard and reconciliation behavior have not
+  an `expect` panic hazard; the BloodFlow guard and reconciliation behavior have not
   been real-network tested.
 - Measure real-network HTTP and BitTorrent performance and record hardware,
   network, torrent and methodology. Do not reuse Phase 2 loopback measurements

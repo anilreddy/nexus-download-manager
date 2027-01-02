@@ -1,5 +1,11 @@
 # Phase 4 scheduling
 
+> **ARCHIVED — describes the retired Rust implementation.**
+>
+> Active development of BloodFlow is the Blood workspace in [`blood/`](../../blood/workspace.blood).
+> This document is kept as a historical record: it is not maintained, and it describes no shipped
+> feature. See [`LEGACY-RUST.md`](../../LEGACY-RUST.md) for what was archived and where it lives.
+
 ## Persistence and planning
 
 Phase 4 schedules are stored in the additive `download_schedules` SQLite table.

@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-"""Create or verify NEXUS signed update metadata using only Python + OpenSSL.
+# ARCHIVED — the Rust implementation's release tooling.
+#
+# Part of the retired Rust tree (LEGACY-RUST.md). Nothing in CI runs this any more, and the NEXUS
+# assets it validates and signs are no longer published: both beta releases were withdrawn
+# (docs/legacy-rust/release-inventory.md). Kept as the record of how those packages were built and
+# verified. The BloodFlow release pipeline is planned in blood/docs/bloodflow-release-plan.md.
+"""Create or verify BloodFlow signed update metadata using only Python + OpenSSL.
 
 The private key is read from a file and is never printed or embedded in the
 metadata. The signature covers canonical JSON payload bytes, matching
@@ -235,7 +241,7 @@ def create_metadata(args: argparse.Namespace) -> None:
         and not path.name.endswith((".txt", ".json"))
     )
     if not files:
-        raise ValueError(f"no NEXUS package files found in {assets_dir}")
+        raise ValueError(f"no BloodFlow package files found in {assets_dir}")
     assets = []
     seen = set()
     for path in files:
@@ -261,7 +267,7 @@ def create_metadata(args: argparse.Namespace) -> None:
         "minimum_version": version,
         "assets": assets,
         "notes": [
-            f"NEXUS {version} {args.channel} release. Review and install packages manually."
+            f"BloodFlow {version} {args.channel} release. Review and install packages manually."
         ],
     }
     validate_payload(payload, version)

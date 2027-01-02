@@ -1,7 +1,13 @@
 # Phase 2 build, test and outstanding-work report (historical)
 
+> **ARCHIVED — describes the retired Rust implementation.**
+>
+> Active development of BloodFlow is the Blood workspace in [`blood/`](../../blood/workspace.blood).
+> This document is kept as a historical record: it is not maintained, and it describes no shipped
+> feature. See [`LEGACY-RUST.md`](../../LEGACY-RUST.md) for what was archived and where it lives.
+
 > This report covers the HTTP-era Phase 2 state. Current Phase 3 architecture,
-> CI and acceptance status are maintained in [README](../README.md) and
+> CI and acceptance status are maintained in [README](../../README.md) and
 > [testing](testing.md).
 
 ## Implemented

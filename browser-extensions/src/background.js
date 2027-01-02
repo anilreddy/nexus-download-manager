@@ -1,4 +1,4 @@
-/* NEXUS extension background worker. */
+/* BloodFlow extension background worker. */
 (() => {
   "use strict";
   const bridge = globalThis.NexusBridge;
@@ -8,7 +8,7 @@
 
   async function refreshSettings() { settings = await bridge.loadSettings(); }
 
-  // Transfer actual browser downloads to NEXUS only when the user enables interception.
+  // Transfer actual browser downloads to BloodFlow only when the user enables interception.
   // Keep the browser transfer alive unless the authenticated local bridge accepts it.
   api.downloads.onCreated.addListener((item) => {
     if (!settings.intercept || !item || !item.url || inFlight.has(item.id)) return;
@@ -32,7 +32,7 @@
   });
 
   api.runtime.onInstalled.addListener(() => {
-    api.contextMenus.create({ id: "nexus-send-link", title: "Send link to NEXUS", contexts: ["link", "page", "selection"] });
+    api.contextMenus.create({ id: "nexus-send-link", title: "Send link to BloodFlow", contexts: ["link", "page", "selection"] });
     refreshSettings().catch(() => {});
   });
   api.storage.onChanged.addListener((changes, area) => {

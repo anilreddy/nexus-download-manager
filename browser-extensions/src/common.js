@@ -53,7 +53,7 @@
 
   async function request(settings, path, payload) {
     if (!validSettings(settings)) {
-      throw new Error("NEXUS bridge settings are incomplete");
+      throw new Error("BloodFlow bridge settings are incomplete");
     }
     const options = {
       method: payload === undefined ? "GET" : "POST",
@@ -67,7 +67,7 @@
     }
     const response = await fetch(`http://127.0.0.1:${settings.port}${path}`, options);
     if (!response.ok) {
-      throw new Error("NEXUS bridge rejected the request");
+      throw new Error("BloodFlow bridge rejected the request");
     }
     return response.json();
   }

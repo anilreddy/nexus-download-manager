@@ -1,5 +1,11 @@
 # Security and safety notes
 
+> **ARCHIVED — describes the retired Rust implementation.**
+>
+> Active development of BloodFlow is the Blood workspace in [`blood/`](../../blood/workspace.blood).
+> This document is kept as a historical record: it is not maintained, and it describes no shipped
+> feature. See [`LEGACY-RUST.md`](../../LEGACY-RUST.md) for what was archived and where it lives.
+
 This is an implementation and validation reference, not a completed security
 audit. The Phase 3 implementation baseline at commit `b93877a` passed CI run
 [`52264319285`](https://github.com/anilreddy/nexus-download-manager/actions/runs/52264319285),
@@ -29,7 +35,7 @@ acceptance remain outstanding.
 
 - Upstream unresolved-metadata deletion in `librqbit` still contains an
   `expect` panic hazard at `crates/librqbit/src/session.rs:1465` in the pinned
-  source. NEXUS has a guard and reconciliation logic, but that behavior has not
+  source. BloodFlow has a guard and reconciliation logic, but that behavior has not
   been exercised in a real-network recovery test.
 - Persistence tests do not yet fully cover companion-cleanup failure paths or
   metadata rollback. Successful migrations and ordinary metadata tests do not

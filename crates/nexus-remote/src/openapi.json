@@ -1,7 +1,7 @@
 {
   "openapi": "3.1.0",
   "info": {
-    "title": "NEXUS remote management API",
+    "title": "BloodFlow remote management API",
     "version": "1.0.0",
     "description": "Optional authenticated download-management API. Source URLs and destination paths are not returned."
   },

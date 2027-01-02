@@ -1,5 +1,11 @@
 # Configuration reference (Phase 3)
 
+> **ARCHIVED — describes the retired Rust implementation.**
+>
+> Active development of BloodFlow is the Blood workspace in [`blood/`](../../blood/workspace.blood).
+> This document is kept as a historical record: it is not maintained, and it describes no shipped
+> feature. See [`LEGACY-RUST.md`](../../LEGACY-RUST.md) for what was archived and where it lives.
+
 Settings are stored in two places: `config.toml` in the application
 directory is the fallback, and `UserSettings` persisted in SQLite is
 authoritative once the application has run. Invalid values are rejected
@@ -30,7 +36,7 @@ reports the problem instead of starting with an invalid configuration.
 |---|---|---|---|---|
 | `torrent.max_peer_connections` | u32 | 512 | 1–4,096 | Default upstream peer limit; not a global cross-torrent connection cap |
 | `torrent.max_connections_per_torrent` | u32 | 64 | 1–256 | Per-torrent limit used for newly added torrents |
-| `torrent.max_concurrent_torrents` | u32 | 4 | 1–64 | Maximum active NEXUS transfers; new and resumed transfers check this limit |
+| `torrent.max_concurrent_torrents` | u32 | 4 | 1–64 | Maximum active BloodFlow transfers; new and resumed transfers check this limit |
 | `torrent.max_upload_speed_bps` | u64 | 0 | any | 0 = unlimited; session limiter and future torrents |
 | `torrent.max_download_speed_bps` | u64 | 0 | any | 0 = unlimited; session limiter and future torrents |
 | `torrent.enable_dht` | bool | true | — | DHT at session construction; changes apply after restart |

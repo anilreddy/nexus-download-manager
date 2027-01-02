@@ -4,7 +4,7 @@ namespace nexus.core;
 /// Desktop application settings.
 @derive(std.Eq, Show)
 pub struct ApplicationConfig {
-    pub name: str = "NEXUS",
+    pub name: str = "BloodFlow",
     pub start_minimized: bool = false,
     pub launch_at_login: bool = false,
 }
@@ -87,7 +87,7 @@ pub struct ConfigError {
 /// Defaults for every section.
 pub fn ApplicationConfig.default() -> ApplicationConfig {
     ApplicationConfig {
-        name: "NEXUS",
+        name: "BloodFlow",
         start_minimized: false,
         launch_at_login: false,
     }

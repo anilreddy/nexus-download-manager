@@ -49,7 +49,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), axum::http::StatusCode::OK);
-        assert!(DASHBOARD_HTML.contains("NEXUS"));
+        assert!(DASHBOARD_HTML.contains("BloodFlow"));
         assert!(!DASHBOARD_HTML.contains("https://"));
         assert!(!DASHBOARD_JS.contains("http://"));
     }

@@ -1,4 +1,4 @@
-//! Platform-independent domain and application contracts for NEXUS.
+//! Platform-independent domain and application contracts for BloodFlow.
 //!
 //! This crate deliberately has no GPUI dependency. UI crates adapt these
 //! types; storage and future download engines depend on them in the opposite

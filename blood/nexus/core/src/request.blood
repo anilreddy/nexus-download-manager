@@ -4,7 +4,7 @@ namespace nexus.core;
 /// Highest connection/segment ceiling a single task may request.
 pub const MAX_CONNECTIONS: u64 = 64;
 
-/// Longest file name, in bytes, that NEXUS accepts for a downloaded output.
+/// Longest file name, in bytes, that BloodFlow accepts for a downloaded output.
 pub const MAX_FILENAME_BYTES: u64 = 255;
 
 /// A download registration.

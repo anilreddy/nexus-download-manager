@@ -133,7 +133,7 @@ The brief's rule 9 — *do not make everything red* — is a rule the tokens enf
 
 ## 7. The colour sheet
 
-[`nexus-theme-preview.html`](nexus-theme-preview.html) shows both appearances: the tokens, a sidebar with
+[`bloodflow-theme-preview.html`](bloodflow-theme-preview.html) shows both appearances: the tokens, a sidebar with
 a selected row, the three accent steps, a focused button, a row with a red progress bar, the four status
 badges and the measured contrast table. It is generated from the source by
 `blood/docs/tools/theme_preview.py`, which parses `theme.blood` and recomputes every ratio, so the sheet

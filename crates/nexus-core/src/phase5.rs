@@ -20,7 +20,7 @@ pub struct UpdateAssetInfo {
     pub size_bytes: u64,
 }
 
-/// The package platform supported by this build of NEXUS.
+/// The package platform supported by this build of BloodFlow.
 pub fn current_platform() -> &'static str {
     if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
         "windows-x64"

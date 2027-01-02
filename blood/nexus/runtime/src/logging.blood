@@ -1,4 +1,4 @@
-/// The NEXUS log sink: one structured record per line on standard error.
+/// The BloodFlow log sink: one structured record per line on standard error.
 namespace nexus.runtime;
 
 /// Wall-clock milliseconds since the Unix epoch, or `0` before it.
