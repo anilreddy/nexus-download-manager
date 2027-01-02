@@ -118,6 +118,7 @@ def package_files(workspace_dir: pathlib.Path) -> dict[str, dict]:
         caps = re.search(r"^\s*caps:\s*\[([^\]]*)\]", text, re.M)
         entry = re.search(r'^\s*entry:\s*"([^"]+)"', text, re.M)
         ffi = re.search(r"^\s*ffi:\s*Ffi\s*\{", text, re.M)
+        caps_declared = re.search(r"^\s*caps:\s*\[", text, re.M) is not None
         packages[name.group(1)] = {
             "dir": manifest.parent,
             "manifest": manifest,
@@ -125,6 +126,7 @@ def package_files(workspace_dir: pathlib.Path) -> dict[str, dict]:
             "caps": [c.strip() for c in (caps.group(1) if caps else "").split(",") if c.strip()],
             "entry": entry.group(1) if entry else None,
             "ffi": ffi is not None,
+            "caps_declared": caps_declared,
         }
     return packages
 
@@ -262,10 +264,15 @@ def main() -> int:
                 f"{name}: declares `ffi`, and only {', '.join(HOST_FFI)} may: a native call is the "
                 "platform package's job, not a package's own"
             )
-        if name in HOST_FFI and sorted(meta["caps"]) != [".Ffi", ".Unsafe"]:
+        if name in HOST_FFI and meta["caps_declared"]:
             violations.append(
-                f"{name}: declares {meta['caps']} — an FFI package holds exactly `.Ffi` and `.Unsafe` "
-                "and nothing else: a window is not the file system, the network or the environment"
+                f"{name}: declares `caps`, and must not: `.Ffi` and `.Unsafe` are not manifest capability "
+                "names, so narrowing the default set takes away the ability to name a C function"
+            )
+        if name not in HOST_FFI and not meta["caps_declared"]:
+            violations.append(
+                f"{name}: declares no `caps` — every package but {', '.join(HOST_FFI)} states the host "
+                "access it wants; omitting the line means every capability locally"
             )
         if name in HOST_FFI and meta["entry"]:
             violations.append(f"{name}: is in HOST_FFI and declares an entry; the adapter is a library")
