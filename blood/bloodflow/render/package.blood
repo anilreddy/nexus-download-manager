@@ -18,8 +18,9 @@
 ///   radius, a border and a shadow, and a documented fallback when the backend has no blur.
 /// - `damage.blood` — what changed between two paint lists, as rectangles, so a backend can repaint a
 ///   row instead of a window.
-/// - `component.blood` — the eleven components the desktop interface is made of, from the window shell
-///   and the sidebar down to a status dot, each emitting a paint list and nothing else.
+/// - `component.blood` — the fifteen components the desktop interface is made of, from the window shell
+///   and the sidebar down to a status dot, plus tabs, a tooltip, a search field and a text input, each
+///   emitting a paint list and nothing else.
 ///
 /// What is deliberately **not** here: no window, no device, no swap chain, no glyph rasterizer, no
 /// animation playback, and no capability at all (`caps: []`). It is arithmetic over rectangles and

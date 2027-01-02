@@ -1,0 +1,164 @@
+/// The renderer lifecycle: which backend draws, how big the surface is, and whether a frame is owed.
+///
+/// This is a pure lifecycle, not a backend: it holds no pixels, no window and no swapchain, and it
+/// draws nothing. What it owns is the decision a shell makes once per frame — "is there anything to
+/// draw, and may this frame be shown" — stated as values so a test can drive it without a display.
+///
+/// The supported backend is the CPU reference backend (`Backend.Reference`, and `Backend.Flat` on
+/// the same path with flat effects). `Backend.Gpu` is a label with no backend behind it yet: `init`
+/// refuses it rather than constructing a renderer that cannot present.
+///
+/// Surface loss and recovery are honest here because there is nothing to lose: the CPU backend has
+/// no swapchain, so there is no loss event to deliver and no surface to recreate. What can happen is
+/// an expose — the host discarded the window's contents — or a resize, and both are answered the same
+/// way: mark the frame dirty and repaint it. `expose` is the repaint-on-expose half of that;
+/// `resize` is the other. A caller that wants a loss event is asking for a GPU concept this backend
+/// does not have, and inventing one would be a lie the shell would then have to handle.
+namespace bloodflow.render;
+
+/// A renderer that is open: its backend, its logical size, its scale, and the last frame it showed.
+pub struct Renderer {
+    /// Which backend draws: the CPU reference backend, or the same path with flat effects.
+    pub backend: Backend,
+    /// The window's width in logical pixels.
+    pub width: u64,
+    /// The window's height in logical pixels.
+    pub height: u64,
+    /// The display scale in thousandths: 1000 is nominal, 2000 is twice the pixels.
+    pub scale_permille: u64,
+    /// Whether the renderer is closed: nothing further is shown after this is set.
+    pub closed: bool,
+    /// Whether a frame is owed: a first frame, a resize, or an expose set this.
+    pub dirty: bool,
+    /// How many frames have been shown.
+    pub frames: u64,
+    /// The last frame shown, which the next frame is compared against for damage.
+    priv last: Vec<Paint>,
+}
+
+/// Opens a renderer on `backend` for a window `width` by `height` logical pixels at
+/// `scale_permille` thousandths.
+///
+/// Refused — `None` — when the backend is `Gpu`, which has no backend behind it, and when the size
+/// is zero, which is not a window. A scale of zero is nominal scale: a caller that has no display
+/// yet asks for one.
+pub fn Renderer.init(
+    backend: Backend,
+    width: u64,
+    height: u64,
+    scale_permille: u64,
+) -> Option<Renderer> {
+    if backend is .Gpu || width == 0u64 || height == 0u64 {
+        return .None
+    }
+    .Some(Renderer {
+        backend: backend,
+        width: width,
+        height: height,
+        scale_permille: if scale_permille == 0u64 { 1000u64 } else { scale_permille },
+        closed: false,
+        dirty: true,
+        frames: 0u64,
+        last: Vec.new(),
+    })
+}
+
+/// The effects `r`'s backend is given.
+pub fn Renderer.effects(r: Renderer) -> Effects {
+    Effects.of(r.backend)
+}
+
+/// Whether `r` is closed.
+pub fn Renderer.is_closed(r: Renderer) -> bool {
+    r.closed
+}
+
+/// The physical pixels the surface is allocated as: the logical size at the renderer's scale.
+///
+/// Half a pixel rounds up, the same rule `bloodflow.window.Display.physical_px` uses: a one-pixel
+/// hairline stays one pixel wide at 1.5x instead of rounding away.
+pub fn Renderer.pixel_size(r: Renderer) -> Area {
+    Area.of(0u64, 0u64, physical_px(r.width, r.scale_permille),
+        physical_px(r.height, r.scale_permille))
+}
+
+/// `px` logical pixels at `permille`, rounded to the nearest physical pixel, half up.
+priv fn physical_px(px: u64, permille: u64) -> u64 {
+    (px * permille + 500u64) / 1000u64
+}
+
+/// The window changed size: the logical size moves, and a frame is owed.
+///
+/// A resize to the size the renderer already has is not a resize, and a resize after shutdown is
+/// refused silently, as is a resize to a zero size: a closed renderer has no surface to resize, and
+/// a zero size is not a window.
+pub fn Renderer.resize(mut r: Renderer, width: u64, height: u64) {
+    if r.closed || width == 0u64 || height == 0u64 {
+        return
+    }
+    if r.width != width || r.height != height {
+        r.width = width
+        r.height = height
+        r.dirty = true
+    }
+}
+
+/// The host discarded the window's contents: the next frame repaints, even if nothing changed.
+///
+/// This is the whole of surface recovery on this backend. There is no swapchain to lose and no
+/// surface to recreate, so an expose is not an event with a payload — it is a dirty flag.
+pub fn Renderer.expose(mut r: Renderer) {
+    if !r.closed {
+        r.dirty = true
+    }
+}
+
+/// The damage between the last frame this renderer showed and `paints`.
+///
+/// The first frame is whole damage: there is no previous frame to differ from.
+pub fn Renderer.damage_since(r: Renderer, paints: Vec<Paint>) -> Damage {
+    Damage.between(r.last, paints)
+}
+
+/// Whether presenting `paints` would change anything on screen.
+///
+/// A closed renderer never needs a repaint: nothing it is shown will be drawn. Otherwise a frame
+/// is owed when the renderer is dirty — a first frame, a resize, an expose — or when the damage
+/// between the last frame and this one is anything at all.
+pub fn Renderer.needs_repaint(r: Renderer, paints: Vec<Paint>) -> bool {
+    if r.closed {
+        return false
+    }
+    if r.dirty {
+        return true
+    }
+    let d: Damage = Damage.between(r.last, paints)
+    Damage.is_full(d) || Damage.count(d) > 0u64
+}
+
+/// Shows `paints` as the next frame, and remembers it as the frame to compare the next one against.
+///
+/// The frame is moved in, not borrowed: the renderer owns the comparison frame, so the caller
+/// gives it up. Returns whether the frame was shown. After shutdown it is refused — `false`, and
+/// the frame is not recorded — because a closed renderer has released its surface and there is
+/// nowhere to put it.
+pub fn Renderer.present(mut r: Renderer, move paints: Vec<Paint>) -> bool {
+    if r.closed {
+        return false
+    }
+    r.last = paints
+    r.dirty = false
+    r.frames = r.frames + 1u64
+    true
+}
+
+/// Closes the renderer: no further frame is shown, and the stored frame is released.
+///
+/// The frame count is kept — how many frames a renderer showed is a fact about its life, not
+/// something shutdown erases — but the pixels are not: holding a frame after closing is holding a
+/// surface after releasing it.
+pub fn Renderer.shutdown(mut r: Renderer) {
+    r.closed = true
+    r.dirty = false
+    r.last = Vec.new()
+}

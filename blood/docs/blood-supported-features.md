@@ -84,8 +84,9 @@ is a value the code returns rather than a silent failure.
   row with speed and ETA as `Option` (absent unless measured), case-insensitive search, the section
   filter, four sorts, three window classes with the minimum size, and the loading / empty / no-results
   / error / content rule with its copy.
-- No window, no renderer, no FFI, no screenshot, and no fabricated statistic. See
-  `phase2-desktop-ui.md`.
+- A window, opened on Linux under X11 and presented with the CPU reference backend (`bloodflow.shell`,
+  Phase 2.48): the live screen, click-to-activate sidebar, rows, search focus, dialog and menu, and
+  damage-gated repaint on resize and expose. See `phase2-rendering-design-system.md`.
 
 ### Rendering (Phase 2.46)
 
@@ -98,7 +99,8 @@ is a value the code returns rather than a silent failure.
   progress, status dot, button, details panel, dialog and menu — drawn from the layout and the tokens,
   with no hard-coded size or colour, and every one tested for the case it gets wrong (a zero-sized
   area draws nothing; a row of unknown length draws no percentage; a focused control grows a ring
-  rather than moving).
+  rather than moving). Phase 2.48 adds four more — tabs, tooltip, search field and text input — with
+  hit-test geometry helpers that share each emitter's arithmetic.
 - A **CPU reference backend** (`bloodflow.raster`) that evaluates a paint list into an RGB image as a pure
   function, with integer source-over compositing and 4×4 corner coverage, and a **PNG encoder** written
   against `std.bytes` — signature, `IHDR`, one stored-deflate `IDAT`, `IEND`, CRC-32 and Adler-32.
@@ -116,11 +118,12 @@ is a value the code returns rather than a silent failure.
   exchanges into the same destination are not coordinated beyond the overwrite policy and the
   partial-file rules.
 - **Torrents, magnet links, multi-source downloads.** Out of scope for every Blood phase.
-- **A window, a GPU renderer, a font, or an animation player.** Phase 2.46 renders frames on the CPU
-  with no blur, no shadow and no glyphs; the text in a plate is a greeked bar. Nothing in the workspace
-  opens a window or presents a frame to a screen.
-- **A user interface.** No native desktop UI has been started in Blood; the Rust application is
-  untouched and separate.
+- **A GPU renderer, a font, or an animation player.** Phase 2.46 renders frames on the CPU
+  with no blur, no shadow and no glyphs; the text in a plate is a greeked bar. Phase 2.48 opens a
+  real window on Linux under X11 and presents those frames to it, and repaints on damage — but
+  there is still no GPU backend, no glyph, and no frame clock.
+- **A user interface on Windows or macOS.** The shell is a native desktop UI on Linux/X11; the
+  Win32 and Cocoa adapters do not exist, and the shell builds but cannot open a window there.
 - **Automatic retry.** A failure returns a failure and, where useful, a record. When to try again is
   the caller's decision.
 - **Resume across a process restart.** The record is on disk and is read back by tests, but no test

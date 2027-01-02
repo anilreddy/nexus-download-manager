@@ -29,8 +29,10 @@ pub fn Brand.deep_crimson() -> Color {
 
 /// The bright red: `#F04452`. Used where a red has to be seen *on dark*, which is why it is the dark
 /// appearance's focus ring and the highlight a glass surface picks up — and why the light appearance
-/// does not use it: `#F04452` on white measures 3.71:1 and on the light canvas 3.50:1, both under the
-/// 4.5:1 floor for text.
+/// does not use it as a focus ring: `#F04452` on white measures 3.71:1 and on the light canvas 3.50:1,
+/// both under the 4.5:1 floor for text. It is also the `Danger` role in both appearances, where the
+/// same measurement is why a failed download is a mark — a dot, a fill — and never text in the light
+/// appearance: 3.57:1 on the light surface, 5.00:1 on the dark surface.
 pub fn Brand.bright_red() -> Color {
     Color.rgb(240u8, 68u8, 82u8)
 }

@@ -1,14 +1,21 @@
 /// The components the BloodFlow window is made of, each one a function from a model to a paint list.
 ///
-/// There are eleven, and the list is closed on purpose: a window shell, a sidebar, a navigation item, a
+/// There are fifteen, and the list is closed on purpose: a window shell, a sidebar, a navigation item, a
 /// toolbar, a primary/secondary button, an icon button, a download row, a progress indicator, a detail
-/// panel, a dialog and a menu, plus the status dot they all share. Every one draws through roles, so the
-/// same call produces the light appearance and the dark one, and every one is composed of the same four
-/// glass layers, so depth is a decision made once in `glass.blood` and not re-litigated per component.
+/// panel, a dialog and a menu, plus the status dot they all share — and the four controls a shell needs
+/// beyond them: a tab strip, a tooltip, a search field and a text input. Every one draws through roles,
+/// so the same call produces the light appearance and the dark one, and every one is composed of the same
+/// four glass layers, so depth is a decision made once in `glass.blood` and not re-litigated per component.
 ///
 /// Geometry comes from `bloodflow.ui.Layout` and from the design tokens. Nothing here hard-codes a window
 /// size, a colour or a font: a component is told what area it owns and paints inside it, which is what
 /// makes the window resizable and the 2x render identical to the 1x one in layout.
+///
+/// The interactive components also publish the area they paint — `nav_item_area`, `tab_area`,
+/// `toolbar_action_area`, `toolbar_search_area`, `row_area`, `dialog_primary_area` and the rest — computed
+/// from the same inputs the emitter uses, so the shell hit-tests what was actually drawn rather than a
+/// second guess at it. Where an emitter already computed such an area inline, it now calls the helper:
+/// one arithmetic, used twice, cannot drift.
 namespace bloodflow.render;
 
 /// What one frame is showing: the layout, the selection, the rows, and what is in front of the window.
@@ -33,6 +40,22 @@ pub struct View {
     pub menu: bool,
     /// What the backend can spend on depth.
     pub effects: Effects,
+    /// The sidebar item the pointer is over, by its index in `Section.sidebar`, if any.
+    ///
+    /// The shell sets this from pointer motion; the platform delivers no motion events yet, so it
+    /// is `None` in the live window and the hover wash is exercised by tests until the event stream
+    /// carries motion. A hovered item paints the same surface wash an unselected item paints when
+    /// hot, and never the selection wash: hovering is not selecting.
+    pub hover_nav: Option<u64>,
+    /// The row the pointer is over, by its download id, if any. Same live limitation as
+    /// `hover_nav`: set from pointer motion, `None` until the platform delivers it.
+    pub hover_row: Option<u64>,
+    /// Whether the search field holds keyboard focus. The shell sets this from clicks and Tab; the
+    /// field draws its focus ring while it is set.
+    pub focus_search: bool,
+    /// The toolbar action button's state: rest, hover, press, focus, or disabled, as the shell
+    /// reports it. Rest is the frame the window opens with.
+    pub action: Control,
 }
 
 /// A control's interaction state, as the four states a paint list can show.
@@ -76,10 +99,11 @@ pub fn window(mut out: Vec<Paint>, v: View) {
     let e: Effects = v.effects
     glass(mut out, Area.of(0u64, 0u64, l.width, l.height), .Canvas, e)
     title_bar(mut out, l)
-    sidebar(mut out, l, v.section, v.counts, e)
+    sidebar(mut out, l, v.section, v.counts, v.hover_nav, e)
+    toolbar(mut out, v)
     // The rows are consumed here and nowhere else: one owner, one pass, no second borrow of a model
     // that is already being drawn.
-    content(mut out, l, v.screen, v.rows, v.selected, v.details, e)
+    content(mut out, l, v.screen, v.rows, v.selected, v.details, v.hover_row, e)
     if v.dialog {
         dialog(mut out, l, e)
     }
@@ -108,11 +132,16 @@ pub fn title_bar(mut out: Vec<Paint>, l: bloodflow.ui.Layout) {
 
 /// The sidebar: the rail or the labelled panel, its items, their badges, and the settings entry below a
 /// rule. Which of the two it is has already been decided by the layout, so this function only obeys it.
+///
+/// `hover_nav` is the index of the item the pointer is over, if any: that item paints hot, the same
+/// wash an unselected item paints on hover. `None` paints every item at rest, which is the frame the
+/// window opens with and the frame the live window holds while the platform delivers no motion.
 pub fn sidebar(
     mut out: Vec<Paint>,
     l: bloodflow.ui.Layout,
     section: bloodflow.ui.Section,
     counts: bloodflow.ui.Counts,
+    hover_nav: Option<u64>,
     e: Effects,
 ) {
     let top: u64 = bloodflow.ui.TITLE_BAR_HEIGHT
@@ -136,8 +165,12 @@ pub fn sidebar(
             y = y + bloodflow.ui.SPACE_SM
         }
         if y + item_h <= l.height {
-            let item = Area.of(pad, y, width, item_h)
-            nav_item(mut out, item, l.sidebar_labels, item_section == section, false,
+            let item = nav_item_area(l, i)
+            let hot: bool = match hover_nav {
+                .Some(at) => at == i,
+                .None => false,
+            }
+            nav_item(mut out, item, l.sidebar_labels, item_section == section, hot,
                 bloodflow.ui.Navigation.badge(nav, item_section), e)
         }
         y = y + item_h + 2u64
@@ -206,6 +239,34 @@ pub fn nav_item(
     }
 }
 
+/// The area of sidebar item `index`, in the order `Section.sidebar` lists them.
+///
+/// This is the same walk `sidebar` makes — the same padding, the same item height, the same rule
+/// before Settings — so the area the shell hit-tests is the area the sidebar painted, not a second
+/// guess at it. An index past the last section is an empty area: there is nothing there to hit. The
+/// sidebar only paints an item that fits in the window, so a hit outside the window is the caller's
+/// to discard, not this function's to hide.
+pub fn nav_item_area(l: bloodflow.ui.Layout, index: u64) -> Area {
+    let top: u64 = bloodflow.ui.TITLE_BAR_HEIGHT
+    let pad: u64 = bloodflow.ui.SPACE_SM
+    let item_h: u64 = bloodflow.ui.NAV_ITEM_HEIGHT
+    let width: u64 = if l.sidebar_width > pad * 2u64 { l.sidebar_width - pad * 2u64 } else { l.sidebar_width }
+    let sections: Vec<bloodflow.ui.Section> = bloodflow.ui.Section.sidebar()
+    let y: u64 = top + pad
+    let i: u64 = 0u64
+    while i < sections.len() {
+        if sections[i] is .Settings && y + item_h < l.height {
+            y = y + bloodflow.ui.SPACE_SM
+        }
+        if i == index {
+            return Area.of(pad, y, width, item_h)
+        }
+        y = y + item_h + 2u64
+        i = i + 1u64
+    }
+    Area.of(0u64, 0u64, 0u64, 0u64)
+}
+
 /// The toolbar: the section's title on the left, the search field and the primary action on the right.
 ///
 /// Both right-hand controls are dropped rather than crushed when the window is too narrow for them,
@@ -227,34 +288,81 @@ pub fn toolbar(mut out: Vec<Paint>, v: View) {
         let title = Area.of(bar.x + pad, bar.y + (height - line) / 2u64, 320u64, line)
         text(mut out, title, .Display, bloodflow.ui.Role.TextPrimary)
     }
-    let action_w: u64 = 104u64
-    let action_h: u64 = bloodflow.ui.CONTROL_HEIGHT
-    let field_w: u64 = 220u64
-    let room: u64 = pad * 3u64 + action_w + bloodflow.ui.SPACE_MD + field_w
-    if bar.width > room {
-        let add = Area.of(Area.right(bar) - pad - action_w, bar.y + (height - action_h) / 2u64,
-            action_w, action_h)
-        button(mut out, add, true, Control.rest(), v.effects)
-        if l.search_visible {
-            let field_h: u64 = bloodflow.ui.FIELD_HEIGHT
-            let field = Area.of(add.x - bloodflow.ui.SPACE_MD - field_w, bar.y + (height - field_h) / 2u64,
-                field_w, field_h)
-            glass(mut out, field, .Raised, v.effects)
+    let add: Area = toolbar_action_area(l)
+    if !Area.is_empty(add) {
+        button(mut out, add, true, v.action, v.effects)
+        let field: Area = toolbar_search_area(l)
+        if !Area.is_empty(field) {
+            // The focus ring is the button's idiom: a Focus fill behind the face, inset by the
+            // ring. Unfocused, the face is the field itself, so the frame is unchanged.
+            let face: Area = if v.focus_search {
+                fill(mut out, field, bloodflow.ui.RADIUS_SM + bloodflow.ui.FOCUS_RING,
+                    bloodflow.ui.Role.Focus)
+                Area.inset(field, bloodflow.ui.FOCUS_RING)
+            } else {
+                field
+            }
+            glass(mut out, face, .Raised, v.effects)
             let line_h: u64 = bloodflow.ui.TextStyle.line_height(.Body)
-            if field.width > bloodflow.ui.SPACE_LG * 2u64 && field.height > line_h {
-                let placeholder = Area.of(field.x + bloodflow.ui.SPACE_MD,
-                    field.y + (field.height - line_h) / 2u64,
-                    field.width - bloodflow.ui.SPACE_LG * 2u64, line_h)
+            if face.width > bloodflow.ui.SPACE_LG * 2u64 && face.height > line_h {
+                let placeholder = Area.of(face.x + bloodflow.ui.SPACE_MD,
+                    face.y + (face.height - line_h) / 2u64,
+                    face.width - bloodflow.ui.SPACE_LG * 2u64, line_h)
                 text(mut out, placeholder, .Body, bloodflow.ui.Role.TextTertiary)
             }
         }
     }
 }
 
+/// The area of the toolbar's primary action: the right-hand button, dropped when the window is too
+/// narrow for it rather than crushed.
+///
+/// This is the arithmetic `toolbar` paints with, so the button the shell hit-tests is the button
+/// that was drawn. An empty area is the answer when the action was dropped: there is nothing there
+/// to hit.
+pub fn toolbar_action_area(l: bloodflow.ui.Layout) -> Area {
+    let top: u64 = bloodflow.ui.TITLE_BAR_HEIGHT
+    let height: u64 = bloodflow.ui.TOOLBAR_HEIGHT
+    let content_width: u64 = bloodflow.ui.Layout.content_width(l)
+    if content_width == 0u64 {
+        return Area.of(0u64, 0u64, 0u64, 0u64)
+    }
+    let bar = Area.of(l.sidebar_width, top, content_width, height)
+    let pad: u64 = l.content_padding
+    let action_w: u64 = 104u64
+    let action_h: u64 = bloodflow.ui.CONTROL_HEIGHT
+    let field_w: u64 = 220u64
+    let room: u64 = pad * 3u64 + action_w + bloodflow.ui.SPACE_MD + field_w
+    if bar.width <= room {
+        return Area.of(0u64, 0u64, 0u64, 0u64)
+    }
+    Area.of(Area.right(bar) - pad - action_w, bar.y + (height - action_h) / 2u64, action_w, action_h)
+}
+
+/// The area of the toolbar's search field: left of the primary action, dropped with it and when the
+/// layout hides search.
+///
+/// The field itself is painted inline by `toolbar`, not by `search_field`: the toolbar's field has
+/// no magnifier square, and giving it one would change the plates. This helper describes the field
+/// that is actually there.
+pub fn toolbar_search_area(l: bloodflow.ui.Layout) -> Area {
+    let action: Area = toolbar_action_area(l)
+    if Area.is_empty(action) || !l.search_visible {
+        return Area.of(0u64, 0u64, 0u64, 0u64)
+    }
+    let field_w: u64 = 220u64
+    let field_h: u64 = bloodflow.ui.FIELD_HEIGHT
+    let top: u64 = bloodflow.ui.TITLE_BAR_HEIGHT
+    let height: u64 = bloodflow.ui.TOOLBAR_HEIGHT
+    Area.of(action.x - bloodflow.ui.SPACE_MD - field_w, top + (height - field_h) / 2u64,
+        field_w, field_h)
+}
+
 /// The content pane: the list when there is one, a placeholder when there is not.
 ///
 /// The list is clipped to the pane, so a row that overflows is cut by the backend rather than drawn over
-/// the window's edge, and only the rows that fit are emitted.
+/// the window's edge, and only the rows that fit are emitted. `hover_row` is the download id the pointer
+/// is over, if any: that row paints the hover wash, and never the selection wash.
 pub fn content(
     mut out: Vec<Paint>,
     l: bloodflow.ui.Layout,
@@ -262,6 +370,7 @@ pub fn content(
     rows: Vec<bloodflow.ui.Row>,
     selected: Option<u64>,
     details: bool,
+    hover_row: Option<u64>,
     e: Effects,
 ) {
     let top: u64 = bloodflow.ui.TITLE_BAR_HEIGHT + bloodflow.ui.TOOLBAR_HEIGHT
@@ -280,8 +389,12 @@ pub fn content(
         clip(mut out, pane)
         let i: u64 = 0u64
         while i < rows.len() && i < l.visible_rows {
-            let area = Area.of(pane.x, pane.y + i * l.row_height, pane.width, l.row_height)
-            download_row(mut out, area, rows[i], is_selected(selected, rows[i].id), l, e)
+            let area = row_area(l, i, details)
+            let hot: bool = match hover_row {
+                .Some(id) => id == rows[i].id,
+                .None => false,
+            }
+            download_row(mut out, area, rows[i], is_selected(selected, rows[i].id), hot, l, e)
             i = i + 1u64
         }
         clip(mut out, Area.of(0u64, 0u64, l.width, l.height))
@@ -301,6 +414,19 @@ pub fn content(
             detail_panel(mut out, panel, false, empty_row(), e)
         }
     }
+}
+
+/// The area of row `index` in the list pane: the pane `content` takes after the details panel has
+/// had its share, so the area the shell hit-tests is the area the row was painted in.
+pub fn row_area(l: bloodflow.ui.Layout, index: u64, details: bool) -> Area {
+    let top: u64 = bloodflow.ui.TITLE_BAR_HEIGHT + bloodflow.ui.TOOLBAR_HEIGHT
+    let width: u64 = bloodflow.ui.Layout.content_width(l)
+    if width == 0u64 || l.height <= top {
+        return Area.of(0u64, 0u64, 0u64, 0u64)
+    }
+    let panel: Area = details_area(l)
+    let list_width: u64 = if details && width > panel.width { width - panel.width } else { width }
+    Area.of(l.sidebar_width, top + index * l.row_height, list_width, l.row_height)
 }
 
 /// A placeholder: one lifted card, centred, with a line of explanation in it.
@@ -328,11 +454,15 @@ pub fn placeholder(mut out: Vec<Paint>, pane: Area, l: bloodflow.ui.Layout, e: E
 ///
 /// An unknown size draws the track with no fill. That is not a missing feature: a percentage invented
 /// for a response that never stated its length is exactly the fabrication this project refuses.
+///
+/// A hovered row paints the surface wash; a selected row paints the accent tint, and selection wins
+/// over hover — hovering is not selecting.
 pub fn download_row(
     mut out: Vec<Paint>,
     area: Area,
     row: bloodflow.ui.Row,
     selected: bool,
+    hot: bool,
     l: bloodflow.ui.Layout,
     e: Effects,
 ) {
@@ -341,6 +471,8 @@ pub fn download_row(
     }
     if selected {
         fill(mut out, area, 0u64, bloodflow.ui.Role.AccentTint)
+    } else if hot {
+        fill(mut out, area, 0u64, bloodflow.ui.Role.SurfaceRaised)
     }
     fill(mut out, Area.of(area.x, area.y + area.height - 1u64, area.width, 1u64), 0u64,
         bloodflow.ui.Role.Border)
@@ -534,14 +666,13 @@ pub fn detail_panel(mut out: Vec<Paint>, area: Area, has: bool, row: bloodflow.u
 pub fn dialog(mut out: Vec<Paint>, l: bloodflow.ui.Layout, e: Effects) {
     let screen = Area.of(0u64, 0u64, l.width, l.height)
     fill_alpha(mut out, screen, 0u64, bloodflow.ui.Role.Canvas, 620u64)
-    let pad: u64 = bloodflow.ui.SPACE_XL
-    let width: u64 = if l.width > 640u64 { 560u64 } else { l.width - bloodflow.ui.SPACE_3XL }
-    let height: u64 = if l.height > 420u64 { 260u64 } else { l.height / 2u64 }
-    if width == 0u64 || height == 0u64 || width > l.width || height > l.height {
+    let card: Area = dialog_card_area(l)
+    if Area.is_empty(card) {
         return
     }
-    let card = Area.of((l.width - width) / 2u64, (l.height - height) / 2u64, width, height)
     glass(mut out, card, .Overlay, e)
+    let pad: u64 = bloodflow.ui.SPACE_XL
+    let width: u64 = card.width
     let title_h: u64 = bloodflow.ui.TextStyle.line_height(.Title)
     let body: u64 = bloodflow.ui.TextStyle.line_height(.Body)
     if card.height > pad * 2u64 + title_h + body * 2u64 + bloodflow.ui.CONTROL_HEIGHT {
@@ -551,14 +682,47 @@ pub fn dialog(mut out: Vec<Paint>, l: bloodflow.ui.Layout, e: Effects) {
             width - pad * 2u64, body), .Body, bloodflow.ui.Role.TextSecondary)
         text(mut out, Area.of(card.x + pad, card.y + pad + title_h + bloodflow.ui.SPACE_SM + body,
             width - pad * 2u64, body), .Body, bloodflow.ui.Role.TextSecondary)
-        let action_w: u64 = 104u64
-        let action_h: u64 = bloodflow.ui.CONTROL_HEIGHT
-        let y: u64 = Area.bottom(card) - pad - action_h
-        let primary_x: u64 = Area.right(card) - pad - action_w
-        button(mut out, Area.of(primary_x, y, action_w, action_h), true, Control.hover(), e)
-        button(mut out, Area.of(primary_x - bloodflow.ui.SPACE_MD - action_w, y, action_w, action_h),
-            false, Control.rest(), e)
+        button(mut out, dialog_primary_area(l), true, Control.hover(), e)
+        button(mut out, dialog_secondary_area(l), false, Control.rest(), e)
     }
+}
+
+/// The area of the dialog's card: centred, 560 by 260 on a window that fits it, half the window
+/// when it does not.
+///
+/// Empty when the window is too small for a card at all, which is the same guard `dialog` used
+/// inline: the scrim is still drawn, the card is not.
+pub fn dialog_card_area(l: bloodflow.ui.Layout) -> Area {
+    let width: u64 = if l.width > 640u64 { 560u64 } else { l.width - bloodflow.ui.SPACE_3XL }
+    let height: u64 = if l.height > 420u64 { 260u64 } else { l.height / 2u64 }
+    if width == 0u64 || height == 0u64 || width > l.width || height > l.height {
+        return Area.of(0u64, 0u64, 0u64, 0u64)
+    }
+    Area.of((l.width - width) / 2u64, (l.height - height) / 2u64, width, height)
+}
+
+/// The area of the dialog's primary button: the right-hand button at the card's foot.
+pub fn dialog_primary_area(l: bloodflow.ui.Layout) -> Area {
+    let card: Area = dialog_card_area(l)
+    if Area.is_empty(card) {
+        return card
+    }
+    let pad: u64 = bloodflow.ui.SPACE_XL
+    let action_w: u64 = 104u64
+    let action_h: u64 = bloodflow.ui.CONTROL_HEIGHT
+    Area.of(Area.right(card) - pad - action_w, Area.bottom(card) - pad - action_h, action_w,
+        action_h)
+}
+
+/// The area of the dialog's secondary button: left of the primary one, with the design's gap between
+/// them.
+pub fn dialog_secondary_area(l: bloodflow.ui.Layout) -> Area {
+    let primary: Area = dialog_primary_area(l)
+    if Area.is_empty(primary) {
+        return primary
+    }
+    let action_w: u64 = 104u64
+    Area.of(primary.x - bloodflow.ui.SPACE_MD - action_w, primary.y, action_w, primary.height)
 }
 
 /// A menu anchored under a rectangle: a glass card, three items, and the separator that closes the group.
@@ -587,6 +751,214 @@ pub fn menu(mut out: Vec<Paint>, anchor: Area, e: Effects) {
             text(mut out, item, .Label, role)
         }
         i = i + 1u64
+    }
+}
+
+/// A tab strip: one tab per section of the strip, the selected tab filled and underlined, the rest
+/// quiet text, and a hairline under the whole strip.
+///
+/// The tabs share the strip equally. A text run carries no string, so a tab cannot be measured from
+/// its label; equal widths keep the strip deterministic and keep `tab_area` — the hit test — the
+/// same arithmetic as the painting. A selection past the last tab selects nothing rather than
+/// inventing one.
+pub fn tabs(mut out: Vec<Paint>, area: Area, count: u64, selected: u64, c: Control, e: Effects) {
+    if Area.is_empty(area) || count == 0u64 {
+        return
+    }
+    let ring: u64 = bloodflow.ui.FOCUS_RING
+    let i: u64 = 0u64
+    while i < count {
+        let tab: Area = tab_area(area, i, count)
+        if !Area.is_empty(tab) {
+            if c.focused && i == selected {
+                fill(mut out, tab, bloodflow.ui.RADIUS_SM + ring, bloodflow.ui.Role.Focus)
+                let face: Area = Area.inset(tab, ring)
+                if !Area.is_empty(face) {
+                    tab_face(mut out, face, true)
+                }
+            } else {
+                tab_face(mut out, tab, i == selected)
+            }
+        }
+        i = i + 1u64
+    }
+    fill(mut out, Area.of(area.x, Area.bottom(area) - 1u64, area.width, 1u64), 0u64,
+        bloodflow.ui.Role.Border)
+}
+
+/// One tab's own painting: the wash and the accent underline when selected, and the label either way.
+priv fn tab_face(mut out: Vec<Paint>, tab: Area, selected: bool) {
+    if Area.is_empty(tab) {
+        return
+    }
+    if selected {
+        fill(mut out, tab, bloodflow.ui.RADIUS_SM, bloodflow.ui.Role.AccentTint)
+        fill(mut out, Area.of(tab.x, Area.bottom(tab) - 2u64, tab.width, 2u64), 0u64,
+            bloodflow.ui.Role.Accent)
+    }
+    let line: u64 = bloodflow.ui.TextStyle.line_height(.Label)
+    if tab.height > line && tab.width > bloodflow.ui.SPACE_LG * 2u64 {
+        let label = Area.of(tab.x + bloodflow.ui.SPACE_LG, tab.y + (tab.height - line) / 2u64,
+            tab.width - bloodflow.ui.SPACE_LG * 2u64, line)
+        let role: bloodflow.ui.Role = if selected { bloodflow.ui.Role.TextPrimary } else {
+            bloodflow.ui.Role.TextSecondary
+        }
+        text(mut out, label, .Label, role)
+    }
+}
+
+/// The area of tab `index` in a strip `area` holding `count` equal tabs.
+///
+/// The last tab takes the remainder, so the strip is covered exactly however its width divides.
+/// `tabs` paints this area, and the shell hit-tests it: one function, no second arithmetic. An
+/// index past the last tab is an empty area.
+pub fn tab_area(area: Area, index: u64, count: u64) -> Area {
+    if count == 0u64 || index >= count {
+        return Area.of(0u64, 0u64, 0u64, 0u64)
+    }
+    let each: u64 = area.width / count
+    let x: u64 = area.x + index * each
+    let width: u64 = if index == count - 1u64 { Area.right(area) - x } else { each }
+    Area.of(x, area.y, width, area.height)
+}
+
+/// A tooltip: a raised bubble anchored to `anchor`, with one line of caption text in it.
+///
+/// The bubble sits above the anchor when there is room for it and below it when there is not, so a
+/// tooltip for a control at the top of the window does not paint off the top of it. The bubble is
+/// left-aligned with the anchor: the caller is responsible for an anchor whose bubble fits, because
+/// this package knows no window width to clamp against.
+pub fn tooltip(mut out: Vec<Paint>, anchor: Area, width: u64, e: Effects) {
+    let bubble: Area = tooltip_area(anchor, width)
+    if Area.is_empty(bubble) {
+        return
+    }
+    glass(mut out, bubble, .Overlay, e)
+    let line: u64 = bloodflow.ui.TextStyle.line_height(.Caption)
+    let pad: u64 = bloodflow.ui.SPACE_SM
+    if bubble.width > pad * 2u64 && bubble.height > line {
+        text(mut out,
+            Area.of(bubble.x + pad, bubble.y + (bubble.height - line) / 2u64,
+                bubble.width - pad * 2u64, line),
+            .Caption, bloodflow.ui.Role.TextPrimary)
+    }
+}
+
+/// The area a tooltip bubble occupies for `anchor` and `width`: above the anchor when it fits,
+/// below it when it does not.
+pub fn tooltip_area(anchor: Area, width: u64) -> Area {
+    if width == 0u64 || Area.is_empty(anchor) {
+        return Area.of(0u64, 0u64, 0u64, 0u64)
+    }
+    let pad: u64 = bloodflow.ui.SPACE_SM
+    let height: u64 = bloodflow.ui.TextStyle.line_height(.Caption) + pad * 2u64
+    let gap: u64 = bloodflow.ui.SPACE_SM
+    let y: u64 = if anchor.y >= height + gap {
+        anchor.y - gap - height
+    } else {
+        Area.bottom(anchor) + gap
+    }
+    Area.of(anchor.x, y, width, height)
+}
+
+/// A search field: a raised glass field, a magnifier square at its leading edge, a placeholder when
+/// it is empty, and a focus ring when it holds the keyboard focus.
+///
+/// The magnifier is a square in the tertiary role, not a picture: this package draws glyphs as
+/// geometry, and the shell is what turns the square into a lens. A disabled field is dimmed with a
+/// canvas wash at 380/1000 — the same opacity the button dims at — rather than hidden.
+pub fn search_field(mut out: Vec<Paint>, area: Area, empty: bool, c: Control, e: Effects) {
+    if Area.is_empty(area) {
+        return
+    }
+    let radius: u64 = bloodflow.ui.RADIUS_MD
+    let ring: u64 = bloodflow.ui.FOCUS_RING
+    if c.focused {
+        fill(mut out, area, radius + ring, bloodflow.ui.Role.Focus)
+    }
+    let face: Area = if c.focused { Area.inset(area, ring) } else { area }
+    if Area.is_empty(face) {
+        return
+    }
+    glass(mut out, face, .Raised, e)
+    if c.disabled {
+        fill_alpha(mut out, face, radius, bloodflow.ui.Role.Canvas, 380u64)
+    }
+    let line: u64 = bloodflow.ui.TextStyle.line_height(.Body)
+    let icon: u64 = bloodflow.ui.ICON_SM
+    let pad: u64 = bloodflow.ui.SPACE_MD
+    if face.height > icon && face.width > pad * 2u64 + icon {
+        let mark = Area.of(face.x + pad, face.y + (face.height - icon) / 2u64, icon, icon)
+        fill(mut out, mark, icon / 4u64, bloodflow.ui.Role.TextTertiary)
+        let text_x: u64 = Area.right(mark) + bloodflow.ui.SPACE_SM
+        if face.height > line && Area.right(face) > text_x + pad {
+            let run = Area.of(text_x, face.y + (face.height - line) / 2u64,
+                Area.right(face) - text_x - pad, line)
+            if empty {
+                text(mut out, run, .Body, bloodflow.ui.Role.TextTertiary)
+            } else {
+                let role: bloodflow.ui.Role = if c.disabled { bloodflow.ui.Role.TextTertiary } else {
+                    bloodflow.ui.Role.TextPrimary
+                }
+                text(mut out, run, .Body, role)
+            }
+        }
+    }
+}
+
+/// A single-line text field: a raised glass field, an optional label run, a value run, and a caret
+/// when it holds the keyboard focus.
+///
+/// The label is painted where the caller puts it — above the field, in the caller's layout — because
+/// this package lays out fields, not forms. The caret is a two-unit accent bar at the start of the
+/// value: a text run carries no string, so there is no caret position to compute, and the start is
+/// the only honest place for it. A disabled field is dimmed the same way a search field is.
+pub fn text_input(
+    mut out: Vec<Paint>,
+    area: Area,
+    label: Option<Area>,
+    empty: bool,
+    c: Control,
+    e: Effects,
+) {
+    if Area.is_empty(area) {
+        return
+    }
+    match label {
+        .Some(run) => {
+            if !Area.is_empty(run) {
+                text(mut out, run, .Caption, bloodflow.ui.Role.TextSecondary)
+            }
+        }
+        .None => {}
+    }
+    let radius: u64 = bloodflow.ui.RADIUS_MD
+    let ring: u64 = bloodflow.ui.FOCUS_RING
+    if c.focused {
+        fill(mut out, area, radius + ring, bloodflow.ui.Role.Focus)
+    }
+    let face: Area = if c.focused { Area.inset(area, ring) } else { area }
+    if Area.is_empty(face) {
+        return
+    }
+    glass(mut out, face, .Raised, e)
+    if c.disabled {
+        fill_alpha(mut out, face, radius, bloodflow.ui.Role.Canvas, 380u64)
+    }
+    let line: u64 = bloodflow.ui.TextStyle.line_height(.Body)
+    let pad: u64 = bloodflow.ui.SPACE_MD
+    if face.height > line && face.width > pad * 2u64 {
+        let run = Area.of(face.x + pad, face.y + (face.height - line) / 2u64,
+            face.width - pad * 2u64, line)
+        if !empty {
+            let role: bloodflow.ui.Role = if c.disabled { bloodflow.ui.Role.TextTertiary } else {
+                bloodflow.ui.Role.TextPrimary
+            }
+            text(mut out, run, .Body, role)
+        }
+        if c.focused && !c.disabled {
+            fill(mut out, Area.of(run.x, run.y, 2u64, line), 0u64, bloodflow.ui.Role.Accent)
+        }
     }
 }
 

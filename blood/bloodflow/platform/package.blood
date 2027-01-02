@@ -59,6 +59,12 @@ Package {
                 "XDestroyWindow",
                 "XFreeGC",
                 "XCloseDisplay",
+                "XDefaultScreen",
+                "XDefaultDepth",
+                "XDefaultVisual",
+                "XCreateImage",
+                "XPutImage",
+                "XDestroyImage",
             ]
             linux: Link {
                 libs: ["X11"]

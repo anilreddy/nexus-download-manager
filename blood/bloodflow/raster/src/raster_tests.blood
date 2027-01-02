@@ -232,3 +232,23 @@ test "a write reports what it expected against what landed" {
     assert !Written.matches(Written { expected: 0u64, actual: 0u64 })
     assert Written.line(Written { expected: 9u64, actual: 9u64 }) == "png bytes=9 expected=9"
 }
+
+test "a frame converts to BGRX32 in blue, green, red, pad order" {
+    let theme: bloodflow.ui.Theme = bloodflow.ui.Theme.light()
+    let paints: Vec<bloodflow.render.Paint> = Vec.new()
+    bloodflow.render.fill(mut paints, bloodflow.render.Area.of(0u64, 0u64, 1u64, 1u64), 0u64,
+        bloodflow.ui.Role.Accent)
+    let img: Image = Image.of(paints, theme, 2u64, 1u64)
+    let bgrx: Vec<u8> = Image.to_bgrx32(img)
+    assert bgrx.len() == 8u64
+    // The accent pixel (0,0): blood red #D92D3E is (217, 45, 62), stored blue first.
+    assert bgrx[0u64] == 62u8
+    assert bgrx[1u64] == 45u8
+    assert bgrx[2u64] == 217u8
+    assert bgrx[3u64] == 0u8
+    // The canvas pixel (1,0): light canvas #F8F8FA is (248, 248, 250).
+    assert bgrx[4u64] == 250u8
+    assert bgrx[5u64] == 248u8
+    assert bgrx[6u64] == 248u8
+    assert bgrx[7u64] == 0u8
+}

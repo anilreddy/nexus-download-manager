@@ -169,19 +169,59 @@ test "tertiary text is quieter than body text, and still a mark that can be seen
     assert Color.contrast_permille(dark.text_tertiary, dark.surface) >= MARK_CONTRAST_FLOOR
 }
 
-test "a status colour is readable as text on the surface behind it" {
+test "the status roles are the brief's exact values, in both appearances" {
     let light: Theme = Theme.light()
     let dark: Theme = Theme.dark()
-    let marks: Vec<Role> = Vec.new()
-    marks.push(Role.Success)
-    marks.push(Role.Warning)
-    marks.push(Role.Danger)
-    for i in 0..marks.len() {
-        let in_light: u64 = Color.contrast_permille(Theme.role(light, marks[i]), light.surface)
-        let in_dark: u64 = Color.contrast_permille(Theme.role(dark, marks[i]), dark.surface)
-        assert in_light >= TEXT_CONTRAST_FLOOR
-        assert in_dark >= TEXT_CONTRAST_FLOOR
-    }
+    assert Color.hex_text(light.success) == "#28B77A"
+    assert Color.hex_text(dark.success) == "#28B77A"
+    assert Color.hex_text(light.warning) == "#E9A23B"
+    assert Color.hex_text(dark.warning) == "#E9A23B"
+    assert Color.hex_text(light.danger) == "#F04452"
+    assert Color.hex_text(dark.danger) == "#F04452"
+    // The danger value is the brand's bright red, not a second red invented for the role.
+    assert light.danger == Brand.bright_red()
+    assert dark.danger == Brand.bright_red()
+}
+
+test "the status roles are marks, and the measured ratios say where each one may be text" {
+    let light: Theme = Theme.light()
+    let dark: Theme = Theme.dark()
+    // In the dark appearance every status role clears the 4.5:1 text floor on the surface and the
+    // canvas, so status text may be drawn in them there.
+    assert Color.contrast_permille(dark.success, dark.surface) == 7466u64
+    assert Color.contrast_permille(dark.warning, dark.surface) == 8733u64
+    assert Color.contrast_permille(dark.danger, dark.surface) == 5000u64
+    assert Color.contrast_permille(dark.success, dark.canvas) == 8000u64
+    assert Color.contrast_permille(dark.warning, dark.canvas) == 9357u64
+    assert Color.contrast_permille(dark.danger, dark.canvas) == 5357u64
+    // Danger on the dark raised surface is the one dark pair under the text floor, at 4.41:1.
+    assert Color.contrast_permille(dark.danger, dark.surface_raised) == 4411u64
+    // In the light appearance none of the three clears the text floor, so none of them is text:
+    // they are dots and fills. Danger clears the 3:1 mark floor on every light surface; success
+    // and warning do not even clear that, and their meaning is carried by shape and position as
+    // well as colour.
+    assert Color.contrast_permille(light.danger, light.surface) == 3573u64
+    assert Color.contrast_permille(light.danger, light.canvas) == 3386u64
+    assert Color.contrast_permille(light.danger, light.surface_raised) == 3280u64
+    assert Color.contrast_permille(light.danger, light.surface) >= MARK_CONTRAST_FLOOR
+    assert Color.contrast_permille(light.success, light.surface) == 2392u64
+    assert Color.contrast_permille(light.warning, light.surface) == 2045u64
+    assert Color.contrast_permille(light.success, light.surface) < MARK_CONTRAST_FLOOR
+    assert Color.contrast_permille(light.warning, light.surface) < MARK_CONTRAST_FLOOR
+    // Text on a status fill is dark ink, never white: the light appearance's primary text and
+    // the dark appearance's canvas colour both clear the text floor on every status fill.
+    assert Color.contrast_permille(light.text_primary, light.success) == 7466u64
+    assert Color.contrast_permille(light.text_primary, light.warning) == 8733u64
+    assert Color.contrast_permille(light.text_primary, light.danger) == 5000u64
+    assert Color.contrast_permille(dark.canvas, dark.success) == 8000u64
+    assert Color.contrast_permille(dark.canvas, dark.warning) == 9357u64
+    assert Color.contrast_permille(dark.canvas, dark.danger) == 5357u64
+    assert Color.contrast_permille(light.text_primary, light.success) >= TEXT_CONTRAST_FLOOR
+    assert Color.contrast_permille(light.text_primary, light.warning) >= TEXT_CONTRAST_FLOOR
+    assert Color.contrast_permille(light.text_primary, light.danger) >= TEXT_CONTRAST_FLOOR
+    assert Color.contrast_permille(dark.canvas, dark.success) >= TEXT_CONTRAST_FLOOR
+    assert Color.contrast_permille(dark.canvas, dark.warning) >= TEXT_CONTRAST_FLOOR
+    assert Color.contrast_permille(dark.canvas, dark.danger) >= TEXT_CONTRAST_FLOOR
 }
 
 test "the accent can carry text, be seen as a control, and step twice under the pointer" {
@@ -227,13 +267,18 @@ test "a selected row is washed in the accent, not painted with it" {
     assert Color.contrast_permille(dark.text_primary, dark.accent_tint) >= TEXT_CONTRAST_FLOOR
 }
 
-test "the red is the same red in both appearances, and no status is another red" {
+test "the red is the same red in both appearances, and failure is the bright red" {
     let light: Theme = Theme.light()
     let dark: Theme = Theme.dark()
     assert light.accent == dark.accent
-    // Failure is a red, so it must be separable from the accent by lightness, not only by name.
-    assert Color.separation(light.danger, light.accent) > 100u64
-    assert Color.separation(dark.danger, dark.accent) > 100u64
+    // Failure is the bright red, in both appearances: a brand value, not a second red invented for
+    // the role. It is lighter than the accent by 89 thousandths of luma — under the old 100
+    // floor, which no longer holds now that the brief fixes the value — and that lightness is how
+    // "failed" stays separable from "pressable".
+    assert light.danger == Brand.bright_red()
+    assert dark.danger == Brand.bright_red()
+    assert Color.separation(light.danger, light.accent) == 89u64
+    assert Color.separation(dark.danger, dark.accent) == 89u64
     // Success is green and the accent is red: the channels say so, which a name cannot.
     assert light.success.g > light.success.r
     assert dark.success.g > dark.success.r

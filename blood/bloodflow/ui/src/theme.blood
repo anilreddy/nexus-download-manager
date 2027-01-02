@@ -68,10 +68,32 @@ pub enum Role {
     /// The accent drained to a wash: the background of a selected navigation row, and nothing else.
     AccentTint,
     /// A download that finished.
+    ///
+    /// The brief's value, `#28B77A`, in both appearances: a status colour that changes with the
+    /// appearance is two statuses. It is a mark role — a status dot, a progress fill — not a text
+    /// colour. Measured with the palette's own curve it is 2.39:1 on the light surface (2.27:1 on
+    /// the light canvas, 2.20:1 on the raised surface), below the 4.5:1 text floor and below the
+    /// 3:1 mark floor; in the dark appearance it is 7.47:1 on the surface (8.00:1 on the canvas,
+    /// 6.59:1 on the raised surface), above the text floor. Text on a success fill is dark ink —
+    /// the light appearance's primary text at 7.47:1, the dark appearance's canvas colour at
+    /// 8.00:1 — never white, which measures 2.39:1 on it.
     Success,
     /// A download that is paused, or a warning that is not yet a failure.
+    ///
+    /// The brief's value, `#E9A23B`, in both appearances, and a mark role for the same reason as
+    /// `Success`: 2.05:1 on the light surface (1.94:1 on the light canvas, 1.88:1 on the raised
+    /// surface), below both floors; 8.73:1 on the dark surface (9.36:1 on the canvas, 7.71:1 on
+    /// the raised surface), above the text floor. Text on a warning fill is dark ink — the light
+    /// appearance's primary text at 8.73:1, the dark appearance's canvas colour at 9.36:1.
     Warning,
     /// A download that failed.
+    ///
+    /// The brief's value, `#F04452`, in both appearances — the same value as `Brand.bright_red`
+    /// and the dark appearance's `Focus` role. A mark role: 3.57:1 on the light surface (3.39:1
+    /// on the light canvas, 3.28:1 on the raised surface), above the 3:1 mark floor and below the
+    /// 4.5:1 text floor; 5.00:1 on the dark surface (5.36:1 on the canvas, 4.41:1 on the raised
+    /// surface). Text on a danger fill is dark ink — the light appearance's primary text at
+    /// 5.00:1, the dark appearance's canvas colour at 5.36:1.
     Danger,
     /// The ring drawn around whatever holds keyboard focus.
     Focus,
@@ -195,9 +217,12 @@ pub const MARK_CONTRAST_FLOOR: u64 = 3000u64;
 ///
 /// Every value here was chosen against a number, not a mood: the phase report tabulates the WCAG ratio
 /// of each text role against each surface, and `theme_tests.blood` refuses a palette that drops below
-/// the floors above. Three tokens are deliberately **not** the values a brand sheet would hand over —
-/// secondary text, success and warning — because the sheet's versions measure below 4.5:1 on white and
-/// a download manager draws small text in all three.
+/// the floors above. One token is deliberately **not** the value a brand sheet would hand over —
+/// secondary text — because the sheet's version measures below 4.5:1 on white and a download manager
+/// draws small text in it. The three status roles are the opposite case: they are the brief's exact
+/// values (`#28B77A`, `#E9A23B`, `#F04452`), which measure below the 4.5:1 text floor on light
+/// surfaces, and are therefore mark roles — dots and fills, never text — with the measured ratios
+/// recorded at the role definitions and asserted in `theme_tests.blood`.
 pub fn Theme.light() -> Theme {
     Theme {
         appearance: Appearance.Light,
@@ -214,9 +239,9 @@ pub fn Theme.light() -> Theme {
         accent_hover: Color.rgb(193u8, 32u8, 47u8),
         accent_pressed: Color.rgb(169u8, 31u8, 53u8),
         accent_tint: Color.rgb(252u8, 235u8, 237u8),
-        success: Color.rgb(19u8, 116u8, 72u8),
-        warning: Color.rgb(156u8, 92u8, 19u8),
-        danger: Color.rgb(168u8, 14u8, 40u8),
+        success: Color.rgb(40u8, 183u8, 122u8),
+        warning: Color.rgb(233u8, 162u8, 59u8),
+        danger: Color.rgb(240u8, 68u8, 82u8),
         focus: Color.rgb(217u8, 45u8, 62u8),
     }
 }
@@ -226,7 +251,10 @@ pub fn Theme.light() -> Theme {
 ///
 /// The accent is the same value as the light theme's on purpose: a brand red that changes with the
 /// appearance is two brands. What changes is everything around it — the surfaces it sits on, the text
-/// that sits on it, and the tint behind a selection.
+/// that sits on it, and the tint behind a selection. The three status roles are the same values as the
+/// light theme's, also on purpose: the brief fixes them, and a status colour that changes with the
+/// appearance is two statuses. On dark surfaces all three clear the 4.5:1 text floor, which is why
+/// the dark appearance can draw status text in them where the light appearance may not.
 pub fn Theme.dark() -> Theme {
     Theme {
         appearance: Appearance.Dark,
@@ -243,9 +271,9 @@ pub fn Theme.dark() -> Theme {
         accent_hover: Color.rgb(193u8, 32u8, 47u8),
         accent_pressed: Color.rgb(169u8, 31u8, 53u8),
         accent_tint: Color.rgb(42u8, 26u8, 30u8),
-        success: Color.rgb(61u8, 214u8, 154u8),
-        warning: Color.rgb(245u8, 180u8, 76u8),
-        danger: Color.rgb(255u8, 139u8, 147u8),
+        success: Color.rgb(40u8, 183u8, 122u8),
+        warning: Color.rgb(233u8, 162u8, 59u8),
+        danger: Color.rgb(240u8, 68u8, 82u8),
         focus: Color.rgb(240u8, 68u8, 82u8),
     }
 }

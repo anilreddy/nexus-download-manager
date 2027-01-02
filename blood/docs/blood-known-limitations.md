@@ -82,10 +82,25 @@ The code is written against these, and the three OS jobs of `blood-ci.yml` run t
 
 ## 6. The interface
 
-- **No window.** Blood 0.0.30's native toolkit is a fetched `[ffi]` package (`ui`), and this workspace
-  has no fetched dependency, no `package.lock`, no FFI grant and no fetch step in CI; the hosted
-  runners have neither a GPU nor a display. `bloodflow.ui` therefore holds the design system and the state
-  model, and draws nothing (Phase 2.41, `phase2-desktop-ui.md`).
+- **A window, on Linux only.** Phase 2.48 opens a real window under X11 and presents the CPU
+  reference backend's frames to it with `XPutImage` (`bloodflow.shell`, `phase2-rendering-design-system.md`).
+  The fetched `[ffi]` UI package (`ui`) is still not adopted — no fetched dependency, no
+  `package.lock`, no GPU — and the Win32 and Cocoa adapters do not exist on disk, so the shell
+  builds on all three CI platforms but opens a window only on Linux. `bloodflow.ui` still holds
+  the design system and the state model, and draws nothing (Phase 2.41, `phase2-desktop-ui.md`).
+- **No live keyboard input.** The X11 adapter reports keys only as raw keycodes, with no key name
+  and no modifier state, so the implemented and tested keyboard dispatch (`Screen.key`: focus
+  order, typing, all thirteen shortcuts) has no production caller yet. The shell reports each key
+  as `shell: key=untranslated keycode=N` rather than guessing at it. Keysym translation is the
+  missing platform piece.
+- **No live hover or press.** The platform delivers no pointer-motion, button-release or wheel
+  events, so `Screen.hover` — implemented and tested — has no production caller yet, and a click
+  activates in one step. Hover and press visuals are computed and tested, and stay off live.
+- **No download engine in the shell.** Starting a queued download needs the engine, cancelling
+  one needs the filesystem capability to discard staging files, and opening a file needs a
+  platform file-open; the shell owns none of those yet, so Start (on a queued entry), Cancel and
+  Open are refused rather than faked. The context menu's items are not bound to commands yet, and
+  there is no Torrents section in the section model.
 - **No WCAG claim.** Legibility is checked as Rec. 601 luma separation, not as a contrast ratio: the
   ratio needs the sRGB curve raised to 2.4, and this workspace has no floating point. The floors are
   stated in `theme.blood` and the tests assert them; they are not a certification.
@@ -98,14 +113,17 @@ The code is written against these, and the three OS jobs of `blood-ci.yml` run t
   rows, and the program prints that caption every time it runs. Three things they do not contain: any
   blur, any shadow, and any glyph — a text run is a solid bar at the run's x-height. A plate therefore
   proves layout, colour and composition, and proves nothing about type.
-- **No GPU, no window, no animation, no partial repaint.** `bloodflow.render` computes the damage between two
-  frames and tests it; the reference backend redraws whole frames, because applying damage is a backend
-  capability that has no backend. `Effects.full()` exists as a level a future device could be given, and
-  nothing here can perform it.
+- **No GPU, no animation, no partial repaint by the backend.** `bloodflow.render` computes the damage between two
+  frames and tests it, and Phase 2.48 gates the present on that damage — but the reference backend
+  itself still redraws whole frames, because applying damage is a backend capability that has no
+  backend. `Effects.full()` exists as a level a future device could be given, and nothing here can perform it.
 - **No font, and no plan to invent one.** Greeked text is a stated substitute, not a first step: a
   typeface is an asset with licensing and shaping problems, and `std` has no text API at all.
 - **No tray, no file drop, no Linux notifications.** Phase 1 found none of these in the toolkit, and
   no phase has closed them; a download manager without a tray is a beta decision.
+- **No DPI query on X11.** The renderer sizes its pixel buffer at logical size times scale, but X11
+  has no DPI query in the current FFI surface, so the scale defaults to 1000 and a HiDPI X11 display
+  renders at nominal scale.
 
 ## 6. Limits of this phase's evidence
 

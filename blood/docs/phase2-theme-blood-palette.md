@@ -45,9 +45,9 @@ these are the only 34 colours in the application.
 | `accent_hover` | `#C1202F` | `#C1202F` | one step deeper: a pointer resting on a control |
 | `accent_pressed` | `#A91F35` | `#A91F35` | two steps deeper: deep crimson |
 | `accent_tint` | `#FCEBED` | `#2A1A1E` | the wash behind a selected navigation row |
-| `success` | `#137448` | `#3DD69A` | a finished download |
-| `warning` | `#9C5C13` | `#F5B44C` | a paused download |
-| `danger` | `#A80E28` | `#FF8B93` | a failed download |
+| `success` | `#28B77A` | `#28B77A` | a finished download, as a mark — a dot, a fill — never as text on light |
+| `warning` | `#E9A23B` | `#E9A23B` | a paused download, as a mark, never as text on light |
+| `danger` | `#F04452` | `#F04452` | a failed download, as a mark; the same value as `bright_red` |
 | `focus` | `#D92D3E` | `#F04452` | the ring around whatever holds the keyboard |
 
 The accent is **the same value in both appearances** on purpose: a brand red that changes with the
@@ -164,3 +164,23 @@ it was written, because no application can run here.
 - `blood lint`, `blood check`, `blood load`, `blood build`: green; the workflow is byte-identical to the
   branch base.
 - The colour sheet regenerates byte-for-byte from the committed tokens.
+
+## 10. Phase 2.48 — the status roles return to the brief's values
+
+Section 3 above records what Phase 2.43 decided: the brief's Success, Warning and Danger were
+changed because they measure below 4.5:1 as text on white. Phase 2.48 reverses that decision, for
+the rendering phase's brief, which fixes the three values exactly — and changes what they are
+allowed to be used for, instead of changing the values.
+
+Success `#28B77A`, Warning `#E9A23B` and Danger `#F04452` are now the same in both appearances: a
+status colour that changes with the appearance is two statuses. On light surfaces none of the
+three clears the 4.5:1 text floor (measured with the palette's own curve: Success 2.39:1, Warning
+2.05:1, Danger 3.57:1 on the light surface), so they are **mark roles** — status dots and
+progress fills, never text — and text on a status fill is dark ink, which clears the floor on
+every fill. On dark surfaces all three clear 4.5:1 on surface and canvas (Danger on the dark
+raised surface is the one exception at 4.41:1). The ratios are recorded at the role definitions in
+`theme.blood` and asserted in `theme_tests.blood`; the table in §3 is the history of the decision,
+not the current values.
+
+The secondary-text refinement in §3 stands unchanged: `#85858F` is still `text_tertiary`, and
+`text_secondary` is still `#5C5C68` in light.

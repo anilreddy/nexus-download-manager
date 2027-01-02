@@ -1,0 +1,718 @@
+/// The live screen: the application's state, the window's state, and the translation between the two.
+///
+/// This is the shell's half of the interface. `bloodflow.render` knows how a frame looks and
+/// `bloodflow.desktop` knows what a queue does; this module knows which frame the current state
+/// asks for, and what a click or a key does to that state. Nothing here touches the display: the
+/// shell owns the window, this module owns the screen, and the two meet in `main.blood`.
+///
+/// What the platform delivers bounds what is live. The X11 adapter reports clicks (with a
+/// position and a button), resizes, exposes and focus changes — and nothing else: no pointer motion,
+/// no button release, no wheel, and keys only as raw keycodes the shell cannot translate. So the
+/// live path is click-to-activate: sidebar selection, row selection, search focus, the dialog, the
+/// menu, resize and repaint. Hover and press visuals are computed here and tested here, and stay
+/// off in the live window until the platform delivers motion. Keyboard dispatch is implemented
+/// here in full — focus order, typing in the search field, all thirteen shortcuts — and tested
+/// here; it runs the moment a key arrives as a translated name, which today it never does live.
+/// That gap is recorded in `blood-known-limitations.md`, not papered over.
+namespace bloodflow.shell;
+
+/// Where keyboard focus sits in the window.
+///
+/// Tab walks Sidebar, Search, List, Action, in that order; Shift+Tab walks back. The dialog is
+/// modal: while it is open, Tab stays in it. Focus is a persistent state, not a pointer state, so
+/// a click can set it and it stays set until something else moves it.
+@derive(std.Eq, Copy, Show)
+pub enum Focus {
+    /// No control holds it: keys go to the shortcut map, and typing goes nowhere.
+    None,
+    /// The sidebar: Up/Down move the section.
+    Sidebar,
+    /// The search field: typing edits the query, Escape clears it and blurs.
+    Search,
+    /// The list: Up/Down move the selection.
+    List,
+    /// The toolbar action: Space or Enter opens the dialog.
+    Action,
+    /// The dialog: Tab stays here until it closes.
+    Dialog,
+}
+
+/// The next focus after `f` on Tab, wrapping at the end of the walk.
+pub fn Focus.next(f: Focus) -> Focus {
+    match f {
+        .None => .Sidebar,
+        .Sidebar => .Search,
+        .Search => .List,
+        .List => .Action,
+        .Action => .Sidebar,
+        .Dialog => .Dialog,
+    }
+}
+
+/// The focus before `f` on Shift+Tab, wrapping at the start of the walk.
+pub fn Focus.previous(f: Focus) -> Focus {
+    match f {
+        .None => .Action,
+        .Sidebar => .Action,
+        .Search => .Sidebar,
+        .List => .Search,
+        .Action => .List,
+        .Dialog => .Dialog,
+    }
+}
+
+/// What the pointer is over, by the control it names.
+///
+/// Set from pointer motion, which the platform does not deliver yet: `None` in the live window.
+/// The hover wash a control paints while this names it is the same wash its emitter paints when
+/// hot, so the machinery is real and tested even while the event stream leaves it off.
+@derive(std.Eq, Copy, Show)
+pub enum Hot {
+    /// Over nothing the interface owns.
+    None,
+    /// Over a sidebar item, by its index in `Section.sidebar`.
+    Nav(u64),
+    /// Over a download row, by its download id.
+    Row(u64),
+    /// Over the toolbar action button.
+    Action,
+    /// Over the search field.
+    Search,
+    /// Over the dialog's primary button.
+    DialogPrimary,
+    /// Over the dialog's secondary button.
+    DialogSecondary,
+}
+
+/// The screen: the queue, where the application is in it, and the window around it.
+pub struct Screen {
+    /// The downloads, and the settings they run under.
+    pub controller: bloodflow.desktop.Controller,
+    /// The selected section, and the counts its badges show.
+    pub navigation: bloodflow.ui.Navigation,
+    /// The search text, the sort, and the direction.
+    pub query: bloodflow.ui.Query,
+    /// The selected download, by id, if any.
+    pub selected: Option<u64>,
+    /// Whether the details panel is open.
+    pub details: bool,
+    /// Whether the add-download dialog is in front of the window.
+    pub dialog: bool,
+    /// Whether the context menu is open.
+    pub menu: bool,
+    /// The theme preference the theme was resolved from.
+    pub preference: bloodflow.ui.Preference,
+    /// The theme the frame is drawn with.
+    pub theme: bloodflow.ui.Theme,
+    /// Where keyboard focus sits.
+    pub focus: Focus,
+    /// What the pointer is over.
+    pub hot: Hot,
+    /// The renderer lifecycle: backend, size, scale, and whether a frame is owed.
+    pub renderer: bloodflow.render.Renderer,
+    /// The window's lifecycle state: what may be drawn, and whether keys are ours.
+    pub state: bloodflow.window.State,
+    /// The window's width in logical pixels.
+    pub width: u64,
+    /// The window's height in logical pixels.
+    pub height: u64,
+    /// Whether motion is reduced: transitions collapse to zero, and progress follows downloads.
+    pub reduced_motion: bool,
+}
+
+/// A screen over an empty queue, at `width` by `height`, under `settings`.
+///
+/// `None` when the renderer refuses the size, which is a zero size: a window that size is not a
+/// window. The theme resolves from the settings' preference against a light desktop — the shell
+/// has no desktop query, so `System` means light until one exists.
+pub fn Screen.open(settings: bloodflow.desktop.Settings, width: u64, height: u64) -> Option<Screen> {
+    let preference: bloodflow.ui.Preference = settings.theme
+    let theme: bloodflow.ui.Theme = theme_of(preference)
+    match bloodflow.render.Renderer.init(bloodflow.render.Backend.Reference, width, height, 1000u64) {
+        .None => .None,
+        .Some(renderer) => {
+            let controller: bloodflow.desktop.Controller =
+                bloodflow.desktop.Controller.open(settings)
+            let counts: bloodflow.ui.Counts = bloodflow.desktop.Controller.counts(controller)
+            .Some(Screen {
+                controller: controller,
+                navigation: bloodflow.ui.Navigation.open(counts),
+                query: bloodflow.ui.Query.empty(),
+                selected: .None,
+                details: false,
+                dialog: false,
+                menu: false,
+                preference: preference,
+                theme: theme,
+                focus: .None,
+                hot: .None,
+                renderer: renderer,
+                state: bloodflow.window.State.start(),
+                width: width,
+                height: height,
+                reduced_motion: false,
+            })
+        },
+    }
+}
+
+/// The theme a preference resolves to, against a light desktop.
+pub fn theme_of(p: bloodflow.ui.Preference) -> bloodflow.ui.Theme {
+    match bloodflow.ui.Preference.resolve(p, false) {
+        .Light => bloodflow.ui.Theme.light(),
+        .Dark => bloodflow.ui.Theme.dark(),
+    }
+}
+
+/// The rows the list is drawn from: the controller's entries, in acceptance order.
+///
+/// The name is the file name the entry carries, the source is the host its URL names, the size is
+/// the length the entry expects, and the speed is `None` — the controller does not measure speed,
+/// and a row that invents one is the fabrication `bloodflow.ui.Row` was written to prevent. An
+/// entry whose URL no longer parses keeps the URL as its source rather than disappearing.
+pub fn Screen.rows(s: Screen) -> Vec<bloodflow.ui.Row> {
+    let rows: Vec<bloodflow.ui.Row> = Vec.new()
+    for i in 0..s.controller.entries.len() {
+        let entry: bloodflow.desktop.Entry = bloodflow.desktop.copy_of(s.controller.entries[i])
+        rows.push(bloodflow.ui.Row {
+            id: entry.id,
+            name: entry.filename.clone(),
+            source: host_of(entry.url),
+            size: entry.expected,
+            status: entry.status,
+            written: entry.written,
+            speed: .None,
+            order: entry.order,
+        })
+    }
+    rows
+}
+
+/// The host a URL names, without the brackets an IPv6 literal wears in a URL, or the URL itself
+/// when it does not parse. `std.url.parse` is the workspace's URL parser; this module does not
+/// implement one.
+priv fn host_of(url: str) -> str {
+    let parsed: std.url.Url = try {
+        std.url.parse(url)?
+    } catch {
+        std.Malformed { .. } => return url.clone(),
+    }
+    if parsed.host.len() == 0u64 {
+        return url.clone()
+    }
+    unbracketed(parsed.host)
+}
+
+/// `host` without the brackets an IPv6 literal wears in a URL: `[::1]` is written `::1` to a
+/// resolver, so the brackets are the URL's syntax and not part of the address.
+priv fn unbracketed(host: str) -> str {
+    let n: u64 = host.len
+    if n < 2u64 {
+        return host.clone()
+    }
+    if host.byte(0u64) != '[' || host.byte(n - 1u64) != ']' {
+        return host.clone()
+    }
+    host[1u64..n - 1u64].clone()
+}
+
+/// The rows the list shows, in the order it shows them: the query's visible positions, in order.
+pub fn Screen.shown(s: Screen) -> Vec<bloodflow.ui.Row> {
+    let rows: Vec<bloodflow.ui.Row> = Screen.rows(s)
+    let visible: Vec<u64> =
+        bloodflow.ui.Query.visible(rows, s.navigation.section, s.query)
+    let shown: Vec<bloodflow.ui.Row> = Vec.new()
+    for i in 0..visible.len() {
+        let at: u64 = visible[i]
+        shown.push(copy_row(rows[at]))
+    }
+    shown
+}
+
+/// An owned copy of `r`, so the list the frame draws is not the queue's own storage.
+priv fn copy_row(r: bloodflow.ui.Row) -> bloodflow.ui.Row {
+    bloodflow.ui.Row {
+        id: r.id,
+        name: r.name.clone(),
+        source: r.source.clone(),
+        size: r.size,
+        status: r.status,
+        written: r.written,
+        speed: r.speed,
+        order: r.order,
+    }
+}
+
+/// The frame this screen asks for: the layout, the screen state, the shown rows, and the
+/// interaction state the emitters paint from.
+pub fn Screen.view(s: Screen) -> bloodflow.render.View {
+    let layout: bloodflow.ui.Layout = bloodflow.ui.Layout.of(s.width, s.height)
+    let counts: bloodflow.ui.Counts = bloodflow.desktop.Controller.counts(s.controller)
+    let shown: Vec<bloodflow.ui.Row> = Screen.shown(s)
+    let total: u64 = bloodflow.ui.Counts.total(counts)
+    bloodflow.render.View {
+        layout: layout,
+        screen: bloodflow.ui.Screen.resolve(s.navigation.section, shown.len(), total, false,
+            false, bloodflow.ui.Query.is_searching(s.query)),
+        section: s.navigation.section,
+        counts: counts,
+        rows: shown,
+        selected: s.selected,
+        details: s.details,
+        dialog: s.dialog,
+        menu: s.menu,
+        effects: bloodflow.render.Renderer.effects(s.renderer),
+        hover_nav: match s.hot {
+            .Nav(index) => .Some(index),
+            .Row(_) => .None,
+            .Action => .None,
+            .Search => .None,
+            .DialogPrimary => .None,
+            .DialogSecondary => .None,
+            .None => .None,
+        },
+        hover_row: match s.hot {
+            .Row(id) => .Some(id),
+            _ => .None,
+        },
+        focus_search: s.focus is .Search,
+        action: action_control(s),
+    }
+}
+
+/// The toolbar action button's state: focused when focus sits on it, hovered when the pointer
+/// does, at rest otherwise. Pressed is never set here — the platform delivers no button release,
+/// so a press that cannot end would stick.
+priv fn action_control(s: Screen) -> bloodflow.render.Control {
+    if s.focus is .Action {
+        return bloodflow.render.Control.focus()
+    }
+    if s.hot is .Action {
+        return bloodflow.render.Control.hover()
+    }
+    bloodflow.render.Control.rest()
+}
+
+/// The paint list this screen asks for, from the view.
+pub fn Screen.view_paints(s: Screen) -> Vec<bloodflow.render.Paint> {
+    let paints: Vec<bloodflow.render.Paint> = Vec.new()
+    bloodflow.render.window(mut paints, Screen.view(s))
+    paints
+}
+
+/// Whether presenting `paints` would change anything on screen, by the renderer's damage rule.
+pub fn Screen.needs_repaint(s: Screen, paints: Vec<bloodflow.render.Paint>) -> bool {
+    bloodflow.render.Renderer.needs_repaint(s.renderer, paints)
+}
+
+/// Records `paints` as the frame shown, clearing the renderer's dirty flag and counting the frame.
+pub fn Screen.record_frame(mut s: Screen, move paints: Vec<bloodflow.render.Paint>) -> bool {
+    bloodflow.render.Renderer.present(mut s.renderer, move paints)
+}
+
+/// The host discarded the window's contents: the next frame repaints, even if nothing changed.
+///
+/// This is the whole of surface recovery on this backend. There is no swapchain to lose and no
+/// surface to recreate, so an expose is not an event with a payload — it is a dirty flag on the
+/// renderer, which the shell answers by presenting the frame again.
+pub fn Screen.expose(mut s: Screen) {
+    bloodflow.render.Renderer.expose(mut s.renderer)
+}
+
+/// Applies a window lifecycle signal, and answers what the host must do about it.
+///
+/// A resize moves the screen and the renderer together; a scale change re-opens the renderer at
+/// the new scale, which owes a first frame at the new size. Anything else only moves the window
+/// state.
+pub fn Screen.signal(mut s: Screen, signal: bloodflow.window.Signal) -> bloodflow.window.Action {
+    let step: bloodflow.window.Step = bloodflow.window.apply(s.state, signal)
+    s.state = step.state
+    match signal {
+        .Resize { width, height } => {
+            s.width = width
+            s.height = height
+            bloodflow.render.Renderer.resize(mut s.renderer, width, height)
+        },
+        .Scale { permille } => {
+            match bloodflow.render.Renderer.init(bloodflow.render.Backend.Reference, s.width,
+                s.height, permille) {
+                .Some(renderer) => {
+                    s.renderer = renderer
+                },
+                .None => {},
+            }
+        },
+        _ => {},
+    }
+    step.action
+}
+
+/// The pointer moved to `x`, `y`: what it is over now.
+///
+/// The sidebar, the rows, the toolbar action and search, and — while the dialog is open — the
+/// dialog's buttons, in that order: the dialog is in front, so it answers first. The pointer
+/// position is the only motion the shell can ever report, and the platform delivers none, so this
+/// is exercised by tests until the event stream carries motion.
+pub fn Screen.hover(mut s: Screen, x: u64, y: u64) {
+    let layout: bloodflow.ui.Layout = bloodflow.ui.Layout.of(s.width, s.height)
+    if s.dialog {
+        if bloodflow.render.Area.contains(bloodflow.render.dialog_primary_area(layout), x, y) {
+            s.hot = .DialogPrimary
+            return
+        }
+        if bloodflow.render.Area.contains(bloodflow.render.dialog_secondary_area(layout), x, y) {
+            s.hot = .DialogSecondary
+            return
+        }
+        // The dialog is modal: nothing behind it is hoverable while it is open.
+        s.hot = .None
+        return
+    }
+    let action: bloodflow.render.Area = bloodflow.render.toolbar_action_area(layout)
+    if bloodflow.render.Area.contains(action, x, y) {
+        s.hot = .Action
+        return
+    }
+    if bloodflow.render.Area.contains(bloodflow.render.toolbar_search_area(layout), x, y) {
+        s.hot = .Search
+        return
+    }
+    let sections: Vec<bloodflow.ui.Section> = bloodflow.ui.Section.sidebar()
+    let i: u64 = 0u64
+    while i < sections.len() {
+        if bloodflow.render.Area.contains(bloodflow.render.nav_item_area(layout, i), x, y) {
+            s.hot = .Nav(i)
+            return
+        }
+        i = i + 1u64
+    }
+    let shown: Vec<bloodflow.ui.Row> = Screen.shown(s)
+    let j: u64 = 0u64
+    while j < shown.len() && j < layout.visible_rows {
+        if bloodflow.render.Area.contains(bloodflow.render.row_area(layout, j, s.details), x, y) {
+            s.hot = .Row(shown[j].id)
+            return
+        }
+        j = j + 1u64
+    }
+    s.hot = .None
+}
+
+/// A click at `x`, `y` with X11 `button` (1 left, 3 right).
+///
+/// A click is press and release in one, because the platform delivers no release: it activates.
+/// While the dialog is open, only the dialog answers — the primary does nothing while the input
+/// is empty, the secondary closes it, and a click outside the card closes it. While the menu is
+/// open, any click only closes it: its items are not bound to commands yet. Otherwise a left click
+/// selects a sidebar section or a row, focuses the search field, or opens the dialog; a right click
+/// on a row selects it and opens the menu. A click on nothing clears the focus and leaves the
+/// selection where it was.
+pub fn Screen.click(mut s: Screen, x: u64, y: u64, button: u64) {
+    let layout: bloodflow.ui.Layout = bloodflow.ui.Layout.of(s.width, s.height)
+    if s.dialog {
+        if bloodflow.render.Area.contains(bloodflow.render.dialog_secondary_area(layout), x, y) {
+            s.dialog = false
+            s.focus = .None
+            return
+        }
+        if bloodflow.render.Area.contains(bloodflow.render.dialog_primary_area(layout), x, y) {
+            return
+        }
+        if !bloodflow.render.Area.contains(bloodflow.render.dialog_card_area(layout), x, y) {
+            s.dialog = false
+            s.focus = .None
+        }
+        return
+    }
+    if s.menu {
+        s.menu = false
+        return
+    }
+    if button == 3u64 {
+        let shown: Vec<bloodflow.ui.Row> = Screen.shown(s)
+        let j: u64 = 0u64
+        while j < shown.len() && j < layout.visible_rows {
+            if bloodflow.render.Area.contains(bloodflow.render.row_area(layout, j, s.details), x, y) {
+                s.selected = .Some(shown[j].id)
+                s.details = true
+                s.menu = true
+                return
+            }
+            j = j + 1u64
+        }
+        return
+    }
+    let sections: Vec<bloodflow.ui.Section> = bloodflow.ui.Section.sidebar()
+    let i: u64 = 0u64
+    while i < sections.len() {
+        if bloodflow.render.Area.contains(bloodflow.render.nav_item_area(layout, i), x, y) {
+            s.navigation = bloodflow.ui.Navigation.select(s.navigation, sections[i])
+            s.focus = .Sidebar
+            s.menu = false
+            return
+        }
+        i = i + 1u64
+    }
+    let shown: Vec<bloodflow.ui.Row> = Screen.shown(s)
+    let j: u64 = 0u64
+    while j < shown.len() && j < layout.visible_rows {
+        if bloodflow.render.Area.contains(bloodflow.render.row_area(layout, j, s.details), x, y) {
+            s.selected = .Some(shown[j].id)
+            s.details = true
+            s.focus = .List
+            return
+        }
+        j = j + 1u64
+    }
+    if bloodflow.render.Area.contains(bloodflow.render.toolbar_search_area(layout), x, y) {
+        s.focus = .Search
+        return
+    }
+    if bloodflow.render.Area.contains(bloodflow.render.toolbar_action_area(layout), x, y) {
+        s.dialog = true
+        s.focus = .Dialog
+        return
+    }
+    s.focus = .None
+}
+
+/// A key went down, with the modifiers the platform reported and the key's own text.
+///
+/// The window's focus gate decides first: a key that arrived while the window does not hold the
+/// focus is dropped with its reason, and the screen does not change. Tab and Shift+Tab move the
+/// focus; every other key is either typing — when focus sits in the search field, single
+/// characters append to the query, BackSpace deletes one, and Escape clears it and blurs — or a
+/// shortcut, looked up in the desktop's map for Linux. Typing takes precedence over shortcuts
+/// while the search field holds focus, so Delete still removes a download only when the user is
+/// not typing in it.
+pub fn Screen.key(mut s: Screen, primary: bool, shift: bool, key: str) -> bloodflow.window.Intent {
+    let event: bloodflow.window.Event = bloodflow.window.Event.Key {
+        primary: primary,
+        shift: shift,
+        key: key.clone(),
+    }
+    let intent: bloodflow.window.Intent = bloodflow.window.interpret(s.state, event)
+    match intent {
+        .FocusNext => {
+            if s.dialog {
+                s.focus = .Dialog
+            } else {
+                s.focus = Focus.next(s.focus)
+            }
+        },
+        .FocusBack => {
+            if s.dialog {
+                s.focus = .Dialog
+            } else {
+                s.focus = Focus.previous(s.focus)
+            }
+        },
+        .Key { primary: held, shift: shifted, key: name } => {
+            Screen.dispatch_key(mut s, held, shifted, name)
+        },
+        _ => {},
+    }
+    intent
+}
+
+/// A translated key, after the focus gate and Tab have had their say.
+priv fn Screen.dispatch_key(mut s: Screen, primary: bool, shift: bool, key: str) {
+    if s.focus is .Search {
+        if key == "Escape" {
+            s.query = bloodflow.ui.Query.searching(s.query, "")
+            s.focus = .None
+            return
+        }
+        if key == "BackSpace" {
+            let text: str = s.query.text.clone()
+            if text.len > 0u64 {
+                s.query = bloodflow.ui.Query.searching(s.query, text[0u64..text.len - 1u64].clone())
+            }
+            return
+        }
+        if key.len == 1u64 {
+            let text: str = s.query.text.clone()
+            s.query = bloodflow.ui.Query.searching(s.query, "${text}${key}")
+        }
+        return
+    }
+    let pressed: bloodflow.desktop.Shortcut =
+        bloodflow.desktop.Shortcut.of(primary, shift, key)
+    let all: Vec<bloodflow.desktop.Command> = bloodflow.desktop.Command.all()
+    let i: u64 = 0u64
+    while i < all.len() {
+        if bloodflow.desktop.Shortcut.same(pressed,
+            bloodflow.desktop.Command.shortcut(all[i], bloodflow.desktop.Platform.Linux)) {
+            Screen.apply_command(mut s, all[i])
+            return
+        }
+        i = i + 1u64
+    }
+}
+
+/// The command `c`, against the selected download where it has one.
+///
+/// Start resumes a paused or failed download, which is a pure queue move; starting a queued one
+/// needs the download engine, and the shell does not own one yet, so it is refused rather than
+/// faked. Cancel needs the filesystem capability to discard staging files, which the shell does
+/// not hold, so it is refused the same way. Open needs a platform file-open that does not exist
+/// here. Everything else acts on the queue, and the badges are refreshed after any change.
+priv fn Screen.apply_command(mut s: Screen, c: bloodflow.desktop.Command) {
+    match c {
+        .Add => {
+            s.dialog = true
+            s.focus = .Dialog
+        },
+        .Search => {
+            s.focus = .Search
+        },
+        .ClearSearch => {
+            s.query = bloodflow.ui.Query.searching(s.query, "")
+        },
+        .Start => {
+            match s.selected {
+                .Some(id) => {
+                    match bloodflow.desktop.Controller.entry(s.controller, id) {
+                        .Some(entry) => {
+                            if entry.status is .Paused || entry.status is .Failed {
+                                s.controller =
+                                    bloodflow.desktop.Controller.resume(s.controller, id)
+                            }
+                        },
+                        .None => {},
+                    }
+                },
+                .None => {},
+            }
+        },
+        .Pause => {
+            match s.selected {
+                .Some(id) => {
+                    s.controller = bloodflow.desktop.Controller.pause(s.controller, id)
+                },
+                .None => {},
+            }
+        },
+        .Cancel => {},
+        .Retry => {
+            match s.selected {
+                .Some(id) => {
+                    match bloodflow.desktop.Controller.entry(s.controller, id) {
+                        .Some(entry) => {
+                            if entry.status is .Failed {
+                                s.controller =
+                                    bloodflow.desktop.Controller.resume(s.controller, id)
+                            }
+                        },
+                        .None => {},
+                    }
+                },
+                .None => {},
+            }
+        },
+        .Remove => {
+            match s.selected {
+                .Some(id) => {
+                    s.controller = bloodflow.desktop.Controller.remove(s.controller, id)
+                    s.selected = .None
+                    s.details = false
+                },
+                .None => {},
+            }
+        },
+        .ClearCompleted => {
+            s.controller = bloodflow.desktop.Controller.clear_completed(s.controller).controller
+            Screen.clear_selection_if_gone(mut s)
+        },
+        .Next => {
+            Screen.move_selection(mut s, true)
+        },
+        .Previous => {
+            Screen.move_selection(mut s, false)
+        },
+        .Open => {},
+        .ToggleTheme => {
+            s.preference = match s.preference {
+                .Light => bloodflow.ui.Preference.Dark,
+                .Dark => bloodflow.ui.Preference.Light,
+                .System => bloodflow.ui.Preference.Dark,
+            }
+            s.theme = theme_of(s.preference)
+        },
+    }
+    Screen.refresh_counts(mut s)
+}
+
+/// The badges, after the queue changed.
+priv fn Screen.refresh_counts(mut s: Screen) {
+    let counts: bloodflow.ui.Counts = bloodflow.desktop.Controller.counts(s.controller)
+    s.navigation = bloodflow.ui.Navigation {
+        section: s.navigation.section,
+        counts: counts,
+    }
+}
+
+/// Clears the selection when the selected download is no longer in the queue.
+priv fn Screen.clear_selection_if_gone(mut s: Screen) {
+    match s.selected {
+        .Some(id) => {
+            match bloodflow.desktop.Controller.entry(s.controller, id) {
+                .Some(_) => {},
+                .None => {
+                    s.selected = .None
+                    s.details = false
+                },
+            }
+        },
+        .None => {},
+    }
+}
+
+/// Moves the selection to the next or previous shown row, wrapping at the ends the way section
+/// navigation wraps: a key that does nothing at the end reads as a broken key. With no selection,
+/// next takes the first row and previous takes the last.
+priv fn Screen.move_selection(mut s: Screen, forward: bool) {
+    let shown: Vec<bloodflow.ui.Row> = Screen.shown(s)
+    if shown.len() == 0u64 {
+        return
+    }
+    match s.selected {
+        .None => {
+            if forward {
+                s.selected = .Some(shown[0].id)
+            } else {
+                s.selected = .Some(shown[shown.len() - 1u64].id)
+            }
+        },
+        .Some(id) => {
+            let at: u64 = shown.len()
+            let i: u64 = 0u64
+            while i < shown.len() {
+                if shown[i].id == id && at == shown.len() {
+                    at = i
+                }
+                i = i + 1u64
+            }
+            if at == shown.len() {
+                if forward {
+                    s.selected = .Some(shown[0].id)
+                } else {
+                    s.selected = .Some(shown[shown.len() - 1u64].id)
+                }
+                s.details = true
+                s.focus = .List
+                return
+            }
+            let there: u64 = if forward {
+                (at + 1u64) % shown.len()
+            } else if at == 0u64 {
+                shown.len() - 1u64
+            } else {
+                at - 1u64
+            }
+            s.selected = .Some(shown[there].id)
+        },
+    }
+    s.details = true
+    s.focus = .List
+}

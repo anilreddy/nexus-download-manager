@@ -45,6 +45,24 @@ pub struct XGc {
     priv raw: u64,
 }
 
+/// X11's `Visual *`, opaque: the pixel format the server draws in, from `XDefaultVisual`.
+@derive(Copy)
+@repr(transparent)
+pub struct XVisual {
+    priv raw: u64,
+}
+
+/// X11's `XImage *`, opaque: the pixel buffer `XPutImage` draws from.
+///
+/// The handle is never stored: an image is created for one present call and destroyed by it, so a
+/// resize cannot leave a stale buffer behind. The struct itself is Xlib-owned — only the handle
+/// crosses into Blood, never the fields, except the one documented read in [[x11_clear_image_data]].
+@derive(Copy)
+@repr(transparent)
+pub struct XImage {
+    priv raw: u64,
+}
+
 /// One `XEvent`: twenty-four 64-bit words, which is 192 bytes — `sizeof(XEvent)` on every LP64 host this
 /// compiler supports. Declared as words rather than as the union so the two event shapes this adapter
 /// reads (`ConfigureNotify`, `ClientMessage`) can be read at fixed offsets, instead of modelling a union
@@ -137,6 +155,34 @@ pub shareable extern service Xlib {
     fn destroy_window(display: XDisplay, window: u64) -> i32 = "XDestroyWindow";
     fn free_gc(display: XDisplay, gc: XGc) -> i32 = "XFreeGC";
     fn close_display(display: XDisplay) -> i32 = "XCloseDisplay";
+    fn default_screen(display: XDisplay) -> i32 = "XDefaultScreen";
+    fn default_depth(display: XDisplay, screen: i32) -> i32 = "XDefaultDepth";
+    fn default_visual(display: XDisplay, screen: i32) -> u64 = "XDefaultVisual";
+    fn create_image(
+        display: XDisplay,
+        visual: XVisual,
+        depth: u32,
+        format: i32,
+        offset: i32,
+        @ptr data: [u8],
+        width: u32,
+        height: u32,
+        bitmap_pad: i32,
+        bytes_per_line: i32,
+    ) -> u64 = "XCreateImage";
+    fn put_image(
+        display: XDisplay,
+        drawable: u64,
+        gc: XGc,
+        image: XImage,
+        src_x: i32,
+        src_y: i32,
+        dest_x: i32,
+        dest_y: i32,
+        width: u32,
+        height: u32,
+    ) -> i32 = "XPutImage";
+    fn destroy_image(image: XImage) -> i32 = "XDestroyImage";
 }
 
 /// Opens the display this process was pointed at. `NULL` is Xlib's own "use `$DISPLAY`" request — the
@@ -385,6 +431,122 @@ priv fn x11_set_foreground(display: XDisplay, gc: XGc, pixel: u64) -> i32 needs 
 priv fn x11_fill_rect(display: XDisplay, window: u64, gc: XGc) -> i32 needs { bloodflow.platform.Xlib } {
     if std.os.target_os() == 0u8 {
         return Xlib.fill_rectangle(display, window, gc, 0i32, 0i32, X_WHOLE_DRAWABLE, X_WHOLE_DRAWABLE)
+    }
+    0i32
+}
+
+/// `ZPixmap` from `X.h`: the format whose pixels are packed the way the server stores them, depth
+/// per pixel rather than one plane per bit.
+priv const X_Z_PIXMAP: i32 = 2i32;
+
+/// The word of an `XImage` that holds its data pointer.
+///
+/// The `XImage` ABI, from `Xlib.h`: four ints — width, height, xoffset, format — are sixteen
+/// bytes, so `data` is the third 64-bit word. Read by offset like the `XEvent` words above, for the
+/// same reason: the offset is the ABI, not a guess.
+priv const X_IMAGE_DATA_WORD: u64 = 2u64;
+
+/// Presents one frame: the pixels `XPutImage` draws, in BGRX32 order.
+///
+/// `pixels` is `width * height * 4` bytes — blue, green, red, pad per pixel, the order the 24-bit
+/// ZPixmap on a little-endian host stores. The image is created for this call and destroyed by it:
+/// `XCreateImage` stores the caller's buffer pointer, and the destroy procedure frees the data it
+/// points at, so the pointer is cleared first — the struct is freed, the Blood-owned bytes are not —
+/// and a resize cannot leave a stale buffer behind because no buffer outlives the call.
+///
+/// A depth other than 24 is refused rather than drawn wrong: the byte order above is only true for a
+/// 24-bit TrueColor visual, and a server that answers anything else gets no frame instead of a
+/// scrambled one.
+pub fn x11_present(w: Window, pixels: [u8], width: u64, height: u64) -> bool needs { bloodflow.platform.Xlib, std.Unsafe } {
+    match w.kind {
+        .X11(surface) => {
+            if std.os.target_os() != 0u8 {
+                return false
+            }
+            if width == 0u64 || height == 0u64 {
+                return false
+            }
+            if pixels.len() != width * height * 4u64 {
+                return false
+            }
+            let screen: i32 = x11_screen(surface.display)
+            let depth: i32 = x11_depth(surface.display, screen)
+            if depth != 24i32 {
+                return false
+            }
+            let visual: XVisual = x11_visual(surface.display, screen)
+            if visual.raw == 0u64 {
+                return false
+            }
+            let image: u64 = x11_create_image(surface.display, visual, pixels, width, height)
+            if image == 0u64 {
+                return false
+            }
+            let _ = x11_put_image(surface.display, surface.id, surface.gc, XImage { raw: image }, width, height)
+            x11_clear_image_data(XImage { raw: image })
+            let _ = x11_destroy_image(XImage { raw: image })
+            let _ = x11_flush(surface.display)
+            true
+        },
+    }
+}
+
+/// The default screen number, for the visual and depth the image is built against.
+priv fn x11_screen(display: XDisplay) -> i32 needs { bloodflow.platform.Xlib } {
+    if std.os.target_os() == 0u8 {
+        return Xlib.default_screen(display)
+    }
+    0i32
+}
+
+/// The depth of the default screen, in bits per pixel.
+priv fn x11_depth(display: XDisplay, screen: i32) -> i32 needs { bloodflow.platform.Xlib } {
+    if std.os.target_os() == 0u8 {
+        return Xlib.default_depth(display, screen)
+    }
+    0i32
+}
+
+/// The visual of the default screen: the pixel format the image must match.
+priv fn x11_visual(display: XDisplay, screen: i32) -> XVisual needs { bloodflow.platform.Xlib } {
+    if std.os.target_os() == 0u8 {
+        return XVisual { raw: Xlib.default_visual(display, screen) }
+    }
+    XVisual { raw: 0u64 }
+}
+
+/// An image over the caller's pixels: the struct is Xlib's, the bytes are the caller's, and the two
+/// are separated again before the image is destroyed.
+priv fn x11_create_image(display: XDisplay, visual: XVisual, pixels: [u8], width: u64, height: u64) -> u64 needs { bloodflow.platform.Xlib } {
+    if std.os.target_os() == 0u8 {
+        return Xlib.create_image(display, visual, 24u32, X_Z_PIXMAP, 0i32, pixels, width.to_u32(), height.to_u32(), 32i32, 0i32)
+    }
+    0u64
+}
+
+/// Draws the image into the window at the origin, whole frame to whole drawable.
+priv fn x11_put_image(display: XDisplay, window: u64, gc: XGc, image: XImage, width: u64, height: u64) -> i32 needs { bloodflow.platform.Xlib } {
+    if std.os.target_os() == 0u8 {
+        return Xlib.put_image(display, window, gc, image, 0i32, 0i32, 0i32, 0i32, width.to_u32(), height.to_u32())
+    }
+    0i32
+}
+
+/// Clears the data pointer out of an image before it is destroyed.
+///
+/// `XDestroyImage` frees the data the image points at, and the data here is Blood-owned — the frame
+/// the caller rendered. Clearing the field first means the destroy frees the struct and a null
+/// pointer, which is a no-op, and the caller's bytes survive the call.
+priv fn x11_clear_image_data(image: XImage) needs { std.Unsafe } {
+    let data: std.ffi.MutPtr<u64> = std.ffi.MutPtr.from_raw(image.raw)
+    std.ffi.MutPtr.write_at(data, X_IMAGE_DATA_WORD, 0u64)
+}
+
+/// Destroys the image struct. The data pointer must already be cleared (see
+/// [[x11_clear_image_data]]), or the destroy frees the caller's frame with it.
+priv fn x11_destroy_image(image: XImage) -> i32 needs { bloodflow.platform.Xlib } {
+    if std.os.target_os() == 0u8 {
+        return Xlib.destroy_image(image)
     }
     0i32
 }
