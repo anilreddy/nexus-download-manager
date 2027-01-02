@@ -270,7 +270,7 @@ priv fn x11_wait(display: XDisplay, mut event: XEvent) -> i32 needs { bloodflow.
 }
 
 /// Opens the window, or says why not.
-pub fn x11_open(move spec: WindowSpec, display_name: str) -> OpenOutcome {
+pub fn x11_open(move spec: WindowSpec, display_name: str) -> OpenOutcome needs { bloodflow.platform.Xlib } {
     let opened: Option<XDisplay> = x11_display(display_name)
     let .Some(display) = opened else {
         return OpenOutcome.NoDisplay { reason: "display" }
@@ -304,7 +304,7 @@ pub fn x11_open(move spec: WindowSpec, display_name: str) -> OpenOutcome {
 }
 
 /// Waits for the next event and translates it.
-pub fn x11_next(w: Window) -> NativeEvent {
+pub fn x11_next(w: Window) -> NativeEvent needs { bloodflow.platform.Xlib } {
     match w.kind {
         .X11(surface) => {
             let event: XEvent = XEvent { words: [0u64; 24] }
@@ -370,7 +370,7 @@ priv fn x11_decode(event: XEvent, window: u64, wm_delete: u64) -> NativeEvent ne
 }
 
 /// Fills the whole client area with one colour and flushes it to the server.
-pub fn x11_fill(w: Window, color: u32) -> bool {
+pub fn x11_fill(w: Window, color: u32) -> bool needs { bloodflow.platform.Xlib } {
     match w.kind {
         .X11(surface) => {
             let _ = x11_set_foreground(surface.display, surface.gc, color.to_u64())
@@ -399,13 +399,13 @@ priv fn x11_fill_rect(display: XDisplay, window: u64, gc: XGc) -> i32 needs { bl
 
 /// The size the window was opened at. After a resize the authoritative size is the one in the
 /// [[NativeEvent.Resized]] the caller has already been handed, so this is not a round trip per frame.
-pub fn x11_size(w: Window) -> Extent {
+pub fn x11_size(w: Window) -> Extent needs { bloodflow.platform.Xlib } {
     Extent { width: w.spec.width, height: w.spec.height }
 }
 
 /// Destroys the window, frees the context and closes the display — deepest first, exactly the order Xlib
 /// requires, so nothing is left for the connection teardown to leak.
-pub fn x11_close(mut w: Window) -> bool {
+pub fn x11_close(mut w: Window) -> bool needs { bloodflow.platform.Xlib } {
     let released: bool = match w.kind {
         .X11(surface) => {
             let _ = x11_destroy(surface.display, surface.id)
@@ -450,7 +450,7 @@ priv fn x11_close_display(display: XDisplay) -> i32 needs { bloodflow.platform.X
 /// Built by hand: type 33, `send_event` true, the target's window id, `WM_PROTOCOLS` as the message type
 /// and `WM_DELETE_WINDOW` as the first data word. That is the whole protocol, and it is why this can be a
 /// driver in a second process rather than a hook inside the window.
-pub fn x11_request_close(display_name: str, target: u64) -> bool {
+pub fn x11_request_close(display_name: str, target: u64) -> bool needs { bloodflow.platform.Xlib } {
     let opened: Option<XDisplay> = x11_display(display_name)
     let .Some(display) = opened else { return false }
     let protocols: u64 = x11_atom(display, "WM_PROTOCOLS")
@@ -476,7 +476,7 @@ pub fn x11_request_close(display_name: str, target: u64) -> bool {
 
 /// Asks another client's window to resize. The server answers the owner with a real `ConfigureNotify`,
 /// which is the same event a user's drag produces.
-pub fn x11_request_resize(display_name: str, target: u64, width: u64, height: u64) -> bool {
+pub fn x11_request_resize(display_name: str, target: u64, width: u64, height: u64) -> bool needs { bloodflow.platform.Xlib } {
     let opened: Option<XDisplay> = x11_display(display_name)
     let .Some(display) = opened else { return false }
     let resized: i32 = x11_resize(display, target, width, height)
@@ -486,7 +486,7 @@ pub fn x11_request_resize(display_name: str, target: u64, width: u64, height: u6
 }
 
 /// Gives another client's window the keyboard focus, which the server answers with a real `FocusIn`.
-pub fn x11_request_focus(display_name: str, target: u64) -> bool {
+pub fn x11_request_focus(display_name: str, target: u64) -> bool needs { bloodflow.platform.Xlib } {
     let opened: Option<XDisplay> = x11_display(display_name)
     let .Some(display) = opened else { return false }
     let focused: i32 = x11_focus(display, target)
