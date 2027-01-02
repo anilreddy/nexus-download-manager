@@ -27,7 +27,7 @@ import sys
 # ---------------------------------------------------------------- the rules, as data
 
 # A leaf declares no dependency at all. Adding one is an architecture change, not a detail.
-LEAVES = ("bloodflow.core", "bloodflow.ui")
+LEAVES = ("bloodflow.core", "bloodflow.ui", "bloodflow.platform")
 
 # One rank per package. A dependency may only point at a rank that is lower or equal, so a cycle is
 # impossible by construction and the "who may see whom" table is readable at a glance.
@@ -35,6 +35,7 @@ RANKS = {
     # 0 — leaves: no dependencies, no capability.
     "bloodflow.core": 0,
     "bloodflow.ui": 0,
+    "bloodflow.platform": 0,
     # 1 — contracts: pure values and service interfaces over the leaves.
     "bloodflow.config": 1,
     "bloodflow.engine": 1,
@@ -60,6 +61,7 @@ RANKS = {
     "bloodflow.conformance": 5,
     "bloodflow.windowhost": 5,
     "bloodflow.plates": 5,
+    "bloodflow.shell": 5,
     "bloodflow.audit": 5,
 }
 
@@ -85,7 +87,13 @@ ROOTS = (
     "bloodflow.conformance",
     "bloodflow.windowhost",
     "bloodflow.plates",
+    "bloodflow.shell",
 )
+
+# The one package allowed to declare an `ffi` block, and the only one that may reach the operating
+# system's window API. A second FFI package would mean a second idea of what a native call is; the rule
+# exists so the boundary is a line in this file rather than a convention.
+HOST_FFI = ("bloodflow.platform",)
 
 # Dependencies that are used by a package's tests only. Each one is a deliberate exception, with the
 # reason this table has to carry: a shared type that lives in a higher package, used to build a fixture.
@@ -109,12 +117,14 @@ def package_files(workspace_dir: pathlib.Path) -> dict[str, dict]:
         deps = re.findall(r'Dep\s*\{\s*name:\s*"([^"]+)"', text)
         caps = re.search(r"^\s*caps:\s*\[([^\]]*)\]", text, re.M)
         entry = re.search(r'^\s*entry:\s*"([^"]+)"', text, re.M)
+        ffi = re.search(r"^\s*ffi:\s*Ffi\s*\{", text, re.M)
         packages[name.group(1)] = {
             "dir": manifest.parent,
             "manifest": manifest,
             "deps": deps,
             "caps": [c.strip() for c in (caps.group(1) if caps else "").split(",") if c.strip()],
             "entry": entry.group(1) if entry else None,
+            "ffi": ffi is not None,
         }
     return packages
 
@@ -245,6 +255,20 @@ def main() -> int:
     for name, meta in packages.items():
         if name in PURE and meta["caps"]:
             failures.append(f"{name}: is pure and must declare no capability, found {meta['caps']}")
+        if name in HOST_FFI and not meta["ffi"]:
+            violations.append(f"{name}: is in HOST_FFI but declares no `ffi` block")
+        if meta["ffi"] and name not in HOST_FFI:
+            violations.append(
+                f"{name}: declares `ffi`, and only {', '.join(HOST_FFI)} may: a native call is the "
+                "platform package's job, not a package's own"
+            )
+        if name in HOST_FFI and meta["caps"]:
+            violations.append(
+                f"{name}: declares {meta['caps']} — a window is not a capability; the display name and "
+                "the frame arrive as arguments"
+            )
+        if name in HOST_FFI and meta["entry"]:
+            violations.append(f"{name}: is in HOST_FFI and declares an entry; the adapter is a library")
         if meta["entry"] and name not in ROOTS:
             failures.append(f"{name}: declares an entry but is not a program root")
         if name in ROOTS and not meta["entry"]:

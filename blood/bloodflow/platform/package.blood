@@ -1,0 +1,45 @@
+/// `bloodflow.platform`: the operating system's window, behind one interface.
+///
+/// Phase 2.47. Phases 2.41–2.46 established that this workspace could not open a window *through the
+/// Blood `ui` toolkit*: `ui` is a fetched `[ffi]` package, it needs a `package.lock` this workspace does
+/// not have, its backend is a prebuilt wgpu-native artifact, and `ui.run` returns `2` on a runner with no
+/// display. That conclusion was correct and it was not the whole answer: **Blood 0.0.30 has a documented
+/// C ABI** (`blood guide ffi`), and an operating system's window is a C ABI. This package is that path,
+/// and unlike a fetched toolkit it needs no lock file, no registry, no prebuilt binary and no Rust: it
+/// calls the window system the host already ships.
+///
+/// What is in here:
+///
+/// - `native.blood` — the interface the rest of the workspace sees: [[WindowSpec]], [[NativeEvent]],
+///   [[OpenOutcome]] and the [[Window]] they describe. Nothing platform-specific escapes it.
+/// - `x11.blood` — Linux: `Display*`, `Window`, `GC` and `XEvent`, through `libX11`.
+/// - `win32.blood` — Windows: `HWND`, the message queue and GDI, through `user32` and `gdi32`.
+/// - `cocoa.blood` — macOS: `NSApplication` and `NSWindow` through the Objective-C runtime.
+///
+/// The adapters are selected by `std.os.target_os()` inside `if` blocks the compiler prunes, which is how
+/// `std` itself is written across hosts (`std/sys/pal/watch.blood`): a Windows build emits no X11 symbol,
+/// and the Linux build links no framework. One package, one interface, three implementations, and no
+/// `cfg` of our own invention.
+///
+/// What is deliberately **not** here: no capability of any kind (`caps: []` — a window is not the file
+/// system, the network, the clock or the environment, and the display name arrives as an argument), no
+/// pixel format of its own (a frame is the same `0x00RRGGBB` buffer `bloodflow.raster` already produces),
+/// no renderer, no download engine, and no state that outlives the [[Window]] value it belongs to.
+Package {
+    name: "bloodflow.platform"
+    caps: []
+    test_caps: []
+
+    // The C symbols this package is allowed to name, by the rule `blood guide ffi` sets: an exact name
+    // or a trailing `*`, and nothing outside this list can be called. Xlib's whole surface is listed as
+    // `X*`; a Win32 or Cocoa adapter adds its own names here when it lands, and the declarations the
+    // compiler prunes on other targets are never symbols a build asks the linker for.
+    ffi: Ffi {
+        symbols: [
+            "X*",
+        ]
+        linux: Link {
+            libs: ["X11"]
+        }
+    }
+}

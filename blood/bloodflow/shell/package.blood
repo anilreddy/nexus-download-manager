@@ -1,0 +1,33 @@
+/// `bloodflow.shell`: the desktop application, launched — a real window, a real event loop, and the
+/// session behind them.
+///
+/// Phase 2.47. This is the program the milestone asked for: it opens the operating system's own window
+/// through `bloodflow.platform`, keeps it on screen with an event loop that blocks instead of spinning,
+/// renders the application's real state into it, and releases every native resource when the window
+/// closes. It is not a simulation of a window and it does not claim to be one: when the host has no
+/// display it says so and exits `3`, which is a result rather than a pass.
+///
+/// The three parts of the program are separate on purpose, because they are three different jobs:
+///
+/// - `main.blood` — the process: argument parsing, opening the window, the loop, the exit code.
+/// - `frame.blood` — the composition seam: the application's state in, the design's paint list out, and
+///   the CPU backend's pixels after that. Nothing here knows what a window is.
+/// - `adapt.blood` — the translation: a [[bloodflow.platform.NativeEvent]] into the
+///   [[bloodflow.window.Signal]] the foundation's state machine already understands, and the frame pump's
+///   answer back into a redraw.
+///
+/// What is deliberately **not** here: no download engine of its own, no second copy of the window
+/// lifecycle (`bloodflow.window` owns that), no renderer beyond the CPU reference backend
+/// (`bloodflow.raster` owns that), and no fabricated frame — if the renderer cannot produce pixels, the
+/// window shows the palette's canvas and the program says which of the two it drew.
+Package {
+    name: "bloodflow.shell"
+    entry: "bloodflow.shell.main"
+    caps: [.Env, .Stdio]
+    test_caps: [.Env, .Stdio]
+    deps: [
+        Dep { name: "bloodflow.config", caps: [] }
+        Dep { name: "bloodflow.platform", caps: [] }
+        Dep { name: "bloodflow.ui", caps: [] }
+    ]
+}
