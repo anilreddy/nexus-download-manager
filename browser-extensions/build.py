@@ -33,10 +33,18 @@ def build(output: Path) -> None:
     firefox_manifest = json.loads(read("manifest.firefox.json"))
     assert chrome_manifest["manifest_version"] == 3
     assert firefox_manifest["manifest_version"] == 2
-    assert "webRequest" in chrome_manifest["permissions"]
-    assert "webRequest" in firefox_manifest["permissions"]
-    assert "contextMenus" in chrome_manifest["permissions"]
-    assert "contextMenus" in firefox_manifest["permissions"]
+    # The extension observes downloads through `chrome.downloads` and reads nothing off the wire:
+    # it must NOT ask for `webRequest`, because intercepting headers is exactly what this design
+    # refuses (see the forbidden markers above). The assertion therefore holds the permission list
+    # to the design, rather than the other way round.
+    for manifest_name, manifest in (
+        ("manifest.chrome.json", chrome_manifest),
+        ("manifest.firefox.json", firefox_manifest),
+    ):
+        assert "downloads" in manifest["permissions"], manifest_name
+        assert "contextMenus" in manifest["permissions"], manifest_name
+        assert "webRequest" not in manifest["permissions"], manifest_name
+        assert "webRequestBlocking" not in manifest["permissions"], manifest_name
 
     common = read("common.js")
     background = read("background.js")

@@ -1,5 +1,10 @@
 # BloodFlow browser extensions
 
+> **Status: unported.** The extension submits a link to the application's loopback bridge, and that
+> bridge is implemented by the **archived Rust application** — the active Blood implementation has no
+> bridge server yet, so there is nothing for these packages to talk to. The sources build and validate;
+> they do not work end to end with the current application.
+
 The extension packages can intercept actual HTTP/HTTPS browser download events and submit them to BloodFlow when interception is enabled. They also provide an explicit context-menu action. Chrome and Edge use the
 same Manifest V3 package; Firefox uses a separate Manifest V2 package.
 
@@ -8,7 +13,7 @@ same Manifest V3 package; Firefox uses a separate Manifest V2 package.
 From the repository root, with Python 3 installed:
 
 ```sh
-python3 browser-extensions/build.py --output /tmp/nexus-browser-extensions
+python3 browser-extensions/build.py --output /tmp/bloodflow-browser-extensions
 ```
 
 The script writes `chrome`, `edge`, and `firefox` directories. It also checks
