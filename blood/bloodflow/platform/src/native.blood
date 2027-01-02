@@ -70,7 +70,7 @@ pub fn WindowSpec.usable(spec: WindowSpec) -> bool {
     if spec.width > MAX_DIMENSION || spec.height > MAX_DIMENSION {
         return false
     }
-    if spec.title.len == 0u64 {
+    if spec.title.len() == 0u64 {
         return false
     }
     true
