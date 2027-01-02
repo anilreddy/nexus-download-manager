@@ -357,14 +357,14 @@ pub struct Finished {
 pub fn Controller.complete(c: Controller, id: u64, move begun: nexus.download.Begun) -> Finished
     needs { std.sys.Net, nexus.storage.StorageSink } {
     let result: nexus.download.DownloadResult = nexus.download.finish(move begun)
-    record(c, id, result)
+    record(c, id, move result)
 }
 
 /// Records the engine's answer on the row `id`, whatever produced it.
 ///
 /// One function for both shapes of exchange, so a resumed download and a fresh one cannot disagree about
 /// what "completed" writes into the queue.
-fn record(c: Controller, id: u64, result: nexus.download.DownloadResult) -> Finished {
+fn record(c: Controller, id: u64, move result: nexus.download.DownloadResult) -> Finished {
     let at: u64 = index_of(c, id)
     if at >= c.entries.len() {
         return Finished { controller: c.clone(), result: result }
@@ -621,7 +621,7 @@ pub fn Controller.complete_resumed(
     move begun: nexus.download.ResumeBegun,
 ) -> Finished needs { std.sys.Fs, std.sys.Net } {
     let result: nexus.download.DownloadResult = nexus.download.finish_resume(move begun)
-    record(c, id, result)
+    record(c, id, move result)
 }
 
 /// What cancelling a download produced.

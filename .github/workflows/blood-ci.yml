@@ -236,7 +236,12 @@ jobs:
           e search-sys "$(blood pkg search sys 2>&1)"
           e stdstore "$(ls -1 "${BLOOD_STD_STORE:-/nonexistent}" 2>&1)"
           e stddocs "$(ls -1 "${BLOOD_STD_STORE:-/nonexistent}"/docs 2>&1 | head -60)"
-          e grep-thread "$(grep -ril 'thread\|spawn' "${BLOOD_STD_STORE:-/nonexistent}" 2>/dev/null | head -20)"
+          names="$(find "${BLOOD_STD_STORE:-/nonexistent}" -name 'std.names' | head -1)"
+          catalog="$(find "${BLOOD_STD_STORE:-/nonexistent}" -name 'std.catalog.index' | head -1)"
+          e names-grep "$(tr -d '\000' < "$names" 2>/dev/null | grep -aiE 'thread|sync|channel|spawn|async|task|sched' | head -40)"
+          e names-head "$(tr -d '\000' < "$names" 2>/dev/null | head -c 3000)"
+          e catalog "$(tr -d '\000' < "$catalog" 2>/dev/null | head -c 2000)"
+          e gpu-search "$(blood pkg show gpu 2>&1 | head -c 2000)"
           exit 0
 
       - name: Run the Blood checks
