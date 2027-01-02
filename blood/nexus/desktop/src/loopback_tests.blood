@@ -712,7 +712,7 @@ test "cancelling keeps the staged bytes when the policy keeps them" {
 
         let leg: Resumed = lb_start_resumed(q, id)
         let head: str = payload[0u64..89u64].clone()
-        let cut: str = lb_cut_response(head, payload.len, "\"v1\"".clone())
+        let cut: str = lb_cut_response(head, payload.len, "\"v1\"")
         assert lb_served_keep(listener, cut)
         std.sys.Net.close_quiet(move listener)
         let failed: Finished = Controller.complete_resumed(leg.controller, id, leg.begun)
@@ -743,7 +743,7 @@ test "cancelling discards the staged bytes and the record when the policy says s
 
         let leg: Resumed = lb_start_resumed(q, id)
         let head: str = payload[0u64..89u64].clone()
-        let cut: str = lb_cut_response(head, payload.len, "\"v1\"".clone())
+        let cut: str = lb_cut_response(head, payload.len, "\"v1\"")
         assert lb_served_keep(listener, cut)
         std.sys.Net.close_quiet(move listener)
         let failed: Finished = Controller.complete_resumed(leg.controller, id, leg.begun)
