@@ -229,3 +229,20 @@ test "a terminal state is one a person must act on before anything else happens"
     assert Row.is_complete(finished())
     assert !Row.is_complete(moving())
 }
+
+test "every status is drawn with a role, and the two loud ones are not the same role" {
+    assert Status.role(Status.Downloading) is Role.Accent
+    assert Status.role(Status.Completed) is Role.Success
+    assert Status.role(Status.Failed) is Role.Danger
+    assert Status.role(Status.Paused) is Role.Warning
+    assert Status.role(Status.Queued) is Role.TextSecondary
+    assert Status.role(Status.Downloading) != Status.role(Status.Completed)
+    assert Status.role(Status.Downloading) != Status.role(Status.Failed)
+    assert Status.role(Status.Completed) != Status.role(Status.Failed)
+    // A row in flight is red, a finished one is green: the palette, not the caller, decides that.
+    let light: Theme = Theme.light()
+    let moving: Color = Theme.role(light, Status.role(Status.Downloading))
+    let finished: Color = Theme.role(light, Status.role(Status.Completed))
+    assert moving.r > moving.g
+    assert finished.g > finished.r
+}

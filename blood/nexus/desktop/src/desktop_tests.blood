@@ -276,3 +276,27 @@ test "a file name is a leaf, and a URL only suggests one it could save" {
     assert suggested_name("http://example.org/") is .None
     assert suggested_name("http://example.org/a/../b") == .Some("b")
 }
+
+test "a control takes its accent step from the pointer, and focus does not repaint it" {
+    assert accent_role(Phase.Rest) is nexus.ui.Role.Accent
+    assert accent_role(Phase.Hover) is nexus.ui.Role.AccentHover
+    assert accent_role(Phase.Pressed) is nexus.ui.Role.AccentPressed
+    assert accent_role(Phase.Focused) is nexus.ui.Role.Accent
+    assert accent_role(Phase.Disabled) is nexus.ui.Role.Accent
+    assert accent_role(Phase.Loading) is nexus.ui.Role.Accent
+    let light: nexus.ui.Theme = nexus.ui.Theme.light()
+    let rest: nexus.ui.Color = nexus.ui.Theme.role(light, nexus.ui.Role.Accent)
+    let hover: nexus.ui.Color = nexus.ui.Theme.role(light, accent_role(Phase.Hover))
+    let down: nexus.ui.Color = nexus.ui.Theme.role(light, accent_role(Phase.Pressed))
+    assert hover != rest
+    assert down != hover
+    assert nexus.ui.Color.luma(hover) < nexus.ui.Color.luma(rest)
+    // A press settles by two percent and takes the fast token on the way in, the base one on release.
+    assert scale_permille(Phase.Pressed) < scale_permille(Phase.Rest)
+    assert motion_for(Event.Press) is nexus.ui.Motion.Fast
+    assert motion_for(Event.Release) is nexus.ui.Motion.Base
+    assert transition(Phase.Hover, Event.Press, false).millis == nexus.ui.Motion.millis(
+        nexus.ui.Motion.Fast,
+    )
+    assert transition(Phase.Hover, Event.Press, true).millis == 0u64
+}

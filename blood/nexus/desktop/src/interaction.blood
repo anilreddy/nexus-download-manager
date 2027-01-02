@@ -164,6 +164,22 @@ pub fn elevation_of(p: Phase) -> nexus.ui.Elevation {
     }
 }
 
+/// The accent role a control in `p` is filled with.
+///
+/// The three values are token steps, not arithmetic on a colour: the palette decides what one step
+/// towards the crimson is, and this function only decides when to take it. Rest and focus share a fill
+/// — focus is shown by the ring, not by repainting the button — hover takes one step, press takes two.
+pub fn accent_role(p: Phase) -> nexus.ui.Role {
+    match p {
+        .Hover => nexus.ui.Role.AccentHover,
+        .Pressed => nexus.ui.Role.AccentPressed,
+        .Rest => nexus.ui.Role.Accent,
+        .Focused => nexus.ui.Role.Accent,
+        .Disabled => nexus.ui.Role.Accent,
+        .Loading => nexus.ui.Role.Accent,
+    }
+}
+
 /// How opaque a control is, in thousandths: a disabled control is dimmed, not hidden.
 pub fn opacity_permille(p: Phase) -> u64 {
     match p {

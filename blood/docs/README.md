@@ -209,6 +209,12 @@ error, or a database.
   against the capabilities Blood `0.0.30` was verified to have — and an explicit statement that none of
   it is implemented.
 
+- [`phase2-theme-blood-palette.md`](phase2-theme-blood-palette.md) — Phase 2.43: the Blood palette —
+  the language's red as the one accent, the four brief tokens that were refined because they measured
+  below 4.5:1, the contrast floors CI now enforces in integers, the two named motions, and
+  [`nexus-theme-preview.html`](nexus-theme-preview.html), a colour sheet generated from the source and
+  labelled as not a screenshot.
+
 ## Invariants this phase keeps
 
 1. **No Rust was removed** and no Rust dependency was added.
