@@ -179,8 +179,9 @@ priv fn lb_refuses(c: Controller, id: u64) -> bool
         .None => true,
         .Some(s) => {
             let unexpected: Started = s
-            let done: Finished = Controller.complete(unexpected.controller, id, unexpected.begun)
-            assert !done.result.is_completed()
+            let finished: Finished =
+                Controller.complete(unexpected.controller, id, unexpected.begun)
+            assert !finished.result.is_completed()
             false
         }
     }
@@ -278,7 +279,9 @@ test "a response that states no length completes with no percentage to show" {
         assert done.result.outcome is .Completed
         assert done.result.progress.expected == .None
         assert done.result.progress.written == payload.len
-        assert done.result.progress.is_stored_completely()
+        assert !done.result.progress.is_total_known()
+        assert !done.result.progress.is_stored_completely()
+        assert !done.result.progress.can_report_progress()
         assert nexus.download.Transfer.permille(done.result.progress) == .None
         assert done.controller.entries[0].expected == .None
         assert done.controller.entries[0].status is .Completed

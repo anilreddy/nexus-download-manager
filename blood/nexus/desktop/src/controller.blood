@@ -305,6 +305,12 @@ pub struct Started {
 /// The engine's own `begin` is called: it validates again, dials and writes the request. A refusal comes
 /// back in the engine's own vocabulary, and the entry records it — the queue never claims a transfer is
 /// running when no socket was opened.
+///
+/// Two things make an entry unstartable: it is not queued, and the queue has no free slot. The slot is
+/// checked here rather than only in [[Controller.next_ready]] because `max_concurrent` is a setting a
+/// person chose — a caller that picks an entry itself must not be able to exceed it. A loopback test
+/// found this the honest way: it asked to start a second row with one slot in use, the queue dialled,
+/// and nothing was there to answer the socket it had opened.
 pub fn Controller.start(c: Controller, id: u64) -> Option<Started>
     needs { std.sys.Dns, std.sys.Net } {
     let at: u64 = index_of(c, id)
@@ -312,6 +318,9 @@ pub fn Controller.start(c: Controller, id: u64) -> Option<Started>
         return .None
     }
     if !(c.entries[at].status is .Queued) {
+        return .None
+    }
+    if !Controller.has_capacity(c) {
         return .None
     }
     let entry: Entry = copy_of(c.entries[at])
