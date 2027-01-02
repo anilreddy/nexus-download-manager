@@ -83,7 +83,7 @@ priv fn plate(
 priv fn shoot(name: str, img: nexus.raster.Image) -> u64 needs { std.sys.Fs, std.sys.Stdio } {
     let path: str = "${OUT_DIR}/${name}.png"
     let written: std.Result<nexus.raster.Written, std.sys.IoError> = try {
-        std.Result.Ok { value: save(path, img) }
+        std.Result.Ok { value: save(path, img)? }
     } catch {
         err => std.Result.Err { error: err }
     }

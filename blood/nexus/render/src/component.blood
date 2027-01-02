@@ -287,15 +287,19 @@ pub fn content(
         clip(mut out, Area.of(0u64, 0u64, l.width, l.height))
     }
     if details {
-        let subject: Option<nexus.ui.Row> = .None
+        let found: u64 = rows.len()
         let k: u64 = 0u64
         while k < rows.len() {
-            if is_selected(selected, rows[k].id) {
-                subject = .Some(rows[k])
+            if is_selected(selected, rows[k].id) && found == rows.len() {
+                found = k
             }
             k = k + 1u64
         }
-        detail_panel(mut out, panel, subject, e)
+        if found < rows.len() {
+            detail_panel(mut out, panel, true, rows[found], e)
+        } else {
+            detail_panel(mut out, panel, false, empty_row(), e)
+        }
     }
 }
 
@@ -471,7 +475,7 @@ pub fn icon_button(mut out: Vec<Paint>, area: Area, c: Control, e: Effects) {
 
 /// The details panel: the selected download, its destination, its size, its speed and its status, with
 /// the two actions that apply to it.
-pub fn detail_panel(mut out: Vec<Paint>, area: Area, row: Option<nexus.ui.Row>, e: Effects) {
+pub fn detail_panel(mut out: Vec<Paint>, area: Area, has: bool, row: nexus.ui.Row, e: Effects) {
     if Area.is_empty(area) {
         return
     }
@@ -484,10 +488,7 @@ pub fn detail_panel(mut out: Vec<Paint>, area: Area, row: Option<nexus.ui.Row>, 
     let title_h: u64 = nexus.ui.TextStyle.line_height(.Title)
     let body: u64 = nexus.ui.TextStyle.line_height(.Body)
     let caption: u64 = nexus.ui.TextStyle.line_height(.Caption)
-    let subject: nexus.ui.Row = match row {
-        .Some(selected) => selected,
-        .None => empty_row(),
-    }
+    // The row is a borrow: the panel reads it and stores nothing, so the list keeps owning its rows.
     let line_y: u64 = area.y + pad
     text(mut out, Area.of(area.x + pad, line_y, inner_w, title_h), .Title, nexus.ui.Role.TextPrimary)
     line_y = line_y + title_h
@@ -509,11 +510,11 @@ pub fn detail_panel(mut out: Vec<Paint>, area: Area, row: Option<nexus.ui.Row>, 
         line_y = line_y + body + nexus.ui.SPACE_SM
         row_i = row_i + 1u64
     }
-    if area.height > line_y - area.y + nexus.ui.PROGRESS_HEIGHT + nexus.ui.SPACE_LG {
+    if has && area.height > line_y - area.y + nexus.ui.PROGRESS_HEIGHT + nexus.ui.SPACE_LG {
         let track = Area.of(area.x + pad, line_y, inner_w, nexus.ui.PROGRESS_HEIGHT)
-        match nexus.ui.Row.permille(subject) {
-            .Some(done) => progress(mut out, track, done, subject.status),
-            .None => progress(mut out, track, 0u64, subject.status),
+        match nexus.ui.Row.permille(row) {
+            .Some(done) => progress(mut out, track, done, row.status),
+            .None => progress(mut out, track, 0u64, row.status),
         }
     }
     let action_h: u64 = nexus.ui.CONTROL_HEIGHT

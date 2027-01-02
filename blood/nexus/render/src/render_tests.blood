@@ -180,7 +180,8 @@ test "the four layers differ where the design says they differ" {
     assert Layer.elevation(.Canvas, full) == nexus.ui.Elevation.Flat
     assert Layer.elevation(.Overlay, full) == nexus.ui.Elevation.Overlay
     assert Layer.radius(.Canvas, full) == 0u64
-    assert Layer.radius(.Surface, full) > 0u64
+    assert Layer.radius(.Surface, full) == 0u64
+    assert Layer.radius(.Overlay, full) > Layer.radius(.Surface, full)
     assert Layer.backdrop(.Canvas) == 0u64
     assert Layer.backdrop(.Overlay) > Layer.backdrop(.Surface)
 }
@@ -432,10 +433,20 @@ test "a dialog dims the window behind it and puts its card in the middle" {
 test "the details panel names the selected row, and holds a frame with none selected" {
     let v: View = sample(1180u64, 760u64, 3u64, nexus.ui.Screen.Content)
     let area: Area = details_area(v.layout)
+    let blank: nexus.ui.Row = nexus.ui.Row {
+        id: 0u64,
+        name: "",
+        source: "",
+        size: .None,
+        status: nexus.ui.Status.Queued,
+        written: 0u64,
+        speed: .None,
+        order: 0u64,
+    }
     let with_row: Vec<Paint> = Vec.new()
-    detail_panel(mut with_row, area, .Some(v.rows[0]), Effects.full())
+    detail_panel(mut with_row, area, true, v.rows[0], Effects.full())
     let without: Vec<Paint> = Vec.new()
-    detail_panel(mut without, area, .None, Effects.full())
+    detail_panel(mut without, area, false, blank, Effects.full())
     assert Tally.of(with_row).fills > 0u64
     assert Tally.of(without).fills > 0u64
     assert with_row.len() >= without.len()

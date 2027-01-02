@@ -138,12 +138,13 @@ test "the reference backend renders depth the way the design's flat fallback doe
     assert at(img.scanlines, img.width, 8u64, 20u64) == theme.canvas
     assert at(img.scanlines, img.width, 8u64, 8u64) == theme.canvas
     let layered: Vec<nexus.render.Paint> = Vec.new()
-    nexus.render.glass(mut layered, nexus.render.Area.of(0u64, 0u64, 12u64, 12u64), .Raised,
+    nexus.render.glass(mut layered, nexus.render.Area.of(0u64, 0u64, 40u64, 40u64), .Raised,
         nexus.render.Effects.full())
-    let panel: Image = Image.of(layered, theme, 12u64, 12u64)
-    // The border is drawn, so the panel has an edge even with no blur and no shadow behind it.
-    assert at(panel.scanlines, panel.width, 6u64, 0u64) == theme.border
-    assert at(panel.scanlines, panel.width, 6u64, 6u64) != theme.canvas
+    let panel: Image = Image.of(layered, theme, 40u64, 40u64)
+    // The border is drawn, so the panel has an edge even with no blur and no shadow behind it: the top
+    // of the panel is the border role, and the face inside it is not the canvas.
+    assert at(panel.scanlines, panel.width, 20u64, 0u64) == theme.border
+    assert at(panel.scanlines, panel.width, 20u64, 20u64) != theme.canvas
 }
 
 test "the same model renders the same bytes twice" {
