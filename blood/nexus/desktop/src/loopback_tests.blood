@@ -171,13 +171,15 @@ priv fn lb_start(c: Controller, id: u64) -> Started needs { std.sys.Dns, std.sys
 ///
 /// The `Some` arm is the failure the caller's assertion reports. It is still written so the linear
 /// exchange is finished rather than left open — a test that leaks a socket would be a worse bug than the
-/// one it is reporting.
+/// one it is reporting. The pattern binding is rebind to a `let` first: a value bound by a match arm is
+/// consumed whole or not at all, and this one is handed to `complete` field by field.
 priv fn lb_refuses(c: Controller, id: u64) -> bool
     needs { std.sys.Dns, std.sys.Net, nexus.storage.StorageSink } {
     match Controller.start(c, id) {
         .None => true,
         .Some(s) => {
-            let done: Finished = Controller.complete(s.controller, id, s.begun)
+            let unexpected: Started = s
+            let done: Finished = Controller.complete(unexpected.controller, id, unexpected.begun)
             assert !done.result.is_completed()
             false
         }
