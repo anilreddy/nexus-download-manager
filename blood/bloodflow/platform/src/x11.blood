@@ -156,7 +156,7 @@ priv fn x11_display(name: str) -> Option<XDisplay> needs { bloodflow.platform.Xl
 /// The root window of the default screen: the parent a top-level window is created under.
 priv fn x11_root(display: XDisplay) -> u64 needs { bloodflow.platform.Xlib } {
     if std.os.target_os() == 0u8 {
-                Xlib.default_root_window(display)
+        return Xlib.default_root_window(display)
     }
     0u64
 }
@@ -166,7 +166,7 @@ priv fn x11_root(display: XDisplay) -> u64 needs { bloodflow.platform.Xlib } {
 priv fn x11_create(display: XDisplay, parent: u64, spec: WindowSpec) -> u64 needs { bloodflow.platform.Xlib } {
     let background: u64 = spec.background.to_u64()
     if std.os.target_os() == 0u8 {
-                Xlib.create_simple_window(
+        return Xlib.create_simple_window(
             display, parent, 0i32, 0i32, spec.width.to_u32(), spec.height.to_u32(), 0u32, background, background,
         )
     }
@@ -178,7 +178,7 @@ priv fn x11_create(display: XDisplay, parent: u64, spec: WindowSpec) -> u64 need
 /// reaches the trace, which is where a test can read it.
 priv fn x11_name(display: XDisplay, window: u64, title: str) -> i32 needs { bloodflow.platform.Xlib } {
     if std.os.target_os() == 0u8 {
-                Xlib.store_name(display, window, c"BloodFlow")
+        return Xlib.store_name(display, window, c"BloodFlow")
     }
     0i32
 }
@@ -186,7 +186,7 @@ priv fn x11_name(display: XDisplay, window: u64, title: str) -> i32 needs { bloo
 /// `WM_DELETE_WINDOW`: the atom a window manager sends instead of killing the connection.
 priv fn x11_wm_delete(display: XDisplay) -> u64 needs { bloodflow.platform.Xlib } {
     if std.os.target_os() == 0u8 {
-                Xlib.intern_atom(display, c"WM_DELETE_WINDOW", 0i32)
+        return Xlib.intern_atom(display, c"WM_DELETE_WINDOW", 0i32)
     }
     0u64
 }
@@ -195,7 +195,7 @@ priv fn x11_wm_delete(display: XDisplay) -> u64 needs { bloodflow.platform.Xlib 
 /// than a disconnection.
 priv fn x11_wm_protocols(display: XDisplay, window: u64, atom: u64) -> i32 needs { bloodflow.platform.Xlib } {
     if std.os.target_os() == 0u8 {
-                Xlib.set_wm_protocols(display, window, XAtoms { first: atom }, 1i32)
+        return Xlib.set_wm_protocols(display, window, XAtoms { first: atom }, 1i32)
     }
     0i32
 }
@@ -203,7 +203,7 @@ priv fn x11_wm_protocols(display: XDisplay, window: u64, atom: u64) -> i32 needs
 /// Subscribes to the seven event masks in [[X_EVENT_MASK]].
 priv fn x11_select(display: XDisplay, window: u64) -> i32 needs { bloodflow.platform.Xlib } {
     if std.os.target_os() == 0u8 {
-                Xlib.select_input(display, window, X_EVENT_MASK)
+        return Xlib.select_input(display, window, X_EVENT_MASK)
     }
     0i32
 }
@@ -224,7 +224,7 @@ priv fn x11_gc(display: XDisplay, window: u64) -> Option<XGc> needs { bloodflow.
 /// Maps the window: until this call it exists and is not on screen.
 priv fn x11_map(display: XDisplay, window: u64) -> i32 needs { bloodflow.platform.Xlib } {
     if std.os.target_os() == 0u8 {
-                Xlib.map_window(display, window)
+        return Xlib.map_window(display, window)
     }
     0i32
 }
@@ -233,7 +233,7 @@ priv fn x11_map(display: XDisplay, window: u64) -> i32 needs { bloodflow.platfor
 /// is sitting in a client-side buffer.
 priv fn x11_sync(display: XDisplay) -> i32 needs { bloodflow.platform.Xlib } {
     if std.os.target_os() == 0u8 {
-                Xlib.sync(display, 0i32)
+        return Xlib.sync(display, 0i32)
     }
     0i32
 }
@@ -241,7 +241,7 @@ priv fn x11_sync(display: XDisplay) -> i32 needs { bloodflow.platform.Xlib } {
 /// Sends whatever is buffered, so a frame is not held back.
 priv fn x11_flush(display: XDisplay) -> i32 needs { bloodflow.platform.Xlib } {
     if std.os.target_os() == 0u8 {
-                Xlib.flush(display)
+        return Xlib.flush(display)
     }
     0i32
 }
@@ -249,7 +249,7 @@ priv fn x11_flush(display: XDisplay) -> i32 needs { bloodflow.platform.Xlib } {
 /// The next event, blocking until there is one. This is the idle strategy: no timer, no polling interval.
 priv fn x11_wait(display: XDisplay, mut event: XEvent) -> i32 needs { bloodflow.platform.Xlib } {
     if std.os.target_os() == 0u8 {
-                Xlib.next_event(display, mut event)
+        return Xlib.next_event(display, mut event)
     }
     0i32
 }
@@ -369,7 +369,7 @@ pub fn x11_fill(w: Window, color: u32) -> bool needs { bloodflow.platform.Xlib }
 /// Sets the graphics context's foreground pixel.
 priv fn x11_set_foreground(display: XDisplay, gc: XGc, pixel: u64) -> i32 needs { bloodflow.platform.Xlib } {
     if std.os.target_os() == 0u8 {
-                Xlib.set_foreground(display, gc, pixel)
+        return Xlib.set_foreground(display, gc, pixel)
     }
     0i32
 }
@@ -377,7 +377,7 @@ priv fn x11_set_foreground(display: XDisplay, gc: XGc, pixel: u64) -> i32 needs 
 /// Fills the whole drawable; the server clips it to the window's current size.
 priv fn x11_fill_rect(display: XDisplay, window: u64, gc: XGc) -> i32 needs { bloodflow.platform.Xlib } {
     if std.os.target_os() == 0u8 {
-                Xlib.fill_rectangle(display, window, gc, 0i32, 0i32, X_WHOLE_DRAWABLE, X_WHOLE_DRAWABLE)
+        return Xlib.fill_rectangle(display, window, gc, 0i32, 0i32, X_WHOLE_DRAWABLE, X_WHOLE_DRAWABLE)
     }
     0i32
 }
@@ -409,7 +409,7 @@ pub fn x11_close(mut w: Window) -> bool needs { bloodflow.platform.Xlib } {
 /// `XDestroyWindow`.
 priv fn x11_destroy(display: XDisplay, window: u64) -> i32 needs { bloodflow.platform.Xlib } {
     if std.os.target_os() == 0u8 {
-                Xlib.destroy_window(display, window)
+        return Xlib.destroy_window(display, window)
     }
     0i32
 }
@@ -417,7 +417,7 @@ priv fn x11_destroy(display: XDisplay, window: u64) -> i32 needs { bloodflow.pla
 /// `XFreeGC`.
 priv fn x11_free_gc(display: XDisplay, gc: XGc) -> i32 needs { bloodflow.platform.Xlib } {
     if std.os.target_os() == 0u8 {
-                Xlib.free_gc(display, gc)
+        return Xlib.free_gc(display, gc)
     }
     0i32
 }
@@ -425,7 +425,7 @@ priv fn x11_free_gc(display: XDisplay, gc: XGc) -> i32 needs { bloodflow.platfor
 /// `XCloseDisplay`: the connection itself, last.
 priv fn x11_close_display(display: XDisplay) -> i32 needs { bloodflow.platform.Xlib } {
     if std.os.target_os() == 0u8 {
-                Xlib.close_display(display)
+        return Xlib.close_display(display)
     }
     0i32
 }
@@ -483,7 +483,7 @@ pub fn x11_request_focus(display_name: str, target: u64) -> bool needs { bloodfl
 /// `XInternAtom` with `only_if_exists = False`.
 priv fn x11_atom(display: XDisplay, name: str) -> u64 needs { bloodflow.platform.Xlib } {
     if std.os.target_os() == 0u8 {
-                Xlib.intern_atom(display, c"WM_PROTOCOLS", 0i32)
+        return Xlib.intern_atom(display, c"WM_PROTOCOLS", 0i32)
     }
     0u64
 }
@@ -491,7 +491,7 @@ priv fn x11_atom(display: XDisplay, name: str) -> u64 needs { bloodflow.platform
 /// `XSendEvent` with an empty mask: the event goes to the window named, and to nothing else.
 priv fn x11_send(display: XDisplay, window: u64, mut event: XEvent) -> i32 needs { bloodflow.platform.Xlib } {
     if std.os.target_os() == 0u8 {
-                Xlib.send_event(display, window, 0i32, 0i64, mut event)
+        return Xlib.send_event(display, window, 0i32, 0i64, mut event)
     }
     0i32
 }
@@ -499,7 +499,7 @@ priv fn x11_send(display: XDisplay, window: u64, mut event: XEvent) -> i32 needs
 /// `XResizeWindow`.
 priv fn x11_resize(display: XDisplay, window: u64, width: u64, height: u64) -> i32 needs { bloodflow.platform.Xlib } {
     if std.os.target_os() == 0u8 {
-                Xlib.resize_window(display, window, width.to_u32(), height.to_u32())
+        return Xlib.resize_window(display, window, width.to_u32(), height.to_u32())
     }
     0i32
 }
@@ -507,7 +507,7 @@ priv fn x11_resize(display: XDisplay, window: u64, width: u64, height: u64) -> i
 /// `XSetInputFocus`.
 priv fn x11_focus(display: XDisplay, window: u64) -> i32 needs { bloodflow.platform.Xlib } {
     if std.os.target_os() == 0u8 {
-                Xlib.set_input_focus(display, window, X_REVERT_TO_PARENT, 0u64)
+        return Xlib.set_input_focus(display, window, X_REVERT_TO_PARENT, 0u64)
     }
     0i32
 }
