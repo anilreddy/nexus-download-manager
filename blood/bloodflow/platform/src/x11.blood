@@ -156,7 +156,7 @@ pub shareable extern service Xlib {
     fn map_window(display: XDisplay, window: u64) -> i32 = "XMapWindow";
     fn resize_window(display: XDisplay, window: u64, width: u32, height: u32) -> i32 = "XResizeWindow";
     fn set_input_focus(display: XDisplay, window: u64, revert_to: i32, time: u64) -> i32 = "XSetInputFocus";
-    fn send_event(display: XDisplay, window: u64, propagate: i32, mask: i64, event: XEvent) -> i32 = "XSendEvent";
+    fn send_event(display: XDisplay, window: u64, propagate: i32, mask: i64, mut event: XEvent) -> i32 = "XSendEvent";
     fn next_event(display: XDisplay, mut event: XEvent) -> i32 = "XNextEvent";
     fn sync(display: XDisplay, discard: i32) -> i32 = "XSync";
     fn flush(display: XDisplay) -> i32 = "XFlush";
