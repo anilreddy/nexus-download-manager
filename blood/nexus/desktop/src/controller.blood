@@ -250,7 +250,7 @@ priv fn with_status(e: Entry, status: nexus.ui.Status) -> Entry {
 
 /// The staging path of `e`, built once per call rather than inside a loop.
 priv fn partial_of(e: Entry) -> str {
-    partial_path(e.directory, e.filename)
+    partial_path(e.directory.clone(), e.filename.clone())
 }
 
 /// The index of `id` in the queue, or the queue's length when it is not there.
