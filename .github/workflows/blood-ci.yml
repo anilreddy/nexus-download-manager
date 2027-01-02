@@ -236,40 +236,23 @@ jobs:
           echo "active workspace (${{ matrix.os }}): no Cargo.toml, no Cargo.lock, no .rs, no build.rs"
 
       - name: Probe the toolchain's own surface
-        # TEMPORARY (Phase 2.42d): the questions this phase has to answer — is there a thread, a channel,
-        # a GPU surface, any window verb — are answered by the pinned compiler or not at all. Read back
+        # TEMPORARY (Phase 2.42d, trimmed by 2.46): the questions this phase has to answer are
+        # answered by the pinned compiler or not at all. GitHub keeps ten notice annotations per
+        # step, so the probe asks three questions and packs each answer into one notice. Read back
         # from check-run annotations, then reverted.
         if: matrix.os == 'ubuntu-latest'
         shell: bash
         run: |
           set +e
           e() { printf '::notice title=probe %s::%s\n' "$1" "$(printf '%s' "$2" | head -c 4000 | tr '\n' ' | ')"; }
-          e verbs "$(blood --help-all 2>&1)"
-          e search-thread "$(blood pkg search thread 2>&1)"
-          e search-sync "$(blood pkg search sync 2>&1)"
-          e search-gpu "$(blood pkg search gpu 2>&1)"
-          e search-window "$(blood pkg search window 2>&1)"
-          e search-sys "$(blood pkg search sys 2>&1)"
-          e stdstore "$(ls -1 "${BLOOD_STD_STORE:-/nonexistent}" 2>&1)"
-          e stddocs "$(ls -1 "${BLOOD_STD_STORE:-/nonexistent}"/docs 2>&1 | head -60)"
           names="$(find "${BLOOD_STD_STORE:-/nonexistent}" -name 'std.names' | head -1)"
-          catalog="$(find "${BLOOD_STD_STORE:-/nonexistent}" -name 'std.catalog.index' | head -1)"
-          e names-grep "$(tr -d '\000' < "$names" 2>/dev/null | grep -aiE 'thread|sync|channel|spawn|async|task|sched' | head -40)"
-          e names-head "$(tr -d '\000' < "$names" 2>/dev/null | head -c 3000)"
-          e catalog "$(tr -d '\000' < "$catalog" 2>/dev/null | head -c 2000)"
-          e gpu-search "$(blood pkg show gpu 2>&1 | head -c 2000)"
-          # Phase 2.46: what can this toolchain draw *with*? A renderer must not be invented if the
-          # standard library already ships one, so the drawing, image and font surface is read before
-          # a single line of it is written.
-          e search-draw "$(blood pkg search draw 2>&1 | head -c 1200)"
-          e search-image "$(blood pkg search image 2>&1 | head -c 1200)"
-          e search-font "$(blood pkg search font 2>&1 | head -c 800)"
-          e guide-std "$( cd "${WORKSPACE_DIR:-blood}" && blood guide std 2>&1 | head -c 3500 )"
-          e show-draw "$( cd "${WORKSPACE_DIR:-blood}" && blood show std.draw 2>&1 | head -c 2500 )"
-          e sig-draw "$( cd "${WORKSPACE_DIR:-blood}" && blood show std.draw --sig 2>&1 | head -c 2500 )"
-          e names-draw "$(tr -d '\000' < "$names" 2>/dev/null | grep -aiE 'draw|pixel|png|font|glyph|raster|canvas|blend|composite' | head -60)"
-          ( cd "${WORKSPACE_DIR:-blood}" && blood lint 2>&1 | grep -a 'warning lint' | head -6 | cut -c1-240 ) > /tmp/warns.txt || true
-          e warnings "$(cat /tmp/warns.txt)"
+          e compiler "$(blood --version 2>&1)"
+          # The symbol index: everything the standard library offers that a renderer could use.
+          e draw-names "$(tr -d '\000' < "$names" 2>/dev/null | grep -aiE 'draw|pixel|png|image|font|glyph|raster|canvas|blend|composite|color|colour' | head -80)"
+          # The module outline and the signatures, if the verb resolves the std symbols.
+          e draw-show "$( cd "${WORKSPACE_DIR:-blood}" && blood show std.draw --sig 2>&1 | head -c 1800; printf ' ||| '; blood map std 2>&1 | head -c 1800 )"
+          # The cheat sheet names modules even when show does not resolve them.
+          e draw-guide "$( cd "${WORKSPACE_DIR:-blood}" && blood guide std 2>&1 | head -c 3500 )"
           exit 0
 
       - name: Run the Blood checks
