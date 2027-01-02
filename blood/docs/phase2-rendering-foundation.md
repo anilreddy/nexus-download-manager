@@ -188,7 +188,8 @@ The frames from the second run are published as the `nexus-plates` artifact.
 
 ## 9. What was verified, and what is still only planned
 
-The first green run of this phase was `53263797832` on `94803a3`, all three runners:
+The run that verified this code is `53264708544` on `8aaa7fd`, all three runners; `53263797832` on
+`94803a3` was green before the two extra frame checks of §8 were added:
 
 | Runner | Verdict |
 | --- | --- |
@@ -205,7 +206,7 @@ programs run twice byte-identically, `build`, and the new plate step.
 | --- | --- |
 | The paint list, glass layers, damage tracking and components type-check and pass their tests on all three runners | **Verified** — 24 tests. |
 | Seven frames render, are PNGs, and reproduce byte for byte on two runs on each host | **Verified in CI**: seven files per host, each with the PNG signature `89 50 4E 47 0D 0A 1A 0A`, byte-identical between the two runs, and published as the `nexus-plates` artifact. |
-| The frames differ when the model differs, and carry the geometry they were asked for | **Verified in CI**: the dark frame is not byte-identical to the light one, and the `IHDR` header of a 1180×760 plate and of the 800×560 one is read back out of the file and compared. |
+| The frames differ when the model differs, and carry the geometry they were asked for | **Verified in CI**: the dark frame is not byte-identical to the light one, and the `IHDR` header of a 1180×760 plate and of the 800×560 one is read back out of the file and compared. This check is what caught macOS's `od` wrapping its output: the assertion failed there, the bytes are now squeezed into one record, and the same three hosts agree. |
 | The reference backend's pixel arithmetic, including corner coverage and clipping | **Verified** — 14 tests. |
 | A GPU backend exists | **No.** Nothing here calls `ui`, wgpu, Metal or D3D12, and no runner has a GPU. |
 | A window opens, or a frame is presented to a screen | **No.** Phase 2.45's finding stands unchanged. |
