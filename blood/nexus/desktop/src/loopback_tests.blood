@@ -91,7 +91,7 @@ priv fn lb_answer(move peer: std.os.Fd, response: str) -> bool needs { std.sys.N
     } catch {
         std.sys.IoError { .. } => false,
     }
-    let bytes: std.bytes.Bytes = std.bytes.Bytes.from_vec(std.bytes.of_str(response.clone()))
+    let bytes: std.bytes.Bytes = std.bytes.Bytes.from_vec(std.bytes.of_str(response))
     let sent: bool = try {
         std.sys.Net.send(peer, bytes.view_of())?
         std.sys.Net.shutdown_write(peer)?
@@ -150,7 +150,7 @@ priv fn lb_body_response(body: str) -> str {
 
 /// Whether `name` exists in `room`.
 priv fn lb_exists(room: str, name: str) -> bool needs { std.sys.Fs } {
-    let path: str = std.path.join(room.clone(), name.clone())
+    let path: str = std.path.join(room, name)
     let found: bool = try {
         std.sys.Fs.exists(path)?
     } catch {
@@ -193,7 +193,7 @@ priv fn lb_refuses(c: Controller, id: u64) -> bool
 /// Whether `name` in `room` holds exactly `expected`.
 priv fn lb_holds(room: str, name: str, expected: str)
     -> bool needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
-    let path: str = std.path.join(room.clone(), name.clone())
+    let path: str = std.path.join(room, name)
     if !std.sys.Fs.exists(path.clone())? {
         return false
     }
@@ -290,7 +290,7 @@ priv fn lb_size(path: str) -> u64 needs { std.sys.Fs } {
 
 /// The staging path the storage layer writes for `name` in `room`.
 priv fn lb_staging(room: str, name: str) -> str {
-    std.path.join(room.clone(), nexus.disk.staging_name(name))
+    std.path.join(room, nexus.disk.staging_name(name))
 }
 
 test "a queued download is started, answered and completed as a real file" {

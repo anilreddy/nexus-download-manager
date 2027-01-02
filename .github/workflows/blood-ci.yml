@@ -282,7 +282,7 @@ jobs:
             if [ "$rc" -ne 0 ]; then
               printf '   FAILED (exit %s): %s\n' "$rc" "$name"
               # Compiler diagnostics and test verdicts, without the surrounding source excerpts.
-              annotate "blood $* (${{ matrix.os }}): diagnostics" "$(grep -aE '^\[(check|lint)\]|^error|^ *--> |fail cases=|assert failed|^blood ' "$name.log" | head -c 24000)"
+              annotate "blood $* (${{ matrix.os }}): diagnostics" "$(grep -aE '^\[(check|lint)\]|^error|^ *--> |warning lint|fail cases=|assert failed|^blood ' "$name.log" | head -c 24000)"
               annotate "blood $* (${{ matrix.os }}): tail" "$(tail -c 3000 "$name.log")"
               failures=$((failures + 1))
               if [ "$diagnosed" -eq 0 ]; then
