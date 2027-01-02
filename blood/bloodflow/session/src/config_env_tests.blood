@@ -58,8 +58,8 @@ test "a variable still set under its retired NEXUS name is read" {
 
 test "the BloodFlow name wins when both spellings are set" {
     let environment = std.sys.EnvMap.empty()
-    environment.set(LEGACY_MAX_CONCURRENT_ENV, "7")?
-    environment.set(MAX_CONCURRENT_ENV, "3")?
+    environment.set(LEGACY_MAX_CONCURRENT_ENV.clone(), "7")?
+    environment.set(MAX_CONCURRENT_ENV.clone(), "3")?
     provide { std.sys.Env.Fixed(move environment) } {
         let config = from_env(bloodflow.core.Config.default())?
         assert config.downloads.max_concurrent_downloads == 3u64
@@ -84,26 +84,26 @@ test "a bad value under the retired name fails against the name that answered" {
 
 test "every variable has a BloodFlow spelling and a retired one, and they never collide" {
     let current: Vec<str> = Vec.new()
-    current.push(MAX_CONCURRENT_ENV)
-    current.push(MAX_SEGMENTS_ENV)
-    current.push(GLOBAL_CONNECTIONS_ENV)
-    current.push(CONNECT_TIMEOUT_ENV)
-    current.push(REQUEST_TIMEOUT_ENV)
-    current.push(MAX_RETRIES_ENV)
-    current.push(LOG_LEVEL_ENV)
-    current.push(DEFAULT_DIRECTORY_ENV)
-    current.push(DATABASE_PATH_ENV)
+    current.push(MAX_CONCURRENT_ENV.clone())
+    current.push(MAX_SEGMENTS_ENV.clone())
+    current.push(GLOBAL_CONNECTIONS_ENV.clone())
+    current.push(CONNECT_TIMEOUT_ENV.clone())
+    current.push(REQUEST_TIMEOUT_ENV.clone())
+    current.push(MAX_RETRIES_ENV.clone())
+    current.push(LOG_LEVEL_ENV.clone())
+    current.push(DEFAULT_DIRECTORY_ENV.clone())
+    current.push(DATABASE_PATH_ENV.clone())
 
     let retired: Vec<str> = Vec.new()
-    retired.push(LEGACY_MAX_CONCURRENT_ENV)
-    retired.push(LEGACY_MAX_SEGMENTS_ENV)
-    retired.push(LEGACY_GLOBAL_CONNECTIONS_ENV)
-    retired.push(LEGACY_CONNECT_TIMEOUT_ENV)
-    retired.push(LEGACY_REQUEST_TIMEOUT_ENV)
-    retired.push(LEGACY_MAX_RETRIES_ENV)
-    retired.push(LEGACY_LOG_LEVEL_ENV)
-    retired.push(LEGACY_DEFAULT_DIRECTORY_ENV)
-    retired.push(LEGACY_DATABASE_PATH_ENV)
+    retired.push(LEGACY_MAX_CONCURRENT_ENV.clone())
+    retired.push(LEGACY_MAX_SEGMENTS_ENV.clone())
+    retired.push(LEGACY_GLOBAL_CONNECTIONS_ENV.clone())
+    retired.push(LEGACY_CONNECT_TIMEOUT_ENV.clone())
+    retired.push(LEGACY_REQUEST_TIMEOUT_ENV.clone())
+    retired.push(LEGACY_MAX_RETRIES_ENV.clone())
+    retired.push(LEGACY_LOG_LEVEL_ENV.clone())
+    retired.push(LEGACY_DEFAULT_DIRECTORY_ENV.clone())
+    retired.push(LEGACY_DATABASE_PATH_ENV.clone())
 
     assert current.len() == 9u64
     assert retired.len() == 9u64

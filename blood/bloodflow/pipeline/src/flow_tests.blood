@@ -235,15 +235,16 @@ test "a finished run reports a full transfer in permille" {
 
 test "the stored content is exactly the bytes the chunks carried" {
     provide { bloodflow.transport.HttpTransport.Mock, bloodflow.storage.StorageSink.Memory } {
-        let answer = pipeline_answer(200u64, .Some(18u64))
+        let answer = pipeline_answer(200u64, .Some(22u64))
         bloodflow.transport.MockControl.register_response(https_key(), answer)?
         let chunks = two_chunks("bloodflow-", "download.bin")
-        let result = run_record(https_record("download-3.bin", .Some(18u64)), chunks)
+        let result = run_record(https_record("download-3.bin", .Some(22u64)), chunks)
         assert result.outcome is .Completed
         let expected: std.bytes.Bytes = std.bytes.Bytes.new()
         std.bytes.Bytes.push_str(mut expected, "bloodflow-download.bin")
         let .Some(data) = bloodflow.storage.StorageControl.content() else { assert false }
-        assert data.len() == 18u64
+        // Ten bytes of the product name and twelve of the file name: the count follows the chunks.
+        assert data.len() == 22u64
         assert std.bytes.eq(data.view_of(), expected.view_of())
     }
 }
