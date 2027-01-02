@@ -260,8 +260,10 @@ test "a window draws the shell, the sidebar, the toolbar and only the rows that 
     assert tally.total() > 0u64
     assert tally.clips == 2u64
     assert tally.texts >= nexus.ui.Section.sidebar().len()
-    assert tally.blurs >= 1u64
-    assert tally.shadows >= 1u64
+    // One backdrop blur for the sidebar, which is the only glass surface in this frame, and no shadow:
+    // a canvas and a surface sit flat, and this window has nothing lifted above them.
+    assert tally.blurs == 1u64
+    assert tally.shadows == 0u64
     assert Tally.total(tally) < 400u64
 }
 
@@ -301,7 +303,8 @@ test "the list is clipped to its pane and draws nothing for an empty screen" {
 test "a compact window keeps the rail, the rows and the toolbar's action" {
     let compact: View = sample(800u64, 600u64, 6u64, nexus.ui.Screen.Content)
     assert compact.layout.sidebar_labels == false
-    assert compact.layout.search_visible == false
+    assert compact.layout.sidebar_width == nexus.ui.SIDEBAR_RAIL_WIDTH
+    assert compact.layout.row_height == nexus.ui.ROW_HEIGHT_COMPACT
     let paints: Vec<Paint> = Vec.new()
     window(mut paints, compact)
     let tally: Tally = Tally.of(paints)
