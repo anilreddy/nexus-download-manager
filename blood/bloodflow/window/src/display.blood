@@ -1,0 +1,78 @@
+/// Display geometry: logical pixels, physical pixels, and the layout a size resolves to.
+///
+/// A native window has two coordinate systems. The application lays out in **logical** pixels, which
+/// is what a design token means; the device draws in **physical** pixels, which is what a surface is
+/// allocated as. The ratio between them is the display scale, and it is not constant: a window dragged
+/// from a laptop panel to an external monitor crosses a boundary where 1 logical pixel stops being 1
+/// physical one.
+///
+/// Everything here is therefore stated in thousandths — `1500` is 1.5x — because an integer ratio is
+/// exact, comparable and printable, and a float would be none of those at the edges. Layout stays
+/// logical throughout: a window does not reflow because it was dragged onto a denser panel, it is
+/// simply drawn with more pixels.
+namespace bloodflow.window;
+
+/// A size in logical pixels.
+@derive(std.Eq, Copy, Show)
+pub struct Size {
+    pub width: u64,
+    pub height: u64,
+}
+
+/// A window's geometry: its logical size and the scale of the display it is on, in thousandths.
+@derive(std.Eq, Copy, Show)
+pub struct Display {
+    pub size: Size,
+    pub scale: u64,
+}
+
+/// A window of `width` by `height` logical pixels on a display at nominal scale.
+///
+/// The size is not clamped here. Clamping is a layout decision, and `Display.layout` delegates it to
+/// `bloodflow.ui.Layout.of`, which is the one place that knows the smallest window this application opens.
+pub fn Display.of(width: u64, height: u64) -> Display {
+    Display {
+        size: Size { width: width, height: height },
+        scale: 1000u64,
+    }
+}
+
+/// The same window on a display of another scale.
+pub fn Display.at(d: Display, permille: u64) -> Display {
+    Display { size: d.size, scale: permille }
+}
+
+/// `px` logical pixels at `permille`, rounded to the nearest physical pixel.
+///
+/// Half a pixel rounds up, which is the rule that keeps a one-pixel hairline one pixel wide at 1.5x
+/// instead of rounding it away.
+pub fn physical_px(px: u64, permille: u64) -> u64 {
+    (px * permille + 500u64) / 1000u64
+}
+
+/// The physical pixels `d` covers, which is the surface the adapter allocates.
+pub fn Display.physical(d: Display) -> Size {
+    Size {
+        width: physical_px(d.size.width, d.scale),
+        height: physical_px(d.size.height, d.scale),
+    }
+}
+
+/// The layout `d` resolves to.
+///
+/// The layout is a function of the logical size only, so the same window at 1x and at 2x has the same
+/// layout and twice the pixels.
+pub fn Display.layout(d: Display) -> bloodflow.ui.Layout {
+    bloodflow.ui.Layout.of(d.size.width, d.size.height)
+}
+
+/// Whether two displays cover the same logical area at the same scale, so a redraw can be skipped
+/// rather than drawn twice.
+pub fn Display.same(a: Display, b: Display) -> bool {
+    a.size.width == b.size.width && a.size.height == b.size.height && a.scale == b.scale
+}
+
+/// Whether `d` is smaller than the window this application opens, so its layout was clamped up.
+pub fn Display.is_clamped(d: Display) -> bool {
+    !bloodflow.ui.Layout.is_supported(d.size.width, d.size.height)
+}

@@ -6,24 +6,24 @@ Each of those phases proved one link and stopped. This phase is the chain: **a U
 in, and a correct file comes out** — over a real TCP connection, into a real directory, on Linux,
 Windows and macOS.
 
-The answer is a fifteenth workspace member, `nexus.download`: 7 files, 26 tests, and no mock transport,
+The answer is a fifteenth workspace member, `bloodflow.download`: 7 files, 26 tests, and no mock transport,
 no in-memory storage and no simulated network anywhere in it. Every test that claims bytes were stored
 reads them back off the disk it stored them on, and every one of those bytes arrived over a loopback
-socket through the real `nexus.net`, `nexus.wire`, `nexus.transport` and `nexus.storage` layers.
+socket through the real `bloodflow.net`, `bloodflow.wire`, `bloodflow.transport` and `bloodflow.storage` layers.
 
 ## 1. Prerequisites, checked before any code
 
 Verified against the pinned toolchain (Blood 0.0.30, `#b47e811c`, store vintage `#0a10e4f8`) and the
 merged workspace, not against memory:
 
-- real TCP — `nexus.net.Connection` and `nexus.net.Endpoint` (Phase 2.32, name resolution included);
-- response streaming — `nexus.wire.ResponseStream` with content-length, chunked and close-delimited
+- real TCP — `bloodflow.net.Connection` and `bloodflow.net.Endpoint` (Phase 2.32, name resolution included);
+- response streaming — `bloodflow.wire.ResponseStream` with content-length, chunked and close-delimited
   framing, `Limits.standard()` and `WireError` (Phase 2.34);
-- filesystem storage — `nexus.disk`'s `StorageSink.File`: staging file, append, flush, publish by
+- filesystem storage — `bloodflow.disk`'s `StorageSink.File`: staging file, append, flush, publish by
   rename, abort (Phase 2.35);
-- the domain rules a download must not re-invent — `nexus.http.Destination.issues`,
-  `nexus.core.is_safe_filename`, `nexus.storage.OverwritePolicy`, `nexus.core.ErrorCode`;
-- the command handlers: `nexus.app` has no download verb yet, so this phase adds a library API and no
+- the domain rules a download must not re-invent — `bloodflow.http.Destination.issues`,
+  `bloodflow.core.is_safe_filename`, `bloodflow.storage.OverwritePolicy`, `bloodflow.core.ErrorCode`;
+- the command handlers: `bloodflow.app` has no download verb yet, so this phase adds a library API and no
   CLI surface, and it touches no UI, no database and no scheduler.
 
 **TLS remains unavailable at 0.0.30**, exactly as Phase 2.33 measured (a dependency model that admits
@@ -36,8 +36,8 @@ value the caller can print, not a lie the caller can ship.
 ## 2. Two calls, one reason
 
 ```blood
-let begun: nexus.download.Begun = nexus.download.begin(url, destination, policy, limits, window)
-let done: nexus.download.DownloadResult = nexus.download.finish(begun)
+let begun: bloodflow.download.Begun = bloodflow.download.begin(url, destination, policy, limits, window)
+let done: bloodflow.download.DownloadResult = bloodflow.download.finish(begun)
 ```
 
 `begin` validates, prepares and dials; `finish` reads the response, stores the body, validates the
@@ -63,10 +63,10 @@ descriptor at all: `Refused { url, error }` is a value.
 | 1 | accept the request | `begin(url, destination, policy, limits, window)` |
 | 2 | validate URL and destination | `Target.parse`, `Destination.issues`, `is_safe_filename` |
 | 3 | prepare the record | `Plan { target, directory, filename, policy, window, limits }` |
-| 4 | establish the connection | `nexus.net.Endpoint.parse` → `nexus.net.Connection.open` |
-| 5 | send the GET | `request.get_bytes` → `nexus.net.Connection.send_all` |
-| 6 | parse and validate the response | `nexus.wire.Head` — version, status, framing |
-| 7 | open destination storage | `nexus.storage.StorageSink.open` over `nexus.disk`'s backend |
+| 4 | establish the connection | `bloodflow.net.Endpoint.parse` → `bloodflow.net.Connection.open` |
+| 5 | send the GET | `request.get_bytes` → `bloodflow.net.Connection.send_all` |
+| 6 | parse and validate the response | `bloodflow.wire.Head` — version, status, framing |
+| 7 | open destination storage | `bloodflow.storage.StorageSink.open` over `bloodflow.disk`'s backend |
 | 8 | stream chunks into storage | `ResponseStream.next` → `BodyChunk` → `StorageSink.write` |
 | 9 | update progress as bytes are stored | `Transfer { received, written, expected }` |
 | 10 | validate the final length when known | `Head.expected` against the stored count |
@@ -87,7 +87,7 @@ vocabulary for every way the order can stop.
 | `Host` header | the host and, when the URL named one, `:port`; an IPv6 literal is re-bracketed |
 | request headers | `User-Agent: nexus/0.0.30`, `Accept: */*`, `Accept-Encoding: identity`, `Connection: close` |
 | `Content-Length` | the wire reads exactly that many bytes; a short body is `truncated_body` |
-| chunked | decoded by `nexus.wire`; no length is promised, so none is claimed |
+| chunked | decoded by `bloodflow.wire`; no length is promised, so none is claimed |
 | close-delimited | stored until the peer closes; `expected` stays unknown |
 | status | 200–299 proceeds; 3xx is `redirect_not_followed`; anything else is `status_rejected` |
 | redirects | **not followed**, by decision: the target is reported, the exchange stops |
@@ -190,7 +190,7 @@ claimed.** Run `53125752536`-line of runs on Blood 0.0.30 reached
 | `macos-latest` | picked 732, executed 732, passed 732, failed 0, refused 0 |
 
 `blood check` and `blood test` are green with 26 new tests. `blood lint` still reports at least one
-blocking finding in `nexus/download` that the CI annotations cannot show in full (the step annotates
+blocking finding in `bloodflow/download` that the CI annotations cannot show in full (the step annotates
 only the last 3000 bytes of the log, and this package's path sorts before the members whose advice
 fills that window). A probe that renamed the member to sort last exhibited two `redundant_self_copy`
 findings in `stream_body`, both since fixed; the remaining one has not been identified yet, and no green
@@ -220,9 +220,9 @@ run rather than a claim about it.
 
 ## 11. What changed in the workspace
 
-`blood/workspace.blood` lists a fifteenth member, `nexus/download`, with `caps: [.Fs, .Net]`,
-`test_caps: [.Env, .Fs, .Net]`, and dependencies `nexus.core`, `nexus.disk`, `nexus.http`,
-`nexus.net`, `nexus.storage`, `nexus.transport`, `nexus.wire`. No other member was touched, and
+`blood/workspace.blood` lists a fifteenth member, `bloodflow/download`, with `caps: [.Fs, .Net]`,
+`test_caps: [.Env, .Fs, .Net]`, and dependencies `bloodflow.core`, `bloodflow.disk`, `bloodflow.http`,
+`bloodflow.net`, `bloodflow.storage`, `bloodflow.transport`, `bloodflow.wire`. No other member was touched, and
 `.github/workflows/blood-ci.yml` is unchanged.
 
 ## 12. Reproducing the verdict

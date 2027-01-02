@@ -1,0 +1,21 @@
+/// `bloodflow.audit`: the Phase 2.31 runtime capability proofs for Blood 0.0.30.
+///
+/// Tests only: there is no product code in this member, nothing depends on it, and the download
+/// engine does not import it. Each test proves one capability a real HTTP(S) engine needs, against
+/// the `std` machine layer that answers it on the host OS, and the evidence is the three-platform
+/// `blood test` matrix in `.github/workflows/blood-ci.yml` (Linux, Windows, macOS).
+///
+/// The capabilities are declared rather than assumed: if a proof reached for a host call this
+/// manifest does not grant, `blood check` refuses it instead of the test passing by accident.
+/// `Net` covers the socket and resolver layers, `Fs` the file layers, `Env` the host temp
+/// directory, `Clock` deadlines, and `Scheduler` the OS-thread task pool.
+///
+/// Every proof talks to loopback or the host's own resolver: no test needs the public internet, and
+/// none of them files, sockets or schedules anything outside its own scratch space. Read
+/// `blood/docs/blood-capability-audit.md` for the classification these proofs support, the
+/// capabilities that stayed unverified, and the blocker list for real HTTP/HTTPS.
+Package {
+    name: "bloodflow.audit"
+    caps: [.Clock, .Env, .Fs, .Net, .Scheduler]
+    test_caps: [.Clock, .Env, .Fs, .Net, .Scheduler]
+}

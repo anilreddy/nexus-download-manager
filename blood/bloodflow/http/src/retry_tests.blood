@@ -1,0 +1,188 @@
+/// Retry policy: the budget, the decision, its reason codes, and everything a decision must not do.
+namespace bloodflow.http;
+
+/// A failed record whose context carries `retryable` as its classification.
+priv fn failed_by(category: FailureCategory, retryable: Option<bool>) -> DownloadRecord {
+    let context = DownloadFailure { retryable: retryable, ..DownloadFailure.of(category, "cut") }
+    DownloadRecord { state: .Failed, failure: .Some(context), ..record_of(1u64, "record") }
+}
+
+/// A failed record whose context permits a retry.
+priv fn retryable_failure() -> DownloadRecord {
+    failed_by(.NetworkFailure, .Some(true))
+}
+
+/// A failed record whose context forbids a retry.
+priv fn hopeless_failure() -> DownloadRecord {
+    failed_by(.InvalidRequest, .Some(false))
+}
+
+/// An enabled policy with `max_attempts`, of which `attempts` are spent.
+priv fn budget(max_attempts: u64, attempts: u64) -> RetryPolicy {
+    RetryPolicy { enabled: true, max_attempts: max_attempts, attempts: attempts }
+}
+
+test "an enabled policy allows a retry while budget remains" {
+    let policy = RetryPolicy.at_most(3u64)
+    assert policy.enabled
+    assert policy.max_attempts == 3u64
+    assert policy.attempts == 0u64
+    assert policy.permits()
+    assert RetryPolicy.decide(policy, retryable_failure()) is .Allowed
+}
+
+test "a disabled policy always denies" {
+    let open = RetryPolicy.at_most(3u64)
+    let policy = RetryPolicy { enabled: false, ..open }
+    assert !policy.permits()
+    let decision = RetryPolicy.decide(policy, retryable_failure())
+    assert decision is .Disabled
+    assert decision.reason() == "retry_disabled"
+    assert !decision.is_allowed()
+    let idle = RetryPolicy { enabled: false, ..RetryPolicy.none() }
+    assert RetryPolicy.decide(idle, retryable_failure()) is .Disabled
+}
+
+test "a zero budget is valid and denies" {
+    let policy = RetryPolicy.none()
+    assert policy.issues().is_empty()
+    assert policy.max_attempts == 0u64
+    assert !policy.permits()
+    let decision = RetryPolicy.decide(policy, retryable_failure())
+    assert decision is .Exhausted
+    assert decision.reason() == "retry_budget_exhausted"
+}
+
+test "a retry below the maximum is allowed" {
+    let policy = budget(3u64, 2u64)
+    assert policy.issues().is_empty()
+    assert policy.permits()
+    assert RetryPolicy.decide(policy, retryable_failure()) is .Allowed
+}
+
+test "a retry at the maximum is denied" {
+    let policy = budget(3u64, 3u64)
+    assert policy.issues().is_empty()
+    assert !policy.permits()
+    let decision = RetryPolicy.decide(policy, retryable_failure())
+    assert decision is .Exhausted
+    assert decision.reason() == "retry_budget_exhausted"
+}
+
+test "an attempt count above the maximum is invalid and is never repaired" {
+    let policy = budget(3u64, 4u64)
+    let issues = policy.issues()
+    assert issues.len() == 1u64
+    assert issues[0u64].code is .InvalidArgument
+    assert !issues[0u64].retryable
+    assert issues[0u64].message == "the retry attempt count 4 exceeds the maximum of 3"
+    let decision = RetryPolicy.decide(policy, retryable_failure())
+    assert decision is .InvalidPolicy
+    assert decision.reason() == "retry_policy_invalid"
+    assert policy.attempts == 4u64
+    assert policy.max_attempts == 3u64
+}
+
+test "a retryable failure classification permits a retry" {
+    let policy = RetryPolicy.at_most(2u64)
+    assert RetryPolicy.decide(policy, failed_by(.ServerFailure, .Some(true))) is .Allowed
+    assert RetryPolicy.decide(policy, failed_by(.StorageFailure, .Some(true))) is .Allowed
+    assert RetryPolicy.decide(policy, failed_by(.UnknownFailure, .Some(true))) is .Allowed
+}
+
+test "a non-retryable failure classification denies a retry" {
+    let policy = RetryPolicy.at_most(5u64)
+    let hopeless = RetryPolicy.decide(policy, hopeless_failure())
+    assert hopeless is .NotRetryable
+    assert hopeless.reason() == "retry_failure_not_retryable"
+    assert !hopeless.is_allowed()
+    let unclassified = RetryPolicy.decide(policy, failed_by(.NetworkFailure, .None))
+    assert unclassified is .Unclassified
+    assert unclassified.reason() == "retry_failure_unclassified"
+    let unclassified_again = RetryPolicy.decide(policy, failed_by(.UnknownFailure, .None))
+    assert unclassified_again is .Unclassified
+}
+
+test "a completed download is never retryable" {
+    let policy = RetryPolicy.at_most(5u64)
+    let done = in_state(DownloadCollection.empty(), 1u64, .Completed, .Normal)
+    let .Some(record) = done.find(task_id_of(1u64)) else { assert false }
+    let decision = RetryPolicy.decide(policy, record)
+    assert decision is .Terminal
+    assert decision.reason() == "retry_state_terminal"
+    assert !decision.is_allowed()
+}
+
+test "a cancelled download is never retryable" {
+    let policy = RetryPolicy.at_most(5u64)
+    let stopped = in_state(DownloadCollection.empty(), 1u64, .Cancelled, .Normal)
+    let .Some(record) = stopped.find(task_id_of(1u64)) else { assert false }
+    let decision = RetryPolicy.decide(policy, record)
+    assert decision is .Terminal
+    assert decision.reason() == "retry_state_terminal"
+}
+
+test "a download that has not failed is not retried" {
+    let policy = RetryPolicy.at_most(5u64)
+    let queued = record_of(1u64, "record")
+    let idle = RetryPolicy.decide(policy, queued)
+    assert idle is .NotFailed
+    assert idle.reason() == "retry_state_not_failed"
+    let .Some(waiting) = added(DownloadCollection.empty(), record_of(2u64, "record")) else { assert false }
+    let .Some(held) = waiting.find(task_id_of(2u64)) else { assert false }
+    assert RetryPolicy.decide(policy, held) is .NotFailed
+}
+
+test "a failed record without a context is not retried" {
+    let policy = RetryPolicy.at_most(5u64)
+    let silent = DownloadRecord { state: .Failed, ..record_of(1u64, "record") }
+    let decision = RetryPolicy.decide(policy, silent)
+    assert decision is .NoContext
+    assert decision.reason() == "retry_failure_missing"
+}
+
+test "every decision has a stable reason code" {
+    assert RetryDecision.reason(.Allowed) == "retry_allowed"
+    assert RetryDecision.reason(.Disabled) == "retry_disabled"
+    assert RetryDecision.reason(.InvalidPolicy) == "retry_policy_invalid"
+    assert RetryDecision.reason(.Terminal) == "retry_state_terminal"
+    assert RetryDecision.reason(.NotFailed) == "retry_state_not_failed"
+    assert RetryDecision.reason(.NoContext) == "retry_failure_missing"
+    assert RetryDecision.reason(.NotRetryable) == "retry_failure_not_retryable"
+    assert RetryDecision.reason(.Unclassified) == "retry_failure_unclassified"
+    assert RetryDecision.reason(.Exhausted) == "retry_budget_exhausted"
+    assert RetryDecision.is_allowed(.Allowed)
+    assert !RetryDecision.is_allowed(.Exhausted)
+}
+
+test "deciding does not mutate the policy or the record" {
+    let policy = budget(3u64, 1u64)
+    let record = retryable_failure()
+    let before_policy = budget(3u64, 1u64)
+    let before_record = retryable_failure()
+    let decision = RetryPolicy.decide(policy, record)
+    assert decision is .Allowed
+    assert policy == before_policy
+    assert policy.attempts == 1u64
+    assert record == before_record
+    assert record.state is .Failed
+    let .Some(context) = record.failure else { assert false }
+    assert context.retryable is .Some(true)
+    let still_open = RetryPolicy.at_most(3u64)
+    assert RetryPolicy.decide(still_open, record) is .Allowed
+}
+
+test "repeated decisions are deterministic" {
+    let policies = RetryPolicy.at_most(2u64)
+    let record = retryable_failure()
+    let first = RetryPolicy.decide(policies, record)
+    let second = RetryPolicy.decide(policies, record)
+    assert first == second
+    assert first.reason() == second.reason()
+    let other = retryable_failure()
+    assert RetryPolicy.decide(policies, other) == first
+    let spent = budget(2u64, 2u64)
+    let refused = RetryPolicy.decide(spent, record)
+    assert refused is .Exhausted
+    assert refused.reason() == RetryPolicy.decide(spent, other).reason()
+}

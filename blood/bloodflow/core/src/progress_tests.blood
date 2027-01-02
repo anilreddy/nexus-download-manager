@@ -1,0 +1,127 @@
+/// Deterministic progress: initial, partial, complete, unknown, zero-byte and inconsistent data.
+namespace bloodflow.core;
+
+/// A measurement of `received` bytes against a known `total`.
+priv fn partial(received: u64, total: u64) -> Progress {
+    Progress { received: received, expected: .Some(total) }
+}
+
+/// The failure `Progress.validate` produced, or `None` when it accepted the measurement. Returning the
+/// failure keeps every test explicit about the fact that validation must refuse.
+priv fn progress_refusal(p: Progress) -> Option<EngineError> {
+    try {
+        p.validate()?
+        .None
+    } catch {
+        e => .Some(e),
+    }
+}
+
+test "a download with a known total starts at zero of that total" {
+    let start = Progress.initial(.Some(1_000u64))
+    assert start.received == 0u64
+    assert start.is_total_known()
+    assert !start.is_complete()
+    assert start.can_report_progress()
+    assert start.permille() is .Some(0u64)
+    assert start.issues().is_empty()
+    assert progress_refusal(start) is .None
+}
+
+test "an unknown total stays explicitly unknown" {
+    let start = Progress.initial(.None)
+    assert !start.is_total_known()
+    assert !start.is_complete()
+    assert !start.can_report_progress()
+    assert start.permille() is .None
+    assert start.issues().is_empty()
+    assert progress_refusal(start) is .None
+}
+
+test "partial progress is reported in exact permille" {
+    assert partial(250u64, 1_000u64).permille() is .Some(250u64)
+    assert partial(1u64, 2u64).permille() is .Some(500u64)
+    assert partial(1u64, 8u64).permille() is .Some(125u64)
+    assert partial(3u64, 8u64).permille() is .Some(375u64)
+    assert partial(999u64, 1_000u64).permille() is .Some(999u64)
+    assert partial(999u64, 1_000u64).can_report_progress()
+    assert progress_refusal(partial(999u64, 1_000u64)) is .None
+}
+
+test "permille rounds half up" {
+    assert partial(1u64, 3u64).permille() is .Some(333u64)
+    assert partial(2u64, 3u64).permille() is .Some(667u64)
+    assert partial(1u64, 2_000u64).permille() is .Some(1u64)
+    assert partial(1u64, 3_000u64).permille() is .Some(0u64)
+}
+
+test "a complete download reports 1000 permille" {
+    let done = partial(1_000u64, 1_000u64)
+    assert done.is_complete()
+    assert done.can_report_progress()
+    assert done.permille() is .Some(1_000u64)
+    assert done.issues().is_empty()
+    assert progress_refusal(done) is .None
+    assert partial(7u64, 7u64).permille() is .Some(1_000u64)
+}
+
+test "a zero-byte total is complete and never divides by zero" {
+    let empty = Progress.initial(.Some(0u64))
+    assert empty.is_total_known()
+    assert empty.is_complete()
+    assert empty.can_report_progress()
+    assert empty.permille() is .Some(1_000u64)
+    assert empty.issues().is_empty()
+    assert progress_refusal(empty) is .None
+}
+
+test "received bytes above the total are refused, not clamped" {
+    let over = partial(101u64, 100u64)
+    assert !over.is_complete()
+    assert !over.can_report_progress()
+    assert over.permille() is .None
+    assert !over.issues().is_empty()
+    assert progress_refusal(over) is .Some(_)
+    let .Some(e) = progress_refusal(over) else { assert false }
+    assert e.code is .InvalidArgument
+    assert !e.retryable
+    assert e.message == "received bytes must not exceed the expected total"
+    assert e.describe() == "invalid_argument: received bytes must not exceed the expected total"
+}
+
+test "a zero total cannot have received bytes" {
+    let over = partial(1u64, 0u64)
+    assert !over.is_complete()
+    assert !over.can_report_progress()
+    assert over.permille() is .None
+    assert progress_refusal(over) is .Some(_)
+}
+
+test "received bytes are unsigned, so a negative count cannot be represented" {
+    assert Progress.initial(.None).received == 0u64
+    assert Progress.initial(.Some(4u64)).received == 0u64
+    assert partial(0u64, 1u64).permille() is .Some(0u64)
+    assert partial(0u64, 1u64).issues().is_empty()
+}
+
+test "the full u64 range keeps exact precision" {
+    let half = Progress { received: 9_223_372_036_854_775_807u64, expected: .Some(std.u64.MAX) }
+    assert half.permille() is .Some(500u64)
+    let whole = Progress { received: std.u64.MAX, expected: .Some(std.u64.MAX) }
+    assert whole.is_complete()
+    assert whole.permille() is .Some(1_000u64)
+    assert whole.issues().is_empty()
+}
+
+test "the same measurement always produces the same answer" {
+    let third = partial(1u64, 3u64)
+    assert third.permille() is .Some(333u64)
+    assert third.permille() is .Some(333u64)
+    assert third.permille() == partial(1u64, 3u64).permille()
+    let .Some(first) = progress_refusal(partial(9u64, 4u64)) else { assert false }
+    let .Some(second) = progress_refusal(partial(9u64, 4u64)) else { assert false }
+    assert first.code.as_str() == second.code.as_str()
+    assert first.message == second.message
+    assert first.retryable == second.retryable
+    assert !first.retryable
+}

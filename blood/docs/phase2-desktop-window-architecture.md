@@ -40,9 +40,9 @@ from a roadmap.
 
 ```text
   ┌──────────────────────────────────────────────────────────────┐
-  │ L4  nexus.desktop  — queue, settings, shortcuts, notices     │  EXISTS (2.42, 27 tests)
+  │ L4  bloodflow.desktop  — queue, settings, shortcuts, notices     │  EXISTS (2.42, 27 tests)
   ├──────────────────────────────────────────────────────────────┤
-  │ L3  nexus.ui       — roles, tokens, layout, rows, screens    │  EXISTS (2.41, 79 tests)
+  │ L3  bloodflow.ui       — roles, tokens, layout, rows, screens    │  EXISTS (2.41, 79 tests)
   ├──────────────────────────────────────────────────────────────┤
   │ L2  renderer       — draw L3 into a surface                  │  ABSENT here; `ui` provides one
   ├──────────────────────────────────────────────────────────────┤
@@ -52,8 +52,8 @@ from a roadmap.
 ```
 
 The important structural point: **L3 and L4 are already written and already tested, and neither of them
-knows what a pixel is.** `nexus.ui` produces a description of a screen — roles, sections, rows, counts,
-badges, measured text runs and the order a keyboard walks them. `nexus.desktop` produces the state that
+knows what a pixel is.** `bloodflow.ui` produces a description of a screen — roles, sections, rows, counts,
+badges, measured text runs and the order a keyboard walks them. `bloodflow.desktop` produces the state that
 description is made from. That is why the window can be added later without touching either of them,
 and why no part of this repository has to be rewritten to put one on screen.
 
@@ -91,7 +91,7 @@ not learn a platform name.
 
 ### 3.2 L2 — renderer
 
-The renderer's whole job is to take what `nexus.ui` already produces and put it on a surface. Two
+The renderer's whole job is to take what `bloodflow.ui` already produces and put it on a surface. Two
 minimums, in order of honesty:
 
 1. **GPU**: `ui`'s existing renderer (Metal / D3D12 / Vulkan through wgpu-native). This is the only one
@@ -100,7 +100,7 @@ minimums, in order of honesty:
    and for hosts without a GPU. Worth designing the seam for; not worth building before the GPU path
    exists.
 
-**No renderer exists in this workspace and none is claimed.** `nexus.ui` deliberately produces
+**No renderer exists in this workspace and none is claimed.** `bloodflow.ui` deliberately produces
 *measurements and structure*, not pixels, so a renderer is the missing consumer, not a missing model.
 
 ### 3.3 The seam between L1/L2 and L4
@@ -109,11 +109,11 @@ One thread owns the application state; the platform loop calls it and it returns
 
 ```text
 loop step:
-  (a) drain platform events          -> nexus.desktop.Event        (2.42: interaction.blood)
-  (b) map keystrokes to commands     -> nexus.desktop.Command      (2.42: shortcut.blood)
+  (a) drain platform events          -> bloodflow.desktop.Event        (2.42: interaction.blood)
+  (b) map keystrokes to commands     -> bloodflow.desktop.Command      (2.42: shortcut.blood)
   (c) apply commands to the queue    -> new Controller             (2.42: controller.blood)
-  (d) turn engine answers into notices-> nexus.desktop.Notice      (2.42: notice.blood)
-  (e) build the screen description   -> nexus.ui.Screen            (2.41: state.blood)
+  (d) turn engine answers into notices-> bloodflow.desktop.Notice      (2.42: notice.blood)
+  (e) build the screen description   -> bloodflow.ui.Screen            (2.41: state.blood)
   (f) hand it to the renderer        -> (does not exist)
 ```
 
@@ -130,7 +130,7 @@ download manager that a person leaves open:
 | device, swapchain, pipelines | one per window; recreated when the surface changes | released in the reverse order they were created, on the same thread that owns the loop |
 | frame resources (command buffers, staging buffers) | 2–3 in flight, reused | a frame may not be rewritten while the GPU is still reading it: a fence or a frame index, not a sleep |
 | textures and glyph atlases | cached by key, evicted under a budget | one atlas per scale factor, or text blurs at the wrong DPI |
-| buffers holding row data | rebuilt per frame, bounded | a 10 000-row list must not reallocate per frame; the plan `nexus.ui` produces is already bounded by the visible window |
+| buffers holding row data | rebuilt per frame, bounded | a 10 000-row list must not reallocate per frame; the plan `bloodflow.ui` produces is already bounded by the visible window |
 
 `ui` answers all four internally, and the first-party `gpu` package documents the same shapes with a
 simulator. **Writing a renderer without one of those two is not a minimum; it is a research project.**
@@ -141,11 +141,11 @@ test cannot catch, and a leak is invisible until the driver kills the process.
 
 | Requirement | Consequence for the architecture |
 | --- | --- |
-| the window resizes without the UI thread doing work proportional to the list | the row model is a **view over the queue**, sliced to the visible window by `nexus.ui`'s layout, not a copy per resize |
+| the window resizes without the UI thread doing work proportional to the list | the row model is a **view over the queue**, sliced to the visible window by `bloodflow.ui`'s layout, not a copy per resize |
 | a resize never blocks on the network | transfers live on the worker (§3.4); the frame thread never calls `begin`/`finish` |
-| the layout reflows at three window classes (Phase 2.41: 1 100 / 940 / 760 px) | already implemented and unit-tested in `nexus.ui`, with measured text runs rather than guesses |
+| the layout reflows at three window classes (Phase 2.41: 1 100 / 940 / 760 px) | already implemented and unit-tested in `bloodflow.ui`, with measured text runs rather than guesses |
 | a slow frame does not lose input | events are queued by the platform loop and drained per frame; the seam must never drop a keystroke because a frame overran |
-| reduced motion is honoured | already implemented: `nexus.ui`'s motion tokens collapse to zero, and `nexus.desktop.interaction` reports the collapsed duration |
+| reduced motion is honoured | already implemented: `bloodflow.ui`'s motion tokens collapse to zero, and `bloodflow.desktop.interaction` reports the collapsed duration |
 
 **Nothing above is measured today**, because there is no frame loop to measure. When one exists, the
 acceptance criterion is a recorded run: 1 000 rows, resized continuously for ten seconds, no frame over
@@ -153,7 +153,7 @@ acceptance criterion is a recorded run: 1 000 rows, resized continuously for ten
 
 ### 3.4 The one open question that gates everything: where a transfer runs
 
-`nexus.download.begin`/`finish` are **blocking**. A frame loop cannot call `finish` directly: the window
+`bloodflow.download.begin`/`finish` are **blocking**. A frame loop cannot call `finish` directly: the window
 would freeze for the length of the download, which is precisely the "no UI blocking on network" rule
 this project set for itself.
 
@@ -172,7 +172,7 @@ This requires two primitives that this workspace has **not verified** at 0.0.30:
 
 Until both exist and are measured, the correct design is *not* to invent them: it is to state that the
 UI must never call `finish` on the frame thread, and that the cancellation and live-progress features
-`nexus.desktop` models (pause, resume, stop-all, `Entry.written`) become real on the frame at the moment
+`bloodflow.desktop` models (pause, resume, stop-all, `Entry.written`) become real on the frame at the moment
 the worker exists — and not before. Phase 2.42b's report lists the same two gaps from the test side
 (§5): no mid-transfer cancel, no progress during a transfer. They are the same missing primitive.
 
@@ -215,8 +215,8 @@ works must therefore come from a recorded run on a real machine of each family, 
 
 | Step | Deliverable | Exit criterion |
 | --- | --- | --- |
-| 1 | `nexus.platform` **interface** only (no implementation): window, loop, input, scale, tray, drop, notification | the interface compiles and `nexus.desktop` can be written against it with no platform name in the code |
-| 2 | A headless scene test that renders a real `nexus.ui.Screen` through the interface's fake shell | layout, focus order and row counts asserted without a display |
+| 1 | `bloodflow.platform` **interface** only (no implementation): window, loop, input, scale, tray, drop, notification | the interface compiles and `bloodflow.desktop` can be written against it with no platform name in the code |
+| 2 | A headless scene test that renders a real `bloodflow.ui.Screen` through the interface's fake shell | layout, focus order and row counts asserted without a display |
 | 3 | One real backend — the host a maintainer actually sits at | a window opens, a row's progress moves, a tray tooltip updates; recorded |
 | 4 | Renderer behind the same seam | 60 Hz row list with 1 000 rows, measured, not estimated |
 | 5 | Worker thread + live cancel/progress | a transfer cancelled mid-body leaves a resumable partial and the UI never blocks |

@@ -1,0 +1,265 @@
+/// A deterministic in-memory HTTP transport: the fixture a future engine tests against.
+namespace bloodflow.transport;
+
+/// One registered answer: the request it answers, and the response or the failure it answers with.
+///
+/// Exactly one of the two payloads is set, and registration is what sets it: a response for a request
+/// that should succeed, a failure for a request that should not. The answer keeps the key it matches —
+/// method, protocol and source URI — plus the response it returns *unchanged*, so nothing about a
+/// registered answer is derived, invented or repaired when it is handed back.
+priv struct MockAnswer {
+    priv method: HttpMethod,
+    priv protocol: bloodflow.core.Protocol,
+    priv source_uri: str,
+    priv response: Option<TransportResponse> = .None,
+    priv error: Option<bloodflow.core.EngineError> = .None,
+}
+
+/// Everything one `provide { HttpTransport.Mock }` scope remembers.
+///
+/// The state is created with the layer, so two scopes never share answers or history: isolation is the
+/// scoping rule itself, not a convention a test has to remember. Nothing here is global, and no state
+/// outlives the `provide` block that owns it.
+priv struct MockState {
+    priv answers: Vec<MockAnswer>,
+    priv history: Vec<TransportRequest>,
+}
+
+/// Test-only control of [[HttpTransport.Mock]], provided by the same layer as the transport.
+///
+/// The shape is the one `bloodflow.engine.MemoryControl` uses beside `DownloadEngine.Memory`: the service
+/// under test stays honest — `HttpTransport.submit` answers exactly like a transport — and a separate
+/// sealed service sets up answers and reads back what was submitted.
+///
+/// Every operation is in-memory and pure with respect to the outside world: registration writes a
+/// record, `reset` forgets records, and the two readers copy history out. No operation opens a socket,
+/// resolves a name, reads a file or a clock, or runs anything in the background.
+pub service MockControl {
+    /// Registers `response` as the answer for `request`.
+    ///
+    /// The key is the method, the protocol and the source URI — the resource identity — so a request
+    /// that differs only in headers matches the same answer, and its headers are still recorded in
+    /// history. Registering again for the same key replaces the earlier answer: the most recent
+    /// registration wins, which makes a fixture read top to bottom.
+    ///
+    /// Registration refuses what it could not faithfully answer: a request that `TransportRequest.issues`
+    /// rejects, or a response that `TransportResponse.issues` rejects. Both refusals rethrow the rule's
+    /// own first error, so a fixture bug is reported by the contract's vocabulary rather than by an
+    /// assertion somewhere else.
+    fn register_response(
+        request: TransportRequest,
+        response: TransportResponse,
+    ) fails { bloodflow.core.EngineError }
+
+    /// Registers `error` as the failure answer for `request`, by the same key and the same rule.
+    ///
+    /// The error is stored and returned as given: the mock never rewrites a code, a message or a
+    /// retryability flag, so a test asserts what it configured.
+    fn register_failure(
+        request: TransportRequest,
+        error: bloodflow.core.EngineError,
+    ) fails { bloodflow.core.EngineError }
+
+    /// Forgets every registered answer and every submission. The scope stays usable.
+    fn reset()
+
+    /// How many requests were submitted through this scope, including refused ones.
+    fn submission_count() -> u64
+
+    /// The request submitted at `index`, in submission order, or `None` past the end.
+    fn submission_at(index: u64) -> Option<TransportRequest>
+}
+
+/// The failure a mock reports for a request it has no answer for.
+///
+/// `invalid_state` is the honest category: the request is well formed — a malformed one is refused
+/// earlier with its own issue — and what is missing is the fixture's answer. It is not retryable,
+/// because repeating the submission cannot register anything. The message names the method and the URI
+/// so a failing test says which registration is missing.
+pub fn unmatched_request(request: TransportRequest) -> bloodflow.core.EngineError {
+    bloodflow.core.EngineError.invalid_state(
+        "no mock answer is registered for ${request.method.as_http_str()} ${request.source_uri}",
+    )
+}
+
+/// The mock's empty configuration, behind the lock every operation uses.
+priv fn mock_store() -> std.sync.Mutex<MockState> {
+    std.sync.Mutex.new<MockState>(MockState.empty())
+}
+
+/// A mock with no answers and no history.
+priv fn MockState.empty() -> MockState {
+    let answers: Vec<MockAnswer> = Vec.new()
+    let history: Vec<TransportRequest> = Vec.new()
+    MockState { answers, history }
+}
+
+/// Where the most recent answer for these three values sits, if one is registered.
+///
+/// The scan runs from the end, so a later registration wins without any record being rewritten.
+priv fn MockState.index_of(
+    state: MockState,
+    method: HttpMethod,
+    protocol: bloodflow.core.Protocol,
+    uri: str,
+) -> Option<u64> {
+    let count = state.answers.len()
+    for i in 0..count {
+        let index = count - 1u64 - i
+        if state.answers[index].matches(method, protocol, uri) {
+            return .Some(index)
+        }
+    }
+    .None
+}
+
+/// Whether `a` answers a request with this method, protocol and URI.
+priv fn MockAnswer.matches(
+    a: MockAnswer,
+    method: HttpMethod,
+    protocol: bloodflow.core.Protocol,
+    uri: str,
+) -> bool {
+    a.method == method && a.protocol == protocol && a.source_uri == uri
+}
+
+/// The result `a` stands for, or `None` when it carries neither payload.
+priv fn MockAnswer.result(move a: MockAnswer) -> Option<TransportResult> {
+    match a.response {
+        .Some(response) => return .Some(TransportResult.responded(response)),
+        .None => (),
+    }
+    match a.error {
+        .Some(error) => .Some(TransportResult.failed(error)),
+        .None => .None,
+    }
+}
+
+/// Records a registered answer. Nothing is rewritten: a later answer for the same key simply wins,
+/// because [[MockState.index_of]] scans from the end.
+priv fn MockState.remember(mut st: MockState, move answer: MockAnswer) {
+    st.answers.push(answer)
+}
+
+/// Answers one submission: records it, refuses it if it is not usable, then returns the registered
+/// answer or the unmatched failure.
+///
+/// The order is the contract's: history first, because a transport observes what it was asked; then the
+/// request's own first issue, because a malformed request is refused before any lookup; then the
+/// registered answer, unchanged; then the unmatched failure. Nothing is synthesised at any step.
+priv fn MockState.submit(mut st: MockState, request: TransportRequest) -> TransportResult {
+    st.history.push(request.clone())
+    let issues = TransportRequest.issues(request)
+    if !issues.is_empty() {
+        return TransportResult.failed(issues[0u64].clone())
+    }
+    let found = MockState.index_of(st, request.method, request.protocol, request.source_uri)
+    let .Some(index) = found else {
+        return TransportResult.failed(unmatched_request(request))
+    }
+    let held = st.answers[index].clone()
+    let answered = held.result()
+    let .Some(result) = answered else {
+        return TransportResult.failed(unmatched_request(request))
+    }
+    result
+}
+
+/// Forgets every answer and every submission.
+priv fn MockState.clear(mut st: MockState) {
+    let answers: Vec<MockAnswer> = Vec.new()
+    let history: Vec<TransportRequest> = Vec.new()
+    st.answers = answers
+    st.history = history
+}
+
+/// A deterministic in-memory transport for tests: registered answers, nothing else.
+///
+/// It implements [[HttpTransport]] honestly — one `submit`, one synchronous answer — and every answer
+/// comes from an earlier registration. A request with no registration gets
+/// [[unmatched_request]], never a fabricated response and never a network attempt: this layer holds no
+/// capability (`caps: []` in the package), so it *cannot* open a socket, resolve a name, read a file or
+/// read the clock. Two identical submissions against identical configuration therefore answer
+/// identically, which is what makes a future HTTP engine testable without a network.
+///
+/// Isolation: the state is constructed with the layer, so each `provide { HttpTransport.Mock }` scope
+/// starts empty and dies with the block. There is no global mutable state anywhere in this package.
+pub layer HttpTransport.Mock(): HttpTransport, MockControl {
+    let store: std.sync.Mutex<MockState> = mock_store()
+
+    // --- HttpTransport ---
+
+    fn submit(request: TransportRequest) -> TransportResult {
+        std.sync.Mutex.with<MockState, TransportResult>(store, |mut st: MockState| -> TransportResult {
+            st.submit(request)
+        })
+    }
+
+    // --- MockControl ---
+
+    fn register_response(
+        request: TransportRequest,
+        response: TransportResponse,
+    ) fails { bloodflow.core.EngineError } {
+        let request_issues = TransportRequest.issues(request)
+        if !request_issues.is_empty() {
+            fail request_issues[0u64].clone()
+        }
+        let response_issues = TransportResponse.issues(response)
+        if !response_issues.is_empty() {
+            fail response_issues[0u64].clone()
+        }
+        std.sync.Mutex.with<MockState, ()>(store, |mut st: MockState| -> () {
+            st.remember(MockAnswer {
+                method: request.method,
+                protocol: request.protocol,
+                source_uri: request.source_uri.clone(),
+                response: .Some(response.clone()),
+                error: .None,
+            })
+        })
+    }
+
+    fn register_failure(
+        request: TransportRequest,
+        error: bloodflow.core.EngineError,
+    ) fails { bloodflow.core.EngineError } {
+        let request_issues = TransportRequest.issues(request)
+        if !request_issues.is_empty() {
+            fail request_issues[0u64].clone()
+        }
+        std.sync.Mutex.with<MockState, ()>(store, |mut st: MockState| -> () {
+            st.remember(MockAnswer {
+                method: request.method,
+                protocol: request.protocol,
+                source_uri: request.source_uri.clone(),
+                response: .None,
+                error: .Some(error.clone()),
+            })
+        })
+    }
+
+    fn reset() {
+        std.sync.Mutex.with<MockState, ()>(store, |mut st: MockState| -> () {
+            st.clear()
+        })
+    }
+
+    fn submission_count() -> u64 {
+        std.sync.Mutex.with<MockState, u64>(store, |mut st: MockState| -> u64 {
+            st.history.len()
+        })
+    }
+
+    fn submission_at(index: u64) -> Option<TransportRequest> {
+        std.sync.Mutex.with<MockState, Option<TransportRequest>>(
+            store,
+            |mut st: MockState| -> Option<TransportRequest> {
+                if index >= st.history.len() {
+                    return .None
+                }
+                .Some(st.history[index].clone())
+            },
+        )
+    }
+}

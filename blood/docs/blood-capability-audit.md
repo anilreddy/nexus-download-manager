@@ -8,7 +8,7 @@ schedules work outside its own tests, and no product code changed.
 The answer is evidence-based and split by capability. Ten capabilities are **verified by tests that
 compiled and ran on all three runners**; two are **partially supported**; none are fabricated, and the
 gaps are named in §6 rather than papered over. The proofs live in a new tests-only workspace member,
-`nexus.audit`, so the evidence is reproducible with one command and cannot drift from the code it
+`bloodflow.audit`, so the evidence is reproducible with one command and cannot drift from the code it
 claims about.
 
 ## 1. Method
@@ -32,7 +32,7 @@ standard library or assuming an API from a familiar name.
    proof asks the machine's own `localhost`. No proof needs outbound access, a certificate, or a
    server in the internet, so the suite is reproducible on a runner without external network and
    cannot go red because a third party is down.
-4. **Capabilities are declared, not assumed.** `nexus.audit` declares
+4. **Capabilities are declared, not assumed.** `bloodflow.audit` declares
    `caps: [.Clock, .Env, .Fs, .Net, .Scheduler]`; a proof reaching for a host call outside that set is
    refused at `blood check` rather than passing by accident.
 5. **Classification.** *Verified* = a proof executed and passed on all three platforms in the CI matrix.
@@ -43,7 +43,7 @@ standard library or assuming an API from a familiar name.
 
 ## 2. Evidence
 
-The proofs are ten tests in `blood/nexus/audit/src/`, run by the existing three-platform workflow
+The proofs are ten tests in `blood/bloodflow/audit/src/`, run by the existing three-platform workflow
 (`.github/workflows/blood-ci.yml`, unmodified: same three jobs, same steps, same checksum
 verification, no `continue-on-error`).
 
@@ -73,8 +73,8 @@ both runs green on all three runners, `blood-ci.yml` unchanged):
 
 Before this phase the workspace ran 582 tests; the ten proofs are the delta, and `executed` equals
 `picked` on every platform, so none of them was skipped. `load`, `check`, `lint`, `test`,
-`run nexus.app.main`, both `run nexus.conformance.main` runs (with the determinism diff) and
-`build nexus.app.main` all passed on all three runners, so adding the member disturbed nothing.
+`run bloodflow.app.main`, both `run bloodflow.conformance.main` runs (with the determinism diff) and
+`build bloodflow.app.main` all passed on all three runners, so adding the member disturbed nothing.
 
 Reproduce:
 
@@ -166,8 +166,8 @@ separate, explicitly-gated decision. Do not adopt `pkg/http` as the engine's tra
 
 | Option | What it costs | What it buys | Verdict |
 | --- | --- | --- | --- |
-| **A. In-repo HTTP over `std`** (`Net` + `Dns` + `Poll` + `tasks` + `SystemFs`) | We own HTTP/1.1: request serialisation, status/header parsing, chunked decoding, `Content-Length` framing, one request per connection at first | Only verified capabilities; no fetched dependency; no unaudited crypto for plaintext HTTP; the existing `nexus.transport`/`nexus.storage` contracts stay the seam | **Recommended for the first real transfer** |
-| **B. Adopt `pkg/http`** (`http.Client`) and implement `nexus.transport.HttpTransport` over it | Four fetched deps (`html`, `schedule`, `tls`, `tls.io`) + `package.lock` + `Grant` wiring + network fetch in CI; unaudited TLS half; vendor churn across toolchain bumps | h1 and h2, redirects, retry, decompression, cookies, pooling, `max_in_flight` for free | Re-evaluate after a TLS decision; not now |
+| **A. In-repo HTTP over `std`** (`Net` + `Dns` + `Poll` + `tasks` + `SystemFs`) | We own HTTP/1.1: request serialisation, status/header parsing, chunked decoding, `Content-Length` framing, one request per connection at first | Only verified capabilities; no fetched dependency; no unaudited crypto for plaintext HTTP; the existing `bloodflow.transport`/`bloodflow.storage` contracts stay the seam | **Recommended for the first real transfer** |
+| **B. Adopt `pkg/http`** (`http.Client`) and implement `bloodflow.transport.HttpTransport` over it | Four fetched deps (`html`, `schedule`, `tls`, `tls.io`) + `package.lock` + `Grant` wiring + network fetch in CI; unaudited TLS half; vendor churn across toolchain bumps | h1 and h2, redirects, retry, decompression, cookies, pooling, `max_in_flight` for free | Re-evaluate after a TLS decision; not now |
 | **C. FFI to a platform stack** (SChannel / Secure Transport / OpenSSL) | A C dependency and `allow_ffi` on all three platforms; unaudited by this project | Mature TLS | Rejected: strictly more risk than B's TLS half, with no capability A lacks |
 
 Trade-offs and platform constraints accepted by option A:
@@ -184,7 +184,7 @@ Trade-offs and platform constraints accepted by option A:
 - **Linux** is epoll-backed with optional io_uring paths that `std.sys.Caps` probes at runtime
   (`Yes`/`No`/`Denied`) instead of assuming a kernel version; a container's seccomp policy shows up as
   `Denied` and falls back cleanly.
-- **Determinism constraint.** `nexus.app` and `nexus.conformance` must keep printing identical bytes
+- **Determinism constraint.** `bloodflow.app` and `bloodflow.conformance` must keep printing identical bytes
   (the workflow diffs two runs). Real networking must therefore arrive in a *separate* member with its
   own opt-in entry point, never wired into those two programs.
 
@@ -260,15 +260,15 @@ Useful for whoever writes the first transport, because each cost a round of CI:
 
 | File | Change |
 | --- | --- |
-| `blood/nexus/audit/package.blood` | new: `nexus.audit`, `caps`/`test_caps` = `.Clock, .Env, .Fs, .Net, .Scheduler`, no deps, no product code |
-| `blood/nexus/audit/src/network_tests.blood` | new: proofs 1–4 (TCP, chunked reads, would-block, DNS) |
-| `blood/nexus/audit/src/storage_tests.blood` | new: proofs 5–8 (durable publish, part-file finalize, path flavors, temp dir) |
-| `blood/nexus/audit/src/scheduling_tests.blood` | new: proofs 9–10 (pool fork/join, deadline cancellation) |
-| `blood/workspace.blood` | `nexus/audit` registered as the eleventh member, with a one-line responsibility |
+| `blood/bloodflow/audit/package.blood` | new: `bloodflow.audit`, `caps`/`test_caps` = `.Clock, .Env, .Fs, .Net, .Scheduler`, no deps, no product code |
+| `blood/bloodflow/audit/src/network_tests.blood` | new: proofs 1–4 (TCP, chunked reads, would-block, DNS) |
+| `blood/bloodflow/audit/src/storage_tests.blood` | new: proofs 5–8 (durable publish, part-file finalize, path flavors, temp dir) |
+| `blood/bloodflow/audit/src/scheduling_tests.blood` | new: proofs 9–10 (pool fork/join, deadline cancellation) |
+| `blood/workspace.blood` | `bloodflow/audit` registered as the eleventh member, with a one-line responsibility |
 | `blood/docs/blood-capability-audit.md` | this report |
 | `blood/docs/README.md` | index entry for this report |
 
-No existing phase was edited: `nexus.pipeline` and its 23 tests, the contracts in `nexus.{core,http,
+No existing phase was edited: `bloodflow.pipeline` and its 23 tests, the contracts in `bloodflow.{core,http,
 transport,storage,session,engine,app,conformance}`, the workflow and the pinned toolchain are exactly
-as they landed. Nothing in this phase is wired into `nexus.app` or `nexus.conformance`, and no Rust
+as they landed. Nothing in this phase is wired into `bloodflow.app` or `bloodflow.conformance`, and no Rust
 file was touched.

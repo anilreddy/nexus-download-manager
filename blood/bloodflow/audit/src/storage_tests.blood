@@ -1,0 +1,98 @@
+/// Phase 2.31 proofs: the filesystem layer a completed download needs — a scratch directory, a
+/// durably published body, a streamed part file renamed into its final name, and the host's own
+/// path and temp-directory answers.
+///
+/// The tests wire `std.sys.SystemFs` and `std.sys.SystemEnv`, the machine layers: descriptors here
+/// are real kernel descriptors, `Fs.write` is a sibling-temporary-file write with an atomic rename
+/// over the destination, and the scratch tree is the host temp directory with a per-test child, so
+/// a rerun replaces its own leftovers and never touches a path it did not create.
+namespace bloodflow.audit.storage_tests;
+
+/// A clean, empty scratch directory under the host temp directory, named after `name`.
+///
+/// Removing first makes a rerun deterministic on a machine that kept the last run's files; the name
+/// is per test, so tests that run in the same batch never share a directory.
+priv fn scratch(name: str) -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let root: str = std.path.join(std.sys.temp_dir(), name)
+    std.sys.Fs.remove_tree(root)?
+    std.sys.Fs.make_dir_all(root)?
+    root
+}
+
+test "SystemFs publishes a body by durable atomic replace and reads it back" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let root: str = scratch("bloodflow-audit-publish")?
+        defer { let _ = (try std.sys.Fs.remove_tree(root)).ok() }
+        let file: str = std.path.join(root, "nested/payload.bin")
+        std.sys.Fs.make_dir_all(std.path.join(root, "nested"))?
+
+        std.sys.Fs.write(file, std.bytes.of_str("first body"))?
+        assert std.sys.Fs.read_text(file)? == "first body"
+
+        // Replacing a published body must never expose a half-written file at `file`: the writer
+        // stages a sibling temporary file, flushes it to stable storage, then renames it over the
+        // destination. This is the finalize step a download engine needs at the end of a transfer.
+        std.sys.Fs.write(file, std.bytes.of_str("second body"))?
+        assert std.sys.Fs.read_text(file)? == "second body"
+
+        let meta: std.sys.Stat = std.sys.Fs.stat(file)?
+        assert meta.kind is std.sys.FileKind.File
+        assert meta.len == 11u64
+        assert std.sys.Fs.exists(file)?
+    }
+}
+
+test "a streamed part file is closed, then renamed into its final name" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let root: str = scratch("bloodflow-audit-finalize")?
+        defer { let _ = (try std.sys.Fs.remove_tree(root)).ok() }
+        let part: str = std.path.join(root, "payload.part")
+        let final: str = std.path.join(root, "payload.bin")
+
+        // A download writes into `.part` as chunks arrive, without staging the whole body. The
+        // descriptor is linear, so a failed write closes it on the way out instead of leaking it.
+        let fd: std.os.Fd = std.sys.Fs.open(part, std.sys.OpenHow.ReadWriteCreate)?
+        let written: u64 = {
+            errdefer std.sys.Fs.close_quiet(move fd)
+            std.sys.Fs.write_all(fd, b"PART-A")?
+            std.sys.Fs.write_all(fd, b"PART-B")?
+            std.sys.Fs.size(fd)?
+        }
+        std.sys.Fs.close(move fd)?
+        assert written == 12u64
+
+        // Publishing is a rename in the destination directory: the final name appears complete or
+        // does not appear, and the part name is gone afterwards.
+        assert !std.sys.Fs.exists(final)?
+        std.sys.Fs.rename(part, final)?
+        assert !std.sys.Fs.exists(part)?
+        assert std.sys.Fs.read_text(final)? == "PART-APART-B"
+    }
+}
+
+test "std.path renders both flavors on the host that runs it" {
+    // The flavor is explicit, so each assertion holds on every platform: what varies by host is
+    // `host_flavor()`, not whether the Windows rules can be executed on macOS or Linux.
+    let windows: str = std.path.join_in(std.path.PathFlavor.Windows, "C:\\bloodflow", "payload.bin")
+    assert windows == "C:\\bloodflow\\payload.bin"
+    let posix: str = std.path.join_in(std.path.PathFlavor.Posix, "/var/tmp", "payload.bin")
+    assert posix == "/var/tmp/payload.bin"
+    assert std.path.normalize_in(
+        std.path.PathFlavor.Posix, "/var//tmp/./a/../payload.bin",
+    ) == "/var/tmp/payload.bin"
+
+    let expected: std.path.PathFlavor = if std.os.target_os() == 2u8 {
+        std.path.PathFlavor.Windows
+    } else {
+        std.path.PathFlavor.Posix
+    }
+    assert std.path.host_flavor() == expected
+}
+
+test "the host temp directory exists and is a directory" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let root: str = std.sys.temp_dir()
+        let meta: std.sys.Stat = std.sys.Fs.stat(root)?
+        assert meta.kind is std.sys.FileKind.Dir
+    }
+}

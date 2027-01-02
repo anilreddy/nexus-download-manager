@@ -1,0 +1,107 @@
+/// The product identity: what it says, what it is called on disk, and what it deliberately still reads.
+namespace bloodflow.ui;
+
+test "the product names itself BloodFlow, and the tagline names the language" {
+    assert product_name() == "BloodFlow Download Manager"
+    assert product_short() == "BloodFlow"
+    assert product_tagline() == "Powered by Blood"
+    assert product_window_title() == product_name()
+}
+
+test "the short name starts the long one, so a title bar cannot drift from a release" {
+    let long: str = product_name()
+    let short: str = product_short()
+    assert short.len < long.len
+    let head: str = long[0u64..short.len].clone()
+    assert head == short
+}
+
+test "the About line carries the name, the version it was built as, and the tagline" {
+    let version: str = "0.5.0-beta.2"
+    let line: str = product_about(version)
+    let name: str = product_name()
+    assert line.len > name.len
+    assert line.contains("0.5.0-beta.2")
+    assert line.contains("Powered by Blood")
+    let head: str = line[0u64..name.len].clone()
+    assert head == name
+}
+
+test "no product-facing string still says the old name" {
+    let long: str = product_name()
+    let short: str = product_short()
+    let tagline: str = product_tagline()
+    let about: str = product_about("1.0.0")
+    assert !long.contains("NEXUS")
+    assert !short.contains("NEXUS")
+    assert !tagline.contains("NEXUS")
+    assert !about.contains("NEXUS")
+    assert !long.contains("nexus")
+}
+
+test "the executable is one lowercase word, and the identifier ends with it" {
+    let exec: str = product_executable()
+    assert exec == "bloodflow"
+    assert !exec.contains(" ")
+    assert !exec.contains("BloodFlow")
+
+    let id: str = product_app_id()
+    assert id == "io.github.anilreddy.bloodflow"
+    // Reverse-domain of the repository, so the owner and the product both appear, lowercase.
+    let tail: str = id[id.len - exec.len..id.len].clone()
+    assert tail == exec
+    assert id.contains(".github.")
+    assert !id.contains(" ")
+}
+
+test "the data directory and the database file are named for the product, not the archive" {
+    assert product_data_dir_name() == "BloodFlow"
+    assert product_database_name() == "bloodflow.db"
+    assert !product_data_dir_name().contains("NEXUS")
+    assert !product_database_name().contains("nexus")
+}
+
+test "a release archive is named for the product, the version, the platform and the arch" {
+    let windows: str = product_artifact_name("1.0.0", "windows", "x64", "zip")
+    let macos: str = product_artifact_name("1.0.0", "macos", "arm64", "dmg")
+    let linux: str = product_artifact_name("1.0.0", "linux", "x64", "tar.gz")
+    assert windows == "BloodFlow-1.0.0-windows-x64.zip"
+    assert macos == "BloodFlow-1.0.0-macos-arm64.dmg"
+    assert linux == "BloodFlow-1.0.0-linux-x64.tar.gz"
+    // The name starts with the product and carries the version the build reported, not a default.
+    let other: str = product_artifact_name("1.2.3", "windows", "x64", "zip")
+    assert other != windows
+    assert other.contains("1.2.3")
+}
+
+test "the configuration prefix is the new one, and the old one is still on the list" {
+    assert product_env_prefix() == "BLOODFLOW_"
+    assert product_legacy_env_prefix() == "NEXUS_"
+    assert product_legacy_env_prefix().len < product_env_prefix().len
+    assert product_env_prefix() != product_legacy_env_prefix()
+}
+
+test "every kept identifier is listed, with a reason, and is still a legacy name" {
+    let kept: Vec<LegacyIdentifier> = legacy_identifiers()
+    assert kept.len() >= 7u64
+    for i in 0..kept.len() {
+        let identifier: str = kept[i].identifier.clone()
+        let reason: str = kept[i].reason.clone()
+        assert identifier.len > 0u64
+        assert reason.len > 0u64
+        // A kept identifier is a legacy name by definition. If one stopped saying NEXUS, the list would
+        // be wrong about what it protects, and the migration would lie where someone trusts it.
+        assert identifier.contains("NEXUS") || identifier.contains("nexus")
+    }
+}
+
+test "no kept identifier is the new name in disguise" {
+    let kept: Vec<LegacyIdentifier> = legacy_identifiers()
+    for i in 0..kept.len() {
+        let identifier: str = kept[i].identifier.clone()
+        // The list is read-only compatibility. A new name on it would mean something is still written
+        // under an old spelling, or that a rename quietly reversed itself.
+        assert !identifier.contains("BLOODFLOW")
+        assert !identifier.contains("BloodFlow")
+    }
+}

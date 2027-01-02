@@ -23,19 +23,19 @@ Phase 1 is deliberately the smallest possible host surface:
 | Dependency | Used by | Portability consequence |
 | --- | --- | --- |
 | `std.sys.Clock` | log stamps, id stamps, shutdown deadlines | injectable (`Fixed`), so behaviour does not depend on host timing |
-| `std.sys.Env` | `NEXUS_*` configuration | variable names are ASCII and case-sensitive on Linux; Windows environment lookup is case-insensitive, which affects a *future* config file, not the current keys |
+| `std.sys.Env` | `BLOODFLOW_*` configuration | variable names are ASCII and case-sensitive on Linux; Windows environment lookup is case-insensitive, which affects a *future* config file, not the current keys |
 | `std.sys.Stdio` | diagnostics and the log sink | no terminal query, no TTY detection, no colour; a redirected stderr behaves identically |
 | `std.sync.Mutex` | the fixture's task table | no threads are started in Phase 1, so this is contention-free by construction |
 | `str` (UTF-8) rounding and `u64` arithmetic | identifiers, offsets, deadlines | no `usize`, no platform-sized integer anywhere in the models |
 
 It uses **no** filesystem, no socket, no process, no signal handling, no thread, no dynamic
-library and no FFI. That is why `nexus.core` and `nexus.engine` declare no capabilities at all.
+library and no FFI. That is why `bloodflow.core` and `bloodflow.engine` declare no capabilities at all.
 
 ## 3. Platform-specific rules already encoded
 
 The models contain the cross-platform decisions that are cheap now and expensive later:
 
-- **File-name safety** (`nexus.core.is_safe_filename`) rejects `/`, `\`, `:`, `*`, `?`, `"`, `<`,
+- **File-name safety** (`bloodflow.core.is_safe_filename`) rejects `/`, `\`, `:`, `*`, `?`, `"`, `<`,
   `>`, `|`, control bytes, leading/trailing space or dot, `.`/`..`, and the Windows device names
   (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM4`, `LPT1`–`LPT3`) including with an extension. A name
   that is valid here cannot become a different path on another platform.
@@ -57,7 +57,7 @@ The models contain the cross-platform decisions that are cheap now and expensive
 ## 5. What would move a host to "verified"
 
 A recorded green run of, on that host: `blood check`, `blood lint`, `blood test`,
-`blood run nexus.conformance.main` (byte-identical stderr across two runs), `blood build nexus.app.main`.
+`blood run bloodflow.conformance.main` (byte-identical stderr across two runs), `blood build bloodflow.app.main`.
 `.github/workflows/blood-ci.yml` runs exactly that on `ubuntu-24.04`, and it passes there. macOS
 and Windows jobs are deliberately **not** added in this phase: an allow-failure job that nobody
 reads is worse than an honest "unverified", and Blood's own project status does not support the

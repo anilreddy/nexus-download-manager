@@ -1,0 +1,225 @@
+/// Session lifecycle: validation, event order, provider wiring and shutdown.
+namespace bloodflow.session;
+
+/// A configuration whose per-download concurrency ceiling is rejected.
+///
+/// Every section is built explicitly rather than by struct update, so the test states the whole
+/// value it hands to `Session.begin` instead of relying on what was left over from a default.
+fn rejected_config() -> bloodflow.core.Config {
+    let download_defaults = bloodflow.core.DownloadsConfig.default()
+    let downloads = bloodflow.core.DownloadsConfig {
+        max_concurrent_downloads: 0u64,
+        ..download_defaults
+    }
+    bloodflow.core.Config {
+        application: bloodflow.core.ApplicationConfig.default(),
+        downloads,
+        storage: bloodflow.core.StorageConfig.default(),
+        logging: bloodflow.core.LoggingConfig.default(),
+        features: bloodflow.core.FeatureFlags.default(),
+    }
+}
+
+/// A session over the default configuration, started at `t = 0`.
+fn session() -> Session fails { StartupError } {
+    Session.begin(bloodflow.core.Config.default(), 0u64)?
+}
+
+test "a session refuses a configuration that failed validation" {
+    try {
+        let _ = Session.begin(rejected_config(), 0u64)?
+        assert false
+    } catch {
+        e => {
+            assert e.stage == "configuration"
+            assert e.describe().starts_with("configuration: downloads.max_concurrent_downloads")
+        }
+    }
+}
+
+test "a session publishes start and shutdown in order and then closes its bus" {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Fixed } {
+        provide { bloodflow.runtime.Stderr(bloodflow.core.LoggingConfig.default()) } {
+            let session = session()?
+            assert session.phase() is .Starting
+            assert session.pending_events() == 0u64
+            session.ready()
+            assert session.phase() is .Ready
+            assert session.pending_events() == 1u64
+            session.stop()
+            assert session.phase() is .Stopped
+            assert session.is_bus_closed()
+            let events = session.drain_events()
+            assert events.len() == 2u64
+            assert events[0u64].kind is .ApplicationStarted
+            assert events[0u64].at_ms == 0u64
+            assert events[1u64].kind is .ApplicationShutdown
+            assert events[1u64].label == "user_request"
+            assert session.is_bus_closed()
+        }
+    }
+}
+
+test "a second stop publishes nothing because the bus is closed" {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Fixed } {
+        provide { bloodflow.runtime.Stderr(bloodflow.core.LoggingConfig.default()) } {
+            let session = session()?
+            session.ready()
+            session.stop()
+            session.stop()
+            assert session.phase() is .Stopped
+            assert session.drain_events().len() == 2u64
+        }
+    }
+}
+
+test "the provider may only be initialized before the session is ready" {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Fixed, bloodflow.engine.DownloadEngine.Memory } {
+        provide { bloodflow.runtime.Stderr(bloodflow.core.LoggingConfig.default()) } {
+            let session = session()?
+            session.ready()
+            try {
+                let _ = session.init_engine()?
+                assert false
+            } catch {
+                e => {
+                    assert e.stage == "lifecycle"
+                    assert e.describe().contains("before the session is ready")
+                }
+            }
+            session.stop()
+        }
+    }
+}
+
+test "an invalid registration is refused before the provider is asked" {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Fixed, bloodflow.engine.DownloadEngine.Memory } {
+        provide { bloodflow.runtime.Stderr(bloodflow.core.LoggingConfig.default()) } {
+            let session = session()?
+            session.ready()
+            // An `https` registration over a plain `http` URI: the request is invalid, so the
+            // session answers without registering anything.
+            let registration = session.open_download(
+                .Https,
+                "http://fixture.invalid/file.bin",
+                "fixtures/downloads",
+                .None,
+            )
+            assert registration.answer.outcome is .Rejected
+            match registration.answer.error {
+                .Some(e) => assert e.code is .InvalidArgument,
+                .None => assert false,
+            }
+            // Only `application_started`: no `download_created` was published.
+            assert session.pending_events() == 1u64
+            assert bloodflow.engine.MemoryControl.is_accepting()
+            session.stop()
+        }
+    }
+}
+
+test "the fixture drives one download through the session" {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Fixed, bloodflow.engine.DownloadEngine.Memory } {
+        provide { bloodflow.runtime.Stderr(bloodflow.core.LoggingConfig.default()) } {
+            let session = session()?
+            let info = session.init_engine()?
+            session.ready()
+            assert info.provider_id == "bloodflow.memory"
+            assert info.is_compatible()
+            match session.provider() {
+                .Some(provider) => assert provider.provider_id == "bloodflow.memory",
+                .None => assert false,
+            }
+
+            let registration = session.open_download(
+                .Http,
+                "http://fixture.invalid/file.bin",
+                "fixtures/downloads",
+                .Some(1_024u64),
+            )
+            let task_id = registration.task_id
+            assert registration.answer.outcome is .Applied
+            assert registration.answer.state is .Created
+
+            let started = session.start_download(task_id)
+            assert started.outcome is .Applied
+            assert started.state is .Running
+            assert bloodflow.engine.MemoryControl.worker_count(task_id) == 1u64
+
+            let halfway = bloodflow.engine.MemoryControl.advance(task_id, 512u64)
+            assert halfway.state is .Running
+            let snapshot = session.refresh(task_id)?
+            assert snapshot.downloaded_bytes == 512u64
+            assert snapshot.state is .Running
+
+            let paused = session.pause_download(task_id)
+            assert paused.state is .Paused
+            assert bloodflow.engine.MemoryControl.worker_count(task_id) == 0u64
+            let resumed = session.resume_download(task_id)
+            assert resumed.state is .Running
+
+            let report = session.stop_with_engine()
+            assert report.is_complete()
+            assert report.len() == 1u64
+            assert report.settlement_for(task_id) is .Some(.Checkpointed)
+            assert session.phase() is .Stopped
+
+            let events = session.drain_events()
+            // Start-up initializes the provider first and only then becomes ready, so the
+            // provider's identity is published before the application announces it started.
+            assert events[0u64].kind is .EngineInitialized
+            assert events[0u64].label.contains("bloodflow.memory")
+            assert events[1u64].kind is .ApplicationStarted
+            assert events[2u64].kind is .DownloadCreated
+            assert events[3u64].kind is .DownloadStarted
+            assert events[4u64].kind is .DownloadProgress
+            assert events[5u64].kind is .DownloadPaused
+            assert events[6u64].kind is .DownloadResumed
+            assert events[7u64].kind is .ApplicationShutdown
+            assert events.len() == 8u64
+        }
+    }
+}
+
+test "cancelling applies the configured partial-output policy" {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Fixed, bloodflow.engine.DownloadEngine.Memory } {
+        provide { bloodflow.runtime.Stderr(bloodflow.core.LoggingConfig.default()) } {
+            let session = session()?
+            assert session.config().downloads.delete_temp_on_cancel
+            let _ = session.init_engine()?
+            session.ready()
+            let registration = session.open_download(
+                .Http,
+                "http://fixture.invalid/file.bin",
+                "fixtures/downloads",
+                .None,
+            )
+            let task_id = registration.task_id
+            let _ = session.start_download(task_id)
+            let cancelled = session.cancel_download(task_id)
+            assert cancelled.state is .Cancelled
+            assert bloodflow.engine.MemoryControl.partial_deletes() == 1u64
+            let report = session.stop_with_engine()
+            assert report.settlement_for(task_id) is .Some(.Cancelled)
+        }
+    }
+}
+
+test "a failed provider initialization aborts start-up instead of running without an engine" {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Fixed, bloodflow.engine.DownloadEngine.Absent } {
+        provide { bloodflow.runtime.Stderr(bloodflow.core.LoggingConfig.default()) } {
+            // `DownloadEngine.Absent` is the Phase 1 provider: it reports that this build contains
+            // no engine, so initialization fails with a named `provider` stage.
+            let session = session()?
+            try {
+                let _ = session.init_engine()?
+                assert false
+            } catch {
+                e => assert e.stage == "provider"
+            }
+            assert session.phase() is .Starting
+            assert session.pending_events() == 0u64
+            session.stop()
+        }
+    }
+}

@@ -11,7 +11,7 @@ is a value the code returns rather than a silent failure.
 
 - A URL is parsed into the three things a `GET` needs — authority, request target, `Host` header —
   and refused with a reason when it is not `http`/`https`, names no host, names port 0, or names no
-  usable file (`nexus.download.Target.parse`).
+  usable file (`bloodflow.download.Target.parse`).
 - A destination directory and an optional file name are validated with the same rules the rest of
   the workspace uses (`Destination.issues`, `is_safe_filename`, `DiskPath`), so a name that escapes
   the directory is refused before a socket is opened (`NameNotPlain`, `NameEscapes`).
@@ -20,7 +20,7 @@ is a value the code returns rather than a silent failure.
 
 ### Transferring
 
-- One real connection over TCP with name resolution (`nexus.net`), one `GET`, `Connection: close`,
+- One real connection over TCP with name resolution (`bloodflow.net`), one `GET`, `Connection: close`,
   `Accept-Encoding: identity`.
 - HTTP/1.1 responses with `Content-Length`, `Transfer-Encoding: chunked`, or close-delimited bodies;
   bounded head size, bounded header count, bounded read window.
@@ -44,7 +44,7 @@ is a value the code returns rather than a silent failure.
   be the one asked for, the end must not pass an asked last byte, the total must agree with a total
   already known.
 - `If-Range` guarded by a strong entity tag, or by the modification date when there is no strong tag.
-- A record beside the partial file (`<name>.nexus-resume`) holding the URL, destination, stated
+- A record beside the partial file (`<name>.bloodflow-resume`) holding the URL, destination, stated
   total, bytes stored and last validators, read back strictly.
 - Interruptions of every asserted kind — peer close, truncation, short write — leave the partial and
   update the record, and the next attempt continues at the offset the file actually ends at.
@@ -66,14 +66,14 @@ is a value the code returns rather than a silent failure.
 
 - **Pause.** Not an operation. A download can be *interrupted* and resumed, but there is no pause
   verb and no state in which a live exchange waits.
-- **Cancellation.** `nexus.wire.ResponseStream.close` and `nexus.runtime.ShutdownCoordinator` exist
+- **Cancellation.** `bloodflow.wire.ResponseStream.close` and `bloodflow.runtime.ShutdownCoordinator` exist
   and are tested; there is no cancel handle attached to a download in flight.
-- **Queue and scheduling.** The models exist (`nexus.http` collection, priority, ordering;
-  `nexus.engine.memory` state), and the pipeline drives the *mock* transport through them. The real
+- **Queue and scheduling.** The models exist (`bloodflow.http` collection, priority, ordering;
+  `bloodflow.engine.memory` state), and the pipeline drives the *mock* transport through them. The real
   network engine is not wired to them.
 - **Integrity.** Length is verified; no checksum is computed, so no hash is claimed anywhere.
 - **Progress reporting to a caller.** A completed or failed `DownloadResult` carries the accounting;
-  there is no live event stream from the download member (the event models live in `nexus.http`).
+  there is no live event stream from the download member (the event models live in `bloodflow.http`).
 
 ### The interface (Phase 2.41)
 
@@ -99,12 +99,12 @@ is a value the code returns rather than a silent failure.
   with no hard-coded size or colour, and every one tested for the case it gets wrong (a zero-sized
   area draws nothing; a row of unknown length draws no percentage; a focused control grows a ring
   rather than moving).
-- A **CPU reference backend** (`nexus.raster`) that evaluates a paint list into an RGB image as a pure
+- A **CPU reference backend** (`bloodflow.raster`) that evaluates a paint list into an RGB image as a pure
   function, with integer source-over compositing and 4×4 corner coverage, and a **PNG encoder** written
   against `std.bytes` — signature, `IHDR`, one stored-deflate `IDAT`, `IEND`, CRC-32 and Adler-32.
-- **Seven plates** (`nexus.plates`), the design's own screens rendered to `dist/plates/*.png` on every
+- **Seven plates** (`bloodflow.plates`), the design's own screens rendered to `dist/plates/*.png` on every
   runner, asserted to be PNGs by their signature and byte-identical across two runs, and published as
-  the `nexus-plates` artifact. They are rendered output of synthetic sample rows — not screenshots.
+  the `bloodflow-plates` artifact. They are rendered output of synthetic sample rows — not screenshots.
 
 ## Unsupported
 

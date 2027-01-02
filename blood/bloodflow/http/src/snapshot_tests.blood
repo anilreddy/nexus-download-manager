@@ -1,0 +1,219 @@
+/// Snapshots: what a record looks like at the moment it is taken, what an invalid record refuses to
+/// become, and the fact that taking one changes nothing.
+namespace bloodflow.http;
+
+/// The snapshot of the record `ordinal` in `queue`, or `None` when there is none.
+priv fn snap(queue: DownloadCollection, ordinal: u64) -> Option<DownloadSnapshot> {
+    queue.snapshot(task_id_of(ordinal))
+}
+
+/// The collection `c` with `id` failed by a network failure, or `None` when that was refused.
+priv fn broken_by(c: DownloadCollection, id: bloodflow.core.TaskId) -> Option<DownloadCollection> {
+    let context = DownloadFailure.of(.ServerFailure, "the server answered 503")
+    try {
+        .Some(c.fail(id, context)?)
+    } catch {
+        bloodflow.core.EngineError { .. } => .None,
+    }
+}
+
+/// `queue` with one more record of `ordinal`, downloading at `received` of `expected` bytes.
+priv fn in_flight(
+    queue: DownloadCollection,
+    ordinal: u64,
+    received: u64,
+    expected: u64,
+) -> DownloadCollection {
+    let base = record_of(ordinal, "record")
+    let record = DownloadRecord {
+        state: .Downloading,
+        progress: bloodflow.core.Progress { received: received, expected: .Some(expected) },
+        ..base
+    }
+    try {
+        queue.add(record)?
+    } catch {
+        bloodflow.core.EngineError { .. } => queue,
+    }
+}
+
+test "a queued record snapshots its identifier, metadata and defaults" {
+    let .Some(queue) = added(DownloadCollection.empty(), record_of(1u64, "first")) else { assert false }
+    let .Some(shot) = snap(queue, 1u64) else { assert false }
+    assert shot.id == task_id_of(1u64)
+    assert shot.display_name == "first"
+    assert shot.source_uri == "http://example.invalid/file.bin"
+    assert shot.destination.directory == "/tmp/bloodflow"
+    assert shot.destination.filename is .None
+    assert shot.state is .Queued
+    assert shot.received == 0u64
+    assert shot.expected_length is .Some(_)
+    assert shot.priority is .Normal
+    assert shot.position is .Some(0u64)
+    assert shot.failure is .None
+    assert shot.integrity.status is .NotAvailable
+    assert shot.retry is .None
+}
+
+test "a downloading record snapshots its measurement" {
+    let start = DownloadCollection.empty()
+    let queue = in_flight(start, 1u64, 250u64, 1_000u64)
+    let .Some(shot) = snap(queue, 1u64) else { assert false }
+    assert shot.state is .Downloading
+    assert shot.received == 250u64
+    assert shot.expected_length is .Some(1_000u64)
+    assert shot.position is .Some(0u64)
+}
+
+test "a completed record snapshots its final state" {
+    let done = in_state(DownloadCollection.empty(), 1u64, .Completed, .Normal)
+    let .Some(shot) = snap(done, 1u64) else { assert false }
+    assert shot.state is .Completed
+    assert shot.state.as_str() == "completed"
+    assert shot.failure is .None
+}
+
+test "a failed record snapshots its failure context" {
+    let start = DownloadCollection.empty()
+    let loading = in_flight(start, 1u64, 90u64, 100u64)
+    let context = DownloadFailure { retryable: .Some(true), ..DownloadFailure.of(.NetworkFailure, "cut") }
+    let .Some(queue) = broke(loading, task_id_of(1u64), context) else { assert false }
+    let .Some(shot) = snap(queue, 1u64) else { assert false }
+    assert shot.state is .Failed
+    assert shot.received == 90u64
+    let .Some(failure) = shot.failure else { assert false }
+    assert failure.category is .NetworkFailure
+    assert failure.code == "network_failure"
+    assert failure.description == "cut"
+    assert failure.retryable is .Some(true)
+}
+
+test "absent optional fields stay absent" {
+    let base = record_of(1u64, "record")
+    let bare = DownloadRecord {
+        progress: bloodflow.core.Progress { received: 0u64, expected: .None },
+        ..base
+    }
+    let .Some(shot) = bare.snapshot() else { assert false }
+    assert shot.expected_length is .None
+    assert shot.position is .None
+    assert shot.failure is .None
+    assert shot.retry is .None
+    assert shot.destination.directory == "/tmp/bloodflow"
+}
+
+test "priority and queue position are preserved" {
+    let start = queue_of_three()
+    let .Some(queue) = priority_set(start, task_id_of(2u64), .High) else { assert false }
+    let .Some(shot) = snap(queue, 2u64) else { assert false }
+    assert shot.priority is .High
+    assert shot.position is .Some(1u64)
+    let .Some(first) = snap(queue, 1u64) else { assert false }
+    assert first.position is .Some(0u64)
+    assert first.priority is .Normal
+    let .Some(last) = snap(queue, 3u64) else { assert false }
+    assert last.position is .Some(2u64)
+}
+
+test "integrity metadata is preserved" {
+    let expected: Checksum = Checksum { algorithm: "sha256", value: "9f86d081" }
+    let calculated: Checksum = Checksum { algorithm: "sha256", value: "9f86d081" }
+    let good = IntegrityMetadata {
+        expected: .Some(expected),
+        calculated: .Some(calculated),
+        status: .Verified,
+    }
+    let record = DownloadRecord { integrity: good, ..record_of(1u64, "record") }
+    let .Some(shot) = record.snapshot() else { assert false }
+    assert shot.integrity.status is .Verified
+    let .Some(held) = shot.integrity.expected else { assert false }
+    assert held.algorithm == "sha256"
+    assert held.value == "9f86d081"
+    assert shot.integrity.issues().is_empty()
+}
+
+test "taking a snapshot changes nothing" {
+    let start = queue_of_three()
+    let before = order_of(start)
+    let before_count = start.count()
+    let .Some(shot) = snap(start, 2u64) else { assert false }
+    assert shot.id == task_id_of(2u64)
+    assert start.count() == before_count
+    assert start.position_of(task_id_of(1u64)) is .Some(0u64)
+    assert start.position_of(task_id_of(2u64)) is .Some(1u64)
+    assert start.position_of(task_id_of(3u64)) is .Some(2u64)
+    let after = order_of(start)
+    assert after[0u64] == before[0u64]
+    assert after[1u64] == before[1u64]
+    assert after[2u64] == before[2u64]
+    let .Some(record) = start.find(task_id_of(2u64)) else { assert false }
+    assert record.state is .Queued
+    assert record.issues().is_empty()
+}
+
+test "a snapshot does not follow later changes to the collection" {
+    let start = DownloadCollection.empty()
+    let queue = in_flight(start, 1u64, 40u64, 100u64)
+    let .Some(before) = snap(queue, 1u64) else { assert false }
+    assert before.state is .Downloading
+    assert before.received == 40u64
+    let .Some(stopped) = cancelled(queue, task_id_of(1u64)) else { assert false }
+    let .Some(after_cancel) = snap(stopped, 1u64) else { assert false }
+    assert after_cancel.state is .Cancelled
+    assert before.state is .Downloading
+    let failure = DownloadFailure.of(.ServerFailure, "the server answered 503")
+    let .Some(failed_queue) = broke(queue, task_id_of(1u64), failure) else { assert false }
+    let .Some(after_failure) = snap(failed_queue, 1u64) else { assert false }
+    assert after_failure.state is .Failed
+    assert after_failure.failure is .Some(_)
+    assert before.failure is .None
+    assert before.received == 40u64
+    assert before.priority is .Normal
+}
+
+test "repeated snapshots are deterministic" {
+    let start = queue_of_three()
+    let .Some(first) = snap(start, 1u64) else { assert false }
+    let .Some(second) = snap(start, 1u64) else { assert false }
+    assert first == second
+    let equal = queue_of_three()
+    let .Some(elsewhere) = snap(equal, 1u64) else { assert false }
+    assert elsewhere == first
+    assert elsewhere.position is .Some(0u64)
+    let .Some(record) = start.find(task_id_of(1u64)) else { assert false }
+    let .Some(direct) = record.snapshot() else { assert false }
+    assert direct.position is .None
+    assert direct.id == first.id
+    assert direct.display_name == first.display_name
+}
+
+test "an invalid record produces no snapshot" {
+    let silent = DownloadRecord { state: .Failed, ..record_of(1u64, "record") }
+    assert silent.snapshot() is .None
+    let broken_integrity = IntegrityMetadata {
+        expected: .Some(Checksum { algorithm: "sha256", value: "9f86d081" }),
+        calculated: .Some(Checksum { algorithm: "sha256", value: "00000000" }),
+        status: .Verified,
+    }
+    let confused = DownloadRecord { integrity: broken_integrity, ..record_of(2u64, "record") }
+    assert confused.snapshot() is .None
+    let .Some(queue) = added(DownloadCollection.empty(), record_of(4u64, "record")) else { assert false }
+    assert snap(queue, 9u64) is .None
+}
+
+test "a retry budget can be attached without touching the snapshot" {
+    let .Some(queue) = added(DownloadCollection.empty(), record_of(1u64, "record")) else { assert false }
+    let .Some(shot) = snap(queue, 1u64) else { assert false }
+    assert shot.retry is .None
+    let policy = RetryPolicy.at_most(3u64)
+    let budgeted = shot.with_retry(policy)
+    assert budgeted.retry is .Some(_)
+    let .Some(held) = budgeted.retry else { assert false }
+    assert held.max_attempts == 3u64
+    assert held == RetryPolicy.at_most(3u64)
+    assert shot.retry is .None
+    assert budgeted.id == shot.id
+    assert budgeted.state == shot.state
+    assert budgeted.position == shot.position
+    assert budgeted.integrity == shot.integrity
+}

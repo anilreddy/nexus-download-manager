@@ -26,12 +26,12 @@ and a scheduler with nothing to schedule would be dead code.
 
 Implemented and tested:
 
-- **A bounded, lossy event bus.** `nexus.runtime.Bus` holds at most `capacity` events. A progress
+- **A bounded, lossy event bus.** `bloodflow.runtime.Bus` holds at most `capacity` events. A progress
   hint from the same task supersedes the newest one (counted as `coalesced`); when the queue is
   full the *newest* event is discarded and counted as `dropped` (asserted in
   `bus_tests.blood`). Nothing else is silent: `Emit` reports `Queued` / `Coalesced` / `Dropped` /
   `Ignored`.
-- **Event delivery is advisory by contract.** `nexus.core.TaskSnapshot` is the only authoritative
+- **Event delivery is advisory by contract.** `bloodflow.core.TaskSnapshot` is the only authoritative
   state; a consumer that missed an event re-reads `status`. This is what makes a lossy bus safe
   and is stated in the contract, the bus, and the event module.
 - **Ordered shutdown with a saturating deadline.** `ShutdownCoordinator` moves
@@ -45,7 +45,7 @@ Implemented and tested:
   `std.sync.Mutex<MemoryState>` and reaches it only through `Mutex.with`, which borrows the state
   in place. A command never copies the table and never holds the lock across a call that could
   re-enter it.
-- **Deterministic identifiers.** `nexus.core.IdSource` mints v7-shaped identifiers from a counter
+- **Deterministic identifiers.** `bloodflow.core.IdSource` mints v7-shaped identifiers from a counter
   and a caller-supplied millisecond, so a test needs neither `std.sys.Random` nor a clock.
 
 ## 3. What Phase 1 deliberately does not implement
@@ -60,7 +60,7 @@ Implemented and tested:
 | Durable recovery of the event bus | the bus is a hint channel, not storage | not planned |
 
 **No asynchronous behaviour is simulated.** There is no `sleep` in an "async" path, no fake
-progress and no fabricated rate: `nexus.engine.Memory` states in its own documentation that it
+progress and no fabricated rate: `bloodflow.engine.Memory` states in its own documentation that it
 transfers nothing, and its `Statistics` reports only byte counts and live worker counts, never a
 rate or an ETA it cannot measure.
 

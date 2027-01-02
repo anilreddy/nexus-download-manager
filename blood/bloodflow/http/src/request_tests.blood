@@ -1,0 +1,269 @@
+/// The HTTP request model and the rules its validation enforces.
+namespace bloodflow.http;
+
+/// Where a test writes its output: never created, never opened.
+fn download_dir() -> Destination {
+    Destination { directory: "downloads" }
+}
+
+/// A request that is valid as written, so each test below changes exactly one thing.
+fn sample() -> HttpRequest {
+    HttpRequest {
+        protocol: .Http,
+        source_uri: "http://example.invalid/bloodflow-phase2.bin",
+        destination: download_dir(),
+        expected_length: .Some(1_024u64),
+    }
+}
+
+test "a complete HTTP request validates" {
+    let issues = HttpRequest.issues(sample())
+    assert issues.is_empty()
+    try {
+        HttpRequest.validate(sample())?
+        assert sample().is_http()
+    } catch {
+        // `validate` fails only with the first issue, which the assertion above already ruled out.
+        e => assert e.code is .Internal
+    }
+}
+
+test "a complete HTTPS request validates" {
+    // Phase 2.1 settles the *shape* of an HTTPS request. Whether TLS may carry production traffic
+    // is a separate decision, and `bloodflow.http` claims nothing about it.
+    let secure = HttpRequest {
+        protocol: .Https,
+        source_uri: "https://example.invalid/bloodflow-phase2.bin",
+        destination: download_dir(),
+        expected_length: .Some(2_048u64),
+    }
+    assert HttpRequest.issues(secure).is_empty()
+}
+
+test "an empty source URI is rejected" {
+    let empty = HttpRequest {
+        protocol: .Http,
+        source_uri: "",
+        destination: download_dir(),
+        expected_length: .None,
+    }
+    let issues = HttpRequest.issues(empty)
+    assert issues.len() == 1u64
+    assert issues[0u64].code is .InvalidArgument
+    assert issues[0u64].describe() == "invalid_argument: source URI must not be empty"
+}
+
+test "a stated expected content length is accepted" {
+    // An explicit length is a hint for the transfer, not a promise by the server: any positive
+    // value is well-formed, so the contract does not second-guess it.
+    let small = HttpRequest {
+        protocol: .Http,
+        source_uri: "http://example.invalid/bloodflow-phase2.bin",
+        destination: download_dir(),
+        expected_length: .Some(1u64),
+    }
+    assert HttpRequest.issues(small).is_empty()
+
+    let large = HttpRequest {
+        protocol: .Http,
+        source_uri: "http://example.invalid/bloodflow-phase2.bin",
+        destination: download_dir(),
+        expected_length: .Some(9_007_199_254_740_991u64),
+    }
+    assert HttpRequest.issues(large).is_empty()
+}
+
+test "a source that is not a URL is rejected once, as malformed" {
+    let spaced = HttpRequest {
+        protocol: .Http,
+        source_uri: "http://exa mple.invalid/bloodflow-phase2.bin",
+        destination: download_dir(),
+        expected_length: .None,
+    }
+    let issues = HttpRequest.issues(spaced)
+    assert issues.len() == 1u64
+    assert issues[0u64].code is .InvalidArgument
+    assert issues[0u64].describe() == "invalid_argument: source URI must be a valid URL"
+
+    let scheme_less = HttpRequest {
+        protocol: .Http,
+        source_uri: "example.invalid/bloodflow-phase2.bin",
+        destination: download_dir(),
+        expected_length: .None,
+    }
+    let scheme_less_issues = HttpRequest.issues(scheme_less)
+    assert scheme_less_issues.len() == 1u64
+    assert scheme_less_issues[0u64].message == "source URI must be a valid URL"
+}
+
+test "a scheme is compared case-insensitively, as RFC 3986 requires" {
+    let upper = HttpRequest {
+        protocol: .Http,
+        source_uri: "HTTP://example.invalid/bloodflow-phase2.bin",
+        destination: download_dir(),
+        expected_length: .None,
+    }
+    assert HttpRequest.issues(upper).is_empty()
+
+    let mixed_secure = HttpRequest {
+        protocol: .Https,
+        source_uri: "HtTpS://example.invalid/bloodflow-phase2.bin",
+        destination: download_dir(),
+        expected_length: .None,
+    }
+    assert HttpRequest.issues(mixed_secure).is_empty()
+}
+
+test "a URI whose scheme is not HTTP is rejected" {
+    let ftp = HttpRequest {
+        protocol: .Http,
+        source_uri: "ftp://example.invalid/bloodflow-phase2.bin",
+        destination: download_dir(),
+        expected_length: .None,
+    }
+    let issues = HttpRequest.issues(ftp)
+    assert issues.len() == 1u64
+    assert issues[0u64].code is .UnsupportedProtocol
+    assert issues[0u64].describe()
+        == "unsupported_protocol: source URI must start with http:// or https://"
+}
+
+test "a BitTorrent request is refused by both the protocol rule and the scheme rule" {
+    let torrent = HttpRequest {
+        protocol: .BitTorrent,
+        source_uri: "magnet:?xt=urn:btih:bloodflow",
+        destination: download_dir(),
+        expected_length: .None,
+    }
+    let issues = HttpRequest.issues(torrent)
+    assert issues.len() == 2u64
+    assert issues[0u64].code is .UnsupportedProtocol
+    assert issues[0u64].describe()
+        == "unsupported_protocol: this engine accepts only http and https requests"
+    assert issues[1u64].code is .UnsupportedProtocol
+}
+
+test "a protocol that disagrees with the URI scheme is rejected" {
+    let disagreeing = HttpRequest {
+        protocol: .Https,
+        source_uri: "http://example.invalid/bloodflow-phase2.bin",
+        destination: download_dir(),
+        expected_length: .None,
+    }
+    let issues = HttpRequest.issues(disagreeing)
+    assert issues.len() == 1u64
+    assert issues[0u64].code is .InvalidArgument
+    assert issues[0u64].describe() == "invalid_argument: protocol does not match the source URI scheme"
+}
+
+test "a URI without a host is rejected" {
+    let hostless = HttpRequest {
+        protocol: .Http,
+        source_uri: "http://",
+        destination: download_dir(),
+        expected_length: .None,
+    }
+    let issues = HttpRequest.issues(hostless)
+    assert issues.len() == 1u64
+    assert issues[0u64].describe() == "invalid_argument: source URI must name a host"
+}
+
+test "an empty destination directory is rejected" {
+    let nowhere = HttpRequest {
+        protocol: .Http,
+        source_uri: "http://example.invalid/bloodflow-phase2.bin",
+        destination: Destination { directory: "" },
+        expected_length: .None,
+    }
+    let issues = HttpRequest.issues(nowhere)
+    assert issues.len() == 1u64
+    assert issues[0u64].describe() == "invalid_argument: destination directory must not be empty"
+}
+
+test "a requested file name must be a plain file name" {
+    let escaping = HttpRequest {
+        protocol: .Http,
+        source_uri: "http://example.invalid/bloodflow-phase2.bin",
+        destination: Destination { directory: "downloads", filename: .Some("../../escape.bin") },
+        expected_length: .None,
+    }
+    let issues = HttpRequest.issues(escaping)
+    assert issues.len() == 1u64
+    assert issues[0u64].describe()
+        == "invalid_argument: requested file name is not a plain file name"
+
+    // A plain name is accepted, and the optional name may be omitted entirely.
+    let named = HttpRequest {
+        protocol: .Http,
+        source_uri: "http://example.invalid/bloodflow-phase2.bin",
+        destination: Destination { directory: "downloads", filename: .Some("bloodflow-phase2.bin") },
+        expected_length: .None,
+    }
+    assert HttpRequest.issues(named).is_empty()
+}
+
+test "a missing expected length is accepted and a stated one must be positive" {
+    let unstated = HttpRequest {
+        protocol: .Http,
+        source_uri: "http://example.invalid/bloodflow-phase2.bin",
+        destination: download_dir(),
+        expected_length: .None,
+    }
+    assert HttpRequest.issues(unstated).is_empty()
+
+    let zero = HttpRequest {
+        protocol: .Http,
+        source_uri: "http://example.invalid/bloodflow-phase2.bin",
+        destination: download_dir(),
+        expected_length: .Some(0u64),
+    }
+    let issues = HttpRequest.issues(zero)
+    assert issues.len() == 1u64
+    assert issues[0u64].describe()
+        == "invalid_argument: expected content length must be greater than zero when stated"
+}
+
+test "validation reports every problem in one stable order" {
+    let broken = HttpRequest {
+        protocol: .BitTorrent,
+        source_uri: "",
+        destination: Destination { directory: "" },
+        expected_length: .Some(0u64),
+    }
+    let issues = HttpRequest.issues(broken)
+    assert issues.len() == 4u64
+    assert issues[0u64].code is .InvalidArgument
+    assert issues[0u64].message == "source URI must not be empty"
+    assert issues[1u64].code is .UnsupportedProtocol
+    assert issues[1u64].message == "this engine accepts only http and https requests"
+    assert issues[2u64].code is .InvalidArgument
+    assert issues[2u64].message == "destination directory must not be empty"
+    assert issues[3u64].code is .InvalidArgument
+    assert issues[3u64].message == "expected content length must be greater than zero when stated"
+
+    // The same request produces the same verdict, every time and in the same order.
+    let repeated = HttpRequest.issues(broken)
+    assert repeated.len() == issues.len()
+    assert repeated[0u64].describe() == issues[0u64].describe()
+    assert repeated[2u64].describe() == issues[2u64].describe()
+    assert repeated[3u64].describe() == issues[3u64].describe()
+}
+
+test "validate refuses with the first issue the report would print" {
+    let empty_destination = HttpRequest {
+        protocol: .Http,
+        source_uri: "",
+        destination: Destination { directory: "" },
+        expected_length: .None,
+    }
+    try {
+        let _ = HttpRequest.validate(empty_destination)?
+        assert false
+    } catch {
+        e => {
+            assert e.code is .InvalidArgument
+            assert e.message == "source URI must not be empty"
+            assert !e.is_retryable()
+        }
+    }
+}

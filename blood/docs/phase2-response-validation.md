@@ -1,7 +1,7 @@
 # Phase 2.25 — HTTP response validation and download compatibility
 
 Phase 2.25 decides whether one HTTP response is a usable answer for one download. It is a **pure
-function layer**: it reads a `nexus.core`/`nexus.http` request, the method an exchange used, and a
+function layer**: it reads a `bloodflow.core`/`bloodflow.http` request, the method an exchange used, and a
 `TransportResponse`, and it answers with a categorised verdict plus the metadata a download would keep.
 
 It downloads nothing. There is no request execution, no body streaming, no socket, no TLS, no DNS, no
@@ -12,9 +12,9 @@ from the Phase 2.24 mock; nothing here can obtain one.
 
 | File | Change |
 | --- | --- |
-| `blood/nexus/transport/src/compat.blood` | new: `ResponseKind`, `ResponseCheck` (`issues`, `evaluate`, `is_accepted`, `expected_bytes`, `initial_progress`, `to_metadata`), `kind_of`, `unexpected_refusal`, the `Content-Disposition` parser |
-| `blood/nexus/transport/src/compat_tests.blood` | new: 18 tests |
-| `blood/nexus/transport/package.blood` | documentation only: `ResponseCheck` named in the module list |
+| `blood/bloodflow/transport/src/compat.blood` | new: `ResponseKind`, `ResponseCheck` (`issues`, `evaluate`, `is_accepted`, `expected_bytes`, `initial_progress`, `to_metadata`), `kind_of`, `unexpected_refusal`, the `Content-Disposition` parser |
+| `blood/bloodflow/transport/src/compat_tests.blood` | new: 18 tests |
+| `blood/bloodflow/transport/package.blood` | documentation only: `ResponseCheck` named in the module list |
 
 Nothing else changed: the transport contract, the request and response types, the mock transport and
 every earlier suite are untouched. No workflow was added or edited, and `blood-ci.yml` is unchanged.
@@ -87,7 +87,7 @@ list and the same messages — which is what the determinism test checks twice.
 
 `ResponseCheck.expected_bytes(check, request)` names the total a progress record should carry: the
 response's stated length when it stated one, otherwise the request's expectation, otherwise nothing.
-`ResponseCheck.initial_progress(check, request)` is that total as `nexus.core.Progress.initial`, so a
+`ResponseCheck.initial_progress(check, request)` is that total as `bloodflow.core.Progress.initial`, so a
 download starts at `0` of the number these rules produced — Phase 2.3's model, not a second one.
 
 ## 5. Filename handling and its security boundary
@@ -101,7 +101,7 @@ The boundary, in order:
 1. **`filename*` is never decoded.** The RFC 5987 form is percent-encoded text; this contract will not
    turn it into a path, so a response offering only `filename*` contributes no suggestion at all.
 2. **The extracted bytes are copied into a fresh string** — never aliased into the header — and then
-   judged by `nexus.core.is_safe_filename`, the same rule a request's own file name must pass. A name
+   judged by `bloodflow.core.is_safe_filename`, the same rule a request's own file name must pass. A name
    with a separator (`sub/dir.bin`), a traversal (`../../etc/passwd`), a Windows device name
    (`CON.txt`), a control byte, a leading dot or a trailing space is **dropped, not repaired**.
 3. **A name that is present but not usable is a refusal**, not silence: `refusal` becomes
@@ -114,7 +114,7 @@ The boundary, in order:
 
 `ResponseCheck.to_metadata(check, request, task_id, display_name)` is the bridge to the Phase 2.4
 model: the caller's identifier and display name, the request unchanged, and the two facts the response
-contributed. It owns no rule — `nexus.http.DownloadMetadata.issues` validates the result with the same
+contributed. It owns no rule — `bloodflow.http.DownloadMetadata.issues` validates the result with the same
 rules any other metadata must pass.
 
 ## 6. Tests (18 new, 1 suite)
@@ -177,7 +177,7 @@ Compiler: Blood **0.0.28** (`#de7e0ab5` linux, `#43475fb3` macOS, `#905363dd` wi
   list it never folds.
 - **No ranges, no encoding, no `Content-Range`.** `206` is accepted as a download status; whether the
   bytes match the requested range is outside this contract.
-- **Nothing consumes it yet.** `nexus.engine` still does not depend on `nexus.transport`: wiring an
+- **Nothing consumes it yet.** `bloodflow.engine` still does not depend on `bloodflow.transport`: wiring an
   HTTP provider — and deciding how a download records a rejected response — remains a later phase.
 
 ## 9. Scope confirmation

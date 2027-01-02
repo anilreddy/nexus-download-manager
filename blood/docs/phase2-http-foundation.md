@@ -12,14 +12,14 @@ what Phase 2.1 actually shipped.
 
 | Concern | Where | Notes |
 | --- | --- | --- |
-| Request model | `nexus.http.HttpRequest` | protocol, source URI, destination, optional expected length. Immutable: no command mutates a request, a command carries it |
-| Destination | `nexus.http.Destination` | a directory and an optional file name; a stated name is checked with Phase 1's `nexus.core.is_safe_filename` |
+| Request model | `bloodflow.http.HttpRequest` | protocol, source URI, destination, optional expected length. Immutable: no command mutates a request, a command carries it |
+| Destination | `bloodflow.http.Destination` | a directory and an optional file name; a stated name is checked with Phase 1's `bloodflow.core.is_safe_filename` |
 | Validation | `HttpRequest.issues`, `HttpRequest.validate` | pure, total and ordered; `issues` reports everything, `validate` fails with the first |
-| Provider declaration | `nexus.http.HttpCapabilities` | identity, per-protocol support, resume, range requests, concurrent ceiling |
-| Honesty rule | `nexus.http.CapabilityLevel` | `Unsupported` / `Declared` / `Verified`; only `Verified` becomes a claim |
-| Reused Phase 1 types | `nexus.core.Protocol`, `nexus.core.EngineError`, `nexus.core.ErrorCode`, `nexus.core.Capabilities`, `nexus.core.ProviderInfo`, `nexus.core.is_safe_filename` | no second error model, no second protocol enum, no second capability struct |
+| Provider declaration | `bloodflow.http.HttpCapabilities` | identity, per-protocol support, resume, range requests, concurrent ceiling |
+| Honesty rule | `bloodflow.http.CapabilityLevel` | `Unsupported` / `Declared` / `Verified`; only `Verified` becomes a claim |
+| Reused Phase 1 types | `bloodflow.core.Protocol`, `bloodflow.core.EngineError`, `bloodflow.core.ErrorCode`, `bloodflow.core.Capabilities`, `bloodflow.core.ProviderInfo`, `bloodflow.core.is_safe_filename` | no second error model, no second protocol enum, no second capability struct |
 
-The package declares **no capability** and depends only on `nexus.core`, so the HTTP contract cannot
+The package declares **no capability** and depends only on `bloodflow.core`, so the HTTP contract cannot
 reach a host service by accident, and the application lifecycle cannot leak into it.
 
 ## 2. Validation rules, in the order `issues` reports them
@@ -40,7 +40,7 @@ Rules 3–6 are mutually exclusive: a non-empty URI produces at most one of them
 source is reported once by cause instead of several times by symptom. Rule 6 is the contract's own
 policy — Blood's parser accepts an empty host by design.
 
-None of these codes is retryable (`nexus.core.ErrorCode.is_retryable`), which is the point: a
+None of these codes is retryable (`bloodflow.core.ErrorCode.is_retryable`), which is the point: a
 malformed request never becomes a retry loop. An omitted expected length is valid — most servers
 answer with a length, and a caller that does not know it must not be forced to guess.
 
@@ -73,15 +73,15 @@ Deliberately **not** validated, and named here so nobody reads more into a green
 
 ## 3. The capability declaration
 
-`HttpCapabilities.declared()` is the Phase 2.1 statement: provider `nexus.http`, version
+`HttpCapabilities.declared()` is the Phase 2.1 statement: provider `bloodflow.http`, version
 `phase-2.1`, and `http`, `https`, `resume`, `range_requests` all at `declared` — designed and named,
 not implemented. `HttpCapabilities.describe()` prints it as one line:
 
 ```
-nexus.http/phase-2.1 http=declared https=declared resume=declared range=declared max_concurrent=5
+bloodflow.http/phase-2.1 http=declared https=declared resume=declared range=declared max_concurrent=5
 ```
 
-`provider_info()` maps a level to the engine contract's `nexus.core.ProviderInfo` and turns only
+`provider_info()` maps a level to the engine contract's `bloodflow.core.ProviderInfo` and turns only
 `verified` into a claimed capability. In Phase 2.1 nothing is verified, so the resulting provider
 information claims no transport at all — the session would see a provider that admits it cannot
 transfer, instead of one that promises and fails.
@@ -97,7 +97,7 @@ configuration starts at, so a provider cannot declare more than the configuratio
 
 ## 4. Tests
 
-`nexus/http/src/request_tests.blood` (15 cases) and `nexus/http/src/capabilities_tests.blood` (10
+`bloodflow/http/src/request_tests.blood` (15 cases) and `bloodflow/http/src/capabilities_tests.blood` (10
 cases) — twenty-five focused cases in the Phase 1 style (`test "…" { … }`, sibling file, no host
 services). The workspace now runs 126:
 
@@ -126,5 +126,5 @@ range execution, no workers or concurrency, no retries, no redirects, no cookies
 no database, no UI, no torrent code, no platform integration, no fetched package and no Rust change.
 
 The next increment (2.2) is the transport assessment and a request executor behind the Phase 1
-`DownloadEngine` contract; nothing in `nexus.http` needs to be redesigned for it, which is the only
+`DownloadEngine` contract; nothing in `bloodflow.http` needs to be redesigned for it, which is the only
 claim this phase makes about the future.

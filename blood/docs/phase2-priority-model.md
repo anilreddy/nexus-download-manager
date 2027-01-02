@@ -12,7 +12,7 @@ what Phase 2.7 actually shipped.
 
 | Concern | Where | Notes |
 | --- | --- | --- |
-| Levels | `nexus.http.Priority` | exactly `Low`, `Normal`, `High`; closed enum, `Copy`, comparable, `Show` |
+| Levels | `bloodflow.http.Priority` | exactly `Low`, `Normal`, `High`; closed enum, `Copy`, comparable, `Show` |
 | Diagnostics | `Priority.as_str(p)` | `low` / `normal` / `high` |
 | Field | `DownloadRecord.priority` | `Priority = .Normal` — a record that states nothing gets the middle level |
 | Read | `record.priority` | the field itself; no accessor restates it |
@@ -85,7 +85,7 @@ priority is stored, read, updated and printed; nothing acts on it.
 
 ## 6. Tests
 
-`nexus/http/src/priority_tests.blood`, 11 cases:
+`bloodflow/http/src/priority_tests.blood`, 11 cases:
 
 - **default** — a record that states nothing is `Normal`, both standalone and after being added to a
   collection;

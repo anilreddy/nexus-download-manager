@@ -15,7 +15,7 @@ interface was rendered*.
 
 | Asked for | Status | Evidence |
 | --- | --- | --- |
-| Window lifecycle | **Implemented and tested** — seven stages, eight signals, refusals with reasons | `nexus/window/src/lifecycle.blood`, 21 tests |
+| Window lifecycle | **Implemented and tested** — seven stages, eight signals, refusals with reasons | `bloodflow/window/src/lifecycle.blood`, 21 tests |
 | Event loop | **Implemented as a pump** — bounded drain, two budgets, deferred signals | `frame.blood`, 10 tests, and the executed trace in §7 |
 | Input handling | **Implemented as intents** — pointer, wheel, focus traversal, the focus gate | `input.blood`, 8 tests |
 | Rendering abstraction | **Implemented as a draw list** — no renderer consumes it yet | `scene.blood`, 8 tests |
@@ -24,7 +24,7 @@ interface was rendered*.
 | Application shutdown | **Implemented** — close, release once, destroy, refuse afterwards | `lifecycle.blood`, `frame_tests.blood` |
 | Cross-platform adapters | **Specified, not implemented** — §5 | none; no adapter exists |
 | A window on screen | **Not done** — no display, no adopted toolkit | §2 |
-| UI foundation | **Unchanged from 2.41/2.42** — design system, layout, rows, states | `nexus/ui`, `nexus/desktop` |
+| UI foundation | **Unchanged from 2.41/2.42** — design system, layout, rows, states | `bloodflow/ui`, `bloodflow/desktop` |
 | Animation playback | **Not implemented and not claimed** — architecture only, §6 | none |
 
 ## 2. Audit: what this toolchain actually offers
@@ -58,9 +58,9 @@ boundary it draws is the shape of this phase.
 The architecture is five layers, and the phase builds L2 and L3.
 
 ```
-L4  application          nexus.desktop (queue, settings, shortcuts, notices) · nexus.ui (design system)
+L4  application          bloodflow.desktop (queue, settings, shortcuts, notices) · bloodflow.ui (design system)
                           │   intents, draw roles, state
-L3  desktop foundation   nexus.window  ← THIS PHASE
+L3  desktop foundation   bloodflow.window  ← THIS PHASE
                           │   lifecycle · frame pump · input intents · display · draw list
 L2  platform adapter      one per host: Windows (Win32) · macOS (AppKit/Metal) · Linux (X11/Wayland)
                           │   signals, input events, surface handles        ← NOT IMPLEMENTED
@@ -130,7 +130,7 @@ Three destinations, kept apart on purpose:
 
 - a **lifecycle signal** (resize, lost focus) → `Event.signal(e)`, handed to `apply`;
 - an **intent** → hover, press, release, pointer exit, scroll, focus next, focus back;
-- a **key** → handed up untouched, because `nexus.desktop.shortcut` already owns the key map and a
+- a **key** → handed up untouched, because `bloodflow.desktop.shortcut` already owns the key map and a
   second table here would be a second place to be wrong.
 
 The window keeps exactly one key for itself — `Tab`, and `Shift+Tab` with it — because focus order is
@@ -144,13 +144,13 @@ user typed into another application.
 `Display { size, scale }`: logical pixels and a scale in **thousandths**, because an integer ratio is
 exact, comparable and printable. `physical_px(px, permille)` rounds half a pixel up — the rule that
 keeps a one-pixel hairline one pixel wide at 1.5x instead of erasing it. `Display.layout` delegates to
-`nexus.ui.Layout.of`, so there is one geometry in this workspace and not two, and the minimum-window
+`bloodflow.ui.Layout.of`, so there is one geometry in this workspace and not two, and the minimum-window
 clamp stays where it already was. Layout is a function of the logical size only: the same window at 1x
 and at 2x has the same layout and twice the pixels, and a test asserts exactly that.
 
 ### 3.5 The draw list (`scene.blood`)
 
-`Draw` is `Fill`, `Text` or `Clip` — a rectangle plus a `nexus.ui.Role`, no colour, no glyph, no time.
+`Draw` is `Fill`, `Text` or `Clip` — a rectangle plus a `bloodflow.ui.Role`, no colour, no glyph, no time.
 A screen with no list — loading, empty, no results, error, settings — is a single surface block;
 the settings form itself is renderer work and is not claimed here. A scene is a list because a list
 can be counted; a frame cannot. The claim this phase can make about
@@ -161,19 +161,19 @@ this paragraph.
 
 ## 4. What is in the workspace now
 
-Two new members, `nexus.window` (four modules, 47 tests, **no capabilities, one dependency**) and
-`nexus.windowhost` (a program root, `.Stdio` only).
+Two new members, `bloodflow.window` (four modules, 47 tests, **no capabilities, one dependency**) and
+`bloodflow.windowhost` (a program root, `.Stdio` only).
 
 | File | What it holds |
 | --- | --- |
-| `nexus/window/src/lifecycle.blood` | `Stage`, `Signal`, `Action`, `State`, `Step`, `apply`, the refusal table |
-| `nexus/window/src/frame.blood` | `Budget`, `Pump`, `Frame`, `pump`, `present` |
-| `nexus/window/src/input.blood` | `Pointer`, `Event`, `Intent`, `interpret`, `Event.signal`, the focus gate |
-| `nexus/window/src/display.blood` | `Size`, `Display`, `physical_px`, `physical`, `layout`, `same`, `is_clamped` |
-| `nexus/window/src/*_tests.blood` | 47 tests: 21 lifecycle and display, 10 pump, 8 input, 8 scene |
-| `nexus/windowhost/src/main.blood` | the scripted host feed, executed on every runner (§7) |
+| `bloodflow/window/src/lifecycle.blood` | `Stage`, `Signal`, `Action`, `State`, `Step`, `apply`, the refusal table |
+| `bloodflow/window/src/frame.blood` | `Budget`, `Pump`, `Frame`, `pump`, `present` |
+| `bloodflow/window/src/input.blood` | `Pointer`, `Event`, `Intent`, `interpret`, `Event.signal`, the focus gate |
+| `bloodflow/window/src/display.blood` | `Size`, `Display`, `physical_px`, `physical`, `layout`, `same`, `is_clamped` |
+| `bloodflow/window/src/*_tests.blood` | 47 tests: 21 lifecycle and display, 10 pump, 8 input, 8 scene |
+| `bloodflow/windowhost/src/main.blood` | the scripted host feed, executed on every runner (§7) |
 
-`nexus.window` declares `caps: []`. It cannot open a window, read a file, open a socket or read the
+`bloodflow.window` declares `caps: []`. It cannot open a window, read a file, open a socket or read the
 clock, which is what makes it testable on a runner with no display and reusable under whichever
 toolkit is chosen later.
 
@@ -194,9 +194,9 @@ dependency model.**
 
 ## 6. Animation: prepared, not playing
 
-The motion vocabulary already exists and is unchanged: `nexus.ui.Motion` (the two named motions and
-their scalings), `nexus.desktop.interaction` (hover, press, focus, disabled, loading as a state
-machine, with reduced motion collapsing every transition to zero), and `nexus.ui.Motion.scaled`.
+The motion vocabulary already exists and is unchanged: `bloodflow.ui.Motion` (the two named motions and
+their scalings), `bloodflow.desktop.interaction` (hover, press, focus, disabled, loading as a state
+machine, with reduced motion collapsing every transition to zero), and `bloodflow.ui.Motion.scaled`.
 
 What playback needs, and none of it exists yet:
 
@@ -214,14 +214,14 @@ animation of a frame that is never drawn.
 
 ## 7. What was executed
 
-`nexus.windowhost` is a program root, so the layer is not only asserted but run. It drives the scripted
+`bloodflow.windowhost` is a program root, so the layer is not only asserted but run. It drives the scripted
 feed below on **ubuntu-latest, windows-latest and macos-latest**, prints to standard error like every
 other diagnostic in this workspace, and the workflow runs it **twice and diffs the runs**, then asserts
 seven lines:
 
 ```sh
-blood_step windowhost_1 run nexus.windowhost.main
-blood_step windowhost_2 run nexus.windowhost.main
+blood_step windowhost_1 run bloodflow.windowhost.main
+blood_step windowhost_2 run bloodflow.windowhost.main
 ```
 
 The trace it prints, in order:
@@ -275,7 +275,7 @@ application ran.**
 ## 9. Deliberate non-goals
 
 - No FFI, no fetched package, no `package.lock`, no change to the dependency model.
-- No second download engine and no download control added: the queue is `nexus.desktop`'s.
+- No second download engine and no download control added: the queue is `bloodflow.desktop`'s.
 - No placeholder screen presented as working, and no screenshot.
 - No animation playback, no fabricated frame rate, no invented benchmark.
 - No claim that rendering, animation or native functionality works. The foundation's tests are not
@@ -288,7 +288,7 @@ Recorded because they cost time and because they are facts about the pinned tool
 - **There is no `let mut`.** Bindings are reassigned directly (`let total: u64 = 0u64` … `total = total + n`).
   `mut` appears only as a marker where a *parameter* is mutated (`mut src: IdSource`) and at call sites
   (`push_bytes(mut piece, …)`).
-- **A parameter is borrowed unless the call marks it `move`.** `nexus.wire.Head.status_code(head)` leaves
+- **A parameter is borrowed unless the call marks it `move`.** `bloodflow.wire.Head.status_code(head)` leaves
   `head` usable afterwards; `respond(move connection, plan)` consumes it. This is what lets a `Scene`
   be counted three times in one test without copying its `Vec`.
 - **`..` in a pattern discards the rest of a struct variant** (`.Queued { .. } => …`), and a match arm

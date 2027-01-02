@@ -1,0 +1,98 @@
+/// Why a download failed: a closed set of categories, a stable code, and a description.
+namespace bloodflow.http;
+
+/// The kind of failure a download recorded.
+///
+/// Seven categories, no numbers and no error hierarchy: a category says which part of a download broke,
+/// and nothing more. Nothing in this package detects a failure, retries one or reacts to one — this is
+/// the vocabulary a caller uses when it already knows what happened.
+///
+/// `InvalidRequest` and `InvalidDestination` describe a download that could never have started;
+/// `NetworkFailure` and `ServerFailure` describe a peer that did not deliver; `StorageFailure`
+/// describes a local write that did not land; `CancelledOperation` describes work stopped on purpose,
+/// which is a failure only in the sense that it did not finish; `UnknownFailure` is the honest answer
+/// when the cause does not fit — it is not a licence to skip thinking, just a place to say so.
+@derive(std.Eq, std.Ord, Copy, Show)
+pub enum FailureCategory {
+    InvalidRequest,
+    InvalidDestination,
+    NetworkFailure,
+    ServerFailure,
+    StorageFailure,
+    CancelledOperation,
+    UnknownFailure,
+}
+
+/// The stable, machine-readable code each category reports.
+///
+/// These strings are part of the contract: they are what a log line, a test and a caller match on, so
+/// they do not change when a message is reworded. They are snake_case and derived from the variant,
+/// which is why `DownloadFailure.of` cannot invent a code that disagrees with its category.
+pub fn FailureCategory.as_str(c: FailureCategory) -> str {
+    match c {
+        .InvalidRequest => "invalid_request",
+        .InvalidDestination => "invalid_destination",
+        .NetworkFailure => "network_failure",
+        .ServerFailure => "server_failure",
+        .StorageFailure => "storage_failure",
+        .CancelledOperation => "cancelled_operation",
+        .UnknownFailure => "unknown_failure",
+    }
+}
+
+/// Why one download is in the `Failed` state.
+///
+/// The code is machine-readable and stable; the description is for a person and may be reworded. The
+/// retry classification is `Option<bool>` rather than `bool` because "we do not know" is a real answer:
+/// `None` means this failure carries no opinion about whether a retry could help, which is different
+/// from `Some(false)`. **No retry exists in this build** — this field records a judgement, and nothing
+/// acts on it.
+///
+/// Values are comparable and printable, so a record that failed twice in the same way compares equal
+/// and its `describe()` is stable.
+@derive(std.Eq, Show)
+pub struct DownloadFailure {
+    pub category: FailureCategory,
+    pub code: str,
+    pub description: str,
+    pub retryable: Option<bool> = .None,
+}
+
+/// A failure of `category` described by `description`, coded with the category's stable code.
+///
+/// The code comes from [[FailureCategory.as_str]] so the two can never disagree; a caller that needs a
+/// different code — a provider-specific one, say — states it with a struct literal instead.
+pub fn DownloadFailure.of(category: FailureCategory, move description: str) -> DownloadFailure {
+    DownloadFailure {
+        category: category,
+        code: category.as_str(),
+        description: description,
+        retryable: .None,
+    }
+}
+
+/// Every reason `f` is not a usable failure context, in a stable order: the code, then the description.
+///
+/// Emptiness is the only thing checked, because it is the only thing that is wrong: a code is opaque
+/// text and a description is prose, so this model does not second-guess either. Both refusals are
+/// `invalid_argument` and not retryable — an empty string never becomes non-empty by asking again.
+pub fn DownloadFailure.issues(f: DownloadFailure) -> Vec<bloodflow.core.EngineError> {
+    let issues: Vec<bloodflow.core.EngineError> = Vec.new()
+    if f.code == "" {
+        issues.push(bloodflow.core.EngineError.invalid_argument("the failure code is empty"))
+    }
+    if f.description == "" {
+        issues.push(bloodflow.core.EngineError.invalid_argument("the failure description is empty"))
+    }
+    issues
+}
+
+/// Refuses `f` with its first issue.
+pub fn DownloadFailure.validate(f: DownloadFailure) fails { bloodflow.core.EngineError } {
+    let issues = DownloadFailure.issues(f)
+    if issues.is_empty() {
+        return
+    }
+    let first: bloodflow.core.EngineError = issues[0u64].clone()
+    fail first
+}

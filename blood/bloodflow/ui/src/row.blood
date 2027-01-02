@@ -1,0 +1,359 @@
+/// One download as a row shows it, and the formatting that keeps every number honest.
+///
+/// The rule this file exists to enforce: **a row never invents a number.** Size, speed and time
+/// remaining are `Option<u64>`, they are `None` unless the caller actually has the measurement, and
+/// the text functions return `Option<str>` so a missing measurement cannot be rendered as a zero, a
+/// dash pretending to be data, or a guess. A download whose speed was never measured shows no speed;
+/// a download of unknown length shows no progress bar, because there is nothing to draw it against.
+namespace bloodflow.ui;
+
+/// The state a download is in, in the vocabulary the list uses.
+@derive(std.Eq, Copy, Show)
+pub enum Status {
+    /// Moving right now.
+    Downloading,
+    /// Waiting for its turn.
+    Queued,
+    /// Stopped and resumable.
+    Paused,
+    /// Finished and published.
+    Completed,
+    /// Ended in a failure.
+    Failed,
+}
+
+/// The word a status is shown as.
+pub fn Status.label(s: Status) -> str {
+    match s {
+        .Downloading => "Downloading",
+        .Queued => "Queued",
+        .Paused => "Paused",
+        .Completed => "Completed",
+        .Failed => "Failed",
+    }
+}
+
+/// The name a status is stored and reported under.
+pub fn Status.key(s: Status) -> str {
+    match s {
+        .Downloading => "downloading",
+        .Queued => "queued",
+        .Paused => "paused",
+        .Completed => "completed",
+        .Failed => "failed",
+    }
+}
+
+/// Whether nothing more will happen to a download in this state without a person acting.
+pub fn Status.is_terminal(s: Status) -> bool {
+    match s {
+        .Completed => true,
+        .Failed => true,
+        .Downloading => false,
+        .Queued => false,
+        .Paused => false,
+    }
+}
+
+/// The colour role a status is drawn with.
+///
+/// One place, so a progress bar cannot be red while the same download's label is blue, and so "finished
+/// is green" is a rule rather than a habit. Two consequences are deliberate: a download in flight uses
+/// the brand accent — the progress indicator is the one place the red is allowed to be loud — and a
+/// failure is `Danger`, which is a deeper crimson than the accent in the light theme and a lighter
+/// salmon in the dark one, so "failed" never reads as "pressable".
+pub fn Status.role(s: Status) -> Role {
+    match s {
+        .Downloading => Role.Accent,
+        .Queued => Role.TextSecondary,
+        .Paused => Role.Warning,
+        .Completed => Role.Success,
+        .Failed => Role.Danger,
+    }
+}
+
+/// The sidebar section a download in this state appears in.
+pub fn Status.section(s: Status) -> Section {
+    match s {
+        .Downloading => Section.Downloading,
+        .Queued => Section.Queued,
+        .Paused => Section.Paused,
+        .Completed => Section.Completed,
+        .Failed => Section.Failed,
+    }
+}
+
+/// The rank a status sorts by: what needs attention first, what is finished last.
+pub fn Status.rank(s: Status) -> u64 {
+    match s {
+        .Failed => 0u64,
+        .Downloading => 1u64,
+        .Paused => 2u64,
+        .Queued => 3u64,
+        .Completed => 4u64,
+    }
+}
+
+/// Something a row offers when it is right-clicked or selected.
+///
+/// These are names for the state policy — which action a status permits — and not controls: Phase
+/// 2.41 implements no behaviour behind any of them, and the renderer that binds them arrives with the
+/// download controls, in a later phase.
+@derive(std.Eq, Copy, Show)
+pub enum Action {
+    /// Open the finished file.
+    Open,
+    /// Show the file in the desktop's file manager.
+    Reveal,
+    /// Copy the source URL.
+    CopyLink,
+    /// Stop a running download, keeping what it has.
+    Pause,
+    /// Continue a paused download.
+    Resume,
+    /// Try a failed download again.
+    Retry,
+    /// Take the download, and its file, out of the list.
+    Remove,
+}
+
+/// The label an action is shown under.
+pub fn Action.label(a: Action) -> str {
+    match a {
+        .Open => "Open",
+        .Reveal => "Show in Folder",
+        .CopyLink => "Copy Link",
+        .Pause => "Pause",
+        .Resume => "Resume",
+        .Retry => "Try Again",
+        .Remove => "Remove",
+    }
+}
+
+/// The name an action is stored and reported under.
+pub fn Action.key(a: Action) -> str {
+    match a {
+        .Open => "open",
+        .Reveal => "reveal",
+        .CopyLink => "copy_link",
+        .Pause => "pause",
+        .Resume => "resume",
+        .Retry => "retry",
+        .Remove => "remove",
+    }
+}
+
+/// One download, as the list row draws it.
+///
+/// `order` is the position the download was accepted in, so "recent first" is a stable answer rather
+/// than a timestamp this layer would have to read a clock to get.
+pub struct Row {
+    pub id: u64,
+    pub name: str,
+    pub source: str,
+    pub size: Option<u64>,
+    pub status: Status,
+    pub written: u64,
+    pub speed: Option<u64>,
+    pub order: u64,
+}
+
+/// How far the download has got, in thousandths, or `None` when it does not know how big it is.
+pub fn Row.permille(r: Row) -> Option<u64> {
+    let total: u64 = match r.size {
+        .None => return .None,
+        .Some(stated) => stated,
+    }
+    if total == 0u64 {
+        return .Some(1000u64)
+    }
+    let done: u64 = r.written * 1000u64 / total
+    if done > 1000u64 {
+        return .Some(1000u64)
+    }
+    return .Some(done)
+}
+
+/// Whether the row describes a file that exists and is whole.
+pub fn Row.is_complete(r: Row) -> bool {
+    r.status is .Completed
+}
+
+/// The size as text, or `None` when the server never said.
+pub fn Row.size_text(r: Row) -> Option<str> {
+    let bytes: u64 = match r.size {
+        .None => return .None,
+        .Some(stated) => stated,
+    }
+    return .Some(bytes_text(bytes))
+}
+
+/// "written of total", or `None` when the total is unknown: half a fraction is not a fraction.
+pub fn Row.progress_text(r: Row) -> Option<str> {
+    let total: u64 = match r.size {
+        .None => return .None,
+        .Some(stated) => stated,
+    }
+    let out: str = std.text.with_capacity(40u64)
+    out.push(bytes_text(r.written))
+    out.push(" of ")
+    out.push(bytes_text(total))
+    return .Some(out)
+}
+
+/// The speed as text, or `None` when no measurement was supplied.
+///
+/// A supplied speed of zero is treated as no measurement: a download that is not moving has no
+/// transfer rate to report, and "0 B/s" would be a claim about the network that this layer cannot
+/// make.
+pub fn Row.speed_text(r: Row) -> Option<str> {
+    let rate: u64 = match r.speed {
+        .None => return .None,
+        .Some(stated) => stated,
+    }
+    if rate == 0u64 {
+        return .None
+    }
+    return .Some(rate_text(rate))
+}
+
+/// How many seconds remain, or `None` when the size, the speed or both are unknown.
+///
+/// Rounded up, because an estimate that rounds down is one that says "0 s" while the file is still
+/// arriving.
+pub fn Row.eta_seconds(r: Row) -> Option<u64> {
+    let total: u64 = match r.size {
+        .None => return .None,
+        .Some(stated) => stated,
+    }
+    let rate: u64 = match r.speed {
+        .None => return .None,
+        .Some(stated) => stated,
+    }
+    if rate == 0u64 || r.written >= total {
+        return .None
+    }
+    let remaining: u64 = total - r.written
+    return .Some((remaining + rate - 1u64) / rate)
+}
+
+/// The time remaining as text, or `None` when it is not known.
+pub fn Row.eta_text(r: Row) -> Option<str> {
+    let seconds: u64 = match Row.eta_seconds(r) {
+        .None => return .None,
+        .Some(stated) => stated,
+    }
+    return .Some(duration_text(seconds))
+}
+
+/// The actions this row's state permits, in the order a menu shows them.
+pub fn Row.actions(r: Row) -> Vec<Action> {
+    let menu: Vec<Action> = Vec.new()
+    match r.status {
+        .Completed => {
+            menu.push(Action.Open)
+            menu.push(Action.Reveal)
+            menu.push(Action.CopyLink)
+            menu.push(Action.Remove)
+        }
+        .Failed => {
+            menu.push(Action.Retry)
+            menu.push(Action.CopyLink)
+            menu.push(Action.Remove)
+        }
+        .Paused => {
+            menu.push(Action.Resume)
+            menu.push(Action.CopyLink)
+            menu.push(Action.Remove)
+        }
+        .Downloading => {
+            menu.push(Action.Pause)
+            menu.push(Action.CopyLink)
+            menu.push(Action.Remove)
+        }
+        .Queued => {
+            menu.push(Action.CopyLink)
+            menu.push(Action.Remove)
+        }
+    }
+    menu
+}
+
+/// A byte count as text: `512 B`, `1.5 KB`, `12 MB`, `2.4 GB`.
+///
+/// One decimal place, dropped when it is zero: a size is read at a glance, and a column of `12.0 MB`
+/// is a column of noise.
+pub fn bytes_text(bytes: u64) -> str {
+    if bytes < 1024u64 {
+        let out: str = std.text.with_capacity(12u64)
+        std.text.push_u64(mut out, bytes)
+        out.push(" B")
+        return out
+    }
+    if bytes < 1048576u64 {
+        return scaled_text(bytes, 1024u64, "KB")
+    }
+    if bytes < 1073741824u64 {
+        return scaled_text(bytes, 1048576u64, "MB")
+    }
+    if bytes < 1099511627776u64 {
+        return scaled_text(bytes, 1073741824u64, "GB")
+    }
+    scaled_text(bytes, 1099511627776u64, "TB")
+}
+
+/// `bytes` expressed in `unit`s, to one decimal place, followed by the unit's name.
+priv fn scaled_text(bytes: u64, unit: u64, name: str) -> str {
+    let tenths: u64 = bytes * 10u64 / unit
+    let whole: u64 = tenths / 10u64
+    let fraction: u64 = tenths % 10u64
+    let out: str = std.text.with_capacity(16u64)
+    std.text.push_u64(mut out, whole)
+    if fraction != 0u64 {
+        out.push(".")
+        std.text.push_u64(mut out, fraction)
+    }
+    out.push(" ")
+    out.push(name)
+    out
+}
+
+/// A transfer rate as text: `1.5 MB/s`.
+pub fn rate_text(rate: u64) -> str {
+    let out: str = std.text.with_capacity(20u64)
+    out.push(bytes_text(rate))
+    out.push("/s")
+    out
+}
+
+/// A duration as text: `45 s`, `2 min 05 s`, `1 h 04 min`.
+///
+/// The second field is padded so the width of the string does not jump while it counts down.
+pub fn duration_text(seconds: u64) -> str {
+    let out: str = std.text.with_capacity(16u64)
+    if seconds < 60u64 {
+        std.text.push_u64(mut out, seconds)
+        out.push(" s")
+        return out
+    }
+    if seconds < 3600u64 {
+        std.text.push_u64(mut out, seconds / 60u64)
+        out.push(" min ")
+        padded_two(mut out, seconds % 60u64)
+        out.push(" s")
+        return out
+    }
+    std.text.push_u64(mut out, seconds / 3600u64)
+    out.push(" h ")
+    padded_two(mut out, (seconds % 3600u64) / 60u64)
+    out.push(" min")
+    out
+}
+
+/// Appends a number below 100 as two digits.
+priv fn padded_two(mut out: str, value: u64) -> () {
+    if value < 10u64 {
+        out.push("0")
+    }
+    std.text.push_u64(mut out, value)
+}

@@ -2,7 +2,7 @@
 
 Question this phase answers: **does the application layer that Phase 2.42 built actually download
 something, or does it only agree with the engine's type signatures?** The answer is measured, not
-argued: thirteen tests in `nexus/desktop/src/loopback_tests.blood` drive a real socket and a real file
+argued: thirteen tests in `bloodflow/desktop/src/loopback_tests.blood` drive a real socket and a real file
 through the queue, on Ubuntu, Windows and macOS — seven for the basic paths and six for the ones that
 had to be wired before they could be tested: resume, cancellation, a server error and a server that
 answers nothing at all.
@@ -23,7 +23,7 @@ Nothing here is a new feature. No engine file was rewritten, no second engine ex
 
 Two documentation defects, found by reading rather than by a test:
 
-1. `package.blood` claimed the queue "calls `nexus.download.begin` / `finish` **and `begin_resume` /
+1. `package.blood` claimed the queue "calls `bloodflow.download.begin` / `finish` **and `begin_resume` /
    `finish_resume`**". The queue calls only the first pair. The resumable pair (Phase 2.38) is not
    wired in: a failed row re-queues and asks for the whole file again. The package documentation now
    says that, in those words.
@@ -32,7 +32,7 @@ Two documentation defects, found by reading rather than by a test:
 
 ## 2. Why the test looks the way it does
 
-`nexus.download` splits an exchange into `begin` (validate, dial, write the request) and `finish` (read
+`bloodflow.download` splits an exchange into `begin` (validate, dial, write the request) and `finish` (read
 the response, stream the body, publish the file). That split exists because **one blocking thread
 cannot be both the client and the server**: if the test called a single `download(url)` it would block
 inside the dial-and-read and never answer. So every test plays the two parts in the only order that
@@ -45,7 +45,7 @@ listen(127.0.0.1:0) -> Controller.start(id)   # dials, writes the request, retur
 ```
 
 Nothing is mocked. The socket is a real TCP socket on the loopback interface, the file is written by
-`nexus.storage`'s filesystem sink into the host's own temp directory, and the assertions are made
+`bloodflow.storage`'s filesystem sink into the host's own temp directory, and the assertions are made
 against bytes read back from the disk afterwards.
 
 ## 3. What the seven tests prove
@@ -81,9 +81,9 @@ ever going to answer that socket. `start` now refuses at capacity, before openin
 rule is stated in its documentation.
 
 **A second defect: the queue deleted a file that was never written.** `partial_path` built the staging
-name as `name + ".part"`, while `nexus.disk` — the layer that actually writes it — uses `staging_name`,
-which is `name + ".nexus-part"`. `shutdown(DiscardPartials)` and `cancel` therefore removed a path that
-did not exist, and reported success while doing it. The helper now asks `nexus.disk.staging_name` for
+name as `name + ".part"`, while `bloodflow.disk` — the layer that actually writes it — uses `staging_name`,
+which is `name + ".bloodflow-part"`. `shutdown(DiscardPartials)` and `cancel` therefore removed a path that
+did not exist, and reported success while doing it. The helper now asks `bloodflow.disk.staging_name` for
 the leaf, and a unit test pins the name so the two cannot drift apart again.
 
 **A third: the resumable engine was unreachable from the application.** Phase 2.38 built
@@ -101,7 +101,7 @@ second later. Both were found by an assertion about behaviour, not by reading th
 
 | Not proven | Why | What would be needed |
 | --- | --- | --- |
-| cancelling a transfer **while its body is on the wire** | `finish` is one blocking call; the engine's body loop has no cancel hook, and there is no second thread in these tests | a cancel token threaded through `nexus.download`'s body loop, and a worker thread to use it |
+| cancelling a transfer **while its body is on the wire** | `finish` is one blocking call; the engine's body loop has no cancel hook, and there is no second thread in these tests | a cancel token threaded through `bloodflow.download`'s body loop, and a worker thread to use it |
 | progress **during** a transfer | same seam: no callback, so the only intermediate accounting reachable from outside is what a *failed* transfer carries out (`§3`, third row) | a progress sink on `finish`, or a worker thread that polls |
 | two transfers running at the same instant | the tests are sequential by construction (one thread plays server too); `max_concurrent` is verified as a *decision*, not as two sockets open together | threads, or a server that can outlive one exchange |
 | `https` | unchanged Phase 2.33/2.42 position: no audited TLS at 0.0.30 | a TLS stack that can be integrated and tested |
@@ -128,7 +128,7 @@ Each of these cost a CI cycle, and each is now a rule this codebase follows:
 ## 7. Re-running it
 
 ```sh
-blood test 'nexus.desktop.'
+blood test 'bloodflow.desktop.'
 ```
 
 The tests bind `127.0.0.1` on an ephemeral port and use the host's temp directory, so they need no

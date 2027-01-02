@@ -14,45 +14,45 @@ clock or runs anything in the background. The transport is `HttpTransport.Mock`,
 
 | File | Change |
 | --- | --- |
-| `blood/nexus/pipeline/package.blood` | new package: `nexus.pipeline`, `caps: []`, `test_caps: []`, deps `nexus.core` + `nexus.http` + `nexus.transport` + `nexus.storage` |
-| `blood/nexus/pipeline/src/flow.blood` | new: `PipelineOutcome`, `PipelineResult`, the private `PipelineRun` state, and `DownloadPipeline.run` |
-| `blood/nexus/pipeline/src/faults.blood` | new: `WriteFault` and `FinalizeFault`, the two deterministic fault layers the in-memory backend cannot produce |
-| `blood/nexus/pipeline/src/flow_tests.blood` | new: 23 tests |
-| `blood/workspace.blood` | `nexus/pipeline` added as the tenth member, with its one-line responsibility |
+| `blood/bloodflow/pipeline/package.blood` | new package: `bloodflow.pipeline`, `caps: []`, `test_caps: []`, deps `bloodflow.core` + `bloodflow.http` + `bloodflow.transport` + `bloodflow.storage` |
+| `blood/bloodflow/pipeline/src/flow.blood` | new: `PipelineOutcome`, `PipelineResult`, the private `PipelineRun` state, and `DownloadPipeline.run` |
+| `blood/bloodflow/pipeline/src/faults.blood` | new: `WriteFault` and `FinalizeFault`, the two deterministic fault layers the in-memory backend cannot produce |
+| `blood/bloodflow/pipeline/src/flow_tests.blood` | new: 23 tests |
+| `blood/workspace.blood` | `bloodflow/pipeline` added as the tenth member, with its one-line responsibility |
 
-No existing phase was edited. `nexus.http`, `nexus.transport`, `nexus.storage` and `nexus.engine` are
-consumed exactly as they landed, and `blood/nexus/storage/src/{storage,memory}.blood` are byte-identical
+No existing phase was edited. `bloodflow.http`, `bloodflow.transport`, `bloodflow.storage` and `bloodflow.engine` are
+consumed exactly as they landed, and `blood/bloodflow/storage/src/{storage,memory}.blood` are byte-identical
 to their Phase 2.28/2.29 state.
 
 ## 2. The pipeline API
 
 ```
 pub fn DownloadPipeline.run(
-    record: nexus.http.DownloadRecord,
-    chunks: Vec<nexus.transport.BodyChunk>,
-    policy: nexus.storage.OverwritePolicy,
-    config: nexus.transport.FetchConfig,
-) -> PipelineResult needs { nexus.transport.HttpTransport, nexus.storage.StorageSink }
+    record: bloodflow.http.DownloadRecord,
+    chunks: Vec<bloodflow.transport.BodyChunk>,
+    policy: bloodflow.storage.OverwritePolicy,
+    config: bloodflow.transport.FetchConfig,
+) -> PipelineResult needs { bloodflow.transport.HttpTransport, bloodflow.storage.StorageSink }
 
 @derive(std.Eq, Show)
 pub struct PipelineResult {
     outcome: PipelineOutcome,
     code: str,
     message: str,
-    id: nexus.core.TaskId,
-    progress: nexus.core.Progress,
+    id: bloodflow.core.TaskId,
+    progress: bloodflow.core.Progress,
     chunks: u64,
-    check: Option<nexus.transport.ResponseCheck> = .None,
-    storage: Option<nexus.storage.StorageResult> = .None,
-    error: Option<nexus.core.EngineError> = .None,
+    check: Option<bloodflow.transport.ResponseCheck> = .None,
+    storage: Option<bloodflow.storage.StorageResult> = .None,
+    error: Option<bloodflow.core.EngineError> = .None,
 }
 
 pub fn PipelineResult.completed(...) -> PipelineResult
 pub fn PipelineResult.failed(...) -> PipelineResult
 pub fn PipelineResult.rejected_response(...) -> PipelineResult   // the one quiet stop: no invented error
-pub fn PipelineResult.issues(r) -> Vec<nexus.core.EngineError>
+pub fn PipelineResult.issues(r) -> Vec<bloodflow.core.EngineError>
 pub fn PipelineResult.is_coherent(r) -> bool
-pub fn PipelineResult.validate(r) fails { nexus.core.EngineError }
+pub fn PipelineResult.validate(r) fails { bloodflow.core.EngineError }
 ```
 
 `PipelineOutcome` is `Completed`, `EmptyBody`, `InvalidRequest`, `StorageOpenFailed`, `TransportFailed`,
@@ -71,11 +71,11 @@ therefore an input the caller holds, which keeps the pipeline a pure function of
 
 | # | Step | Component | On refusal |
 | --- | --- | --- | --- |
-| 1 | validate the record | `nexus.http.DownloadMetadata.issues` | `InvalidRequest`; nothing opened, nothing submitted |
+| 1 | validate the record | `bloodflow.http.DownloadMetadata.issues` | `InvalidRequest`; nothing opened, nothing submitted |
 | 2 | resolve the file name | `DownloadMetadata.preferred_filename` | `InvalidRequest` ("the download states no file name to store") |
-| 3 | describe the destination | `nexus.storage.StorageTarget.of` | — |
+| 3 | describe the destination | `bloodflow.storage.StorageTarget.of` | — |
 | 4 | open the destination | `StorageSink.open` → `StorageSession.open` | `StorageOpenFailed`; the transport is never asked |
-| 5 | the exchange | `nexus.transport.HttpFetch.run` (one `GET`) | `InvalidRequest` / `TransportFailed` / `RejectedResponse` / `InvalidResponse` |
+| 5 | the exchange | `bloodflow.transport.HttpFetch.run` (one `GET`) | `InvalidRequest` / `TransportFailed` / `RejectedResponse` / `InvalidResponse` |
 | 6 | the total | `ResponseCheck.expected_bytes` | — |
 | 7 | each chunk, in order | `BodyStream.accept` | `ChunkRejected` |
 | 8 | write that chunk | `StorageSink.write` | `StorageWriteFailed` |
@@ -89,7 +89,7 @@ request rules therefore run twice — once at step 2 to prove that an unusable r
 destination is opened, and once inside the engine run, which owns them. Both calls are the same function,
 so the second verdict is identical by construction; no rule is restated anywhere.
 
-Byte accounting is `nexus.core.Progress` via `nexus.transport.BodyStream`, so there is no second counter:
+Byte accounting is `bloodflow.core.Progress` via `bloodflow.transport.BodyStream`, so there is no second counter:
 `progress.received` is what the body model counted, `progress.expected` is `ResponseCheck.expected_bytes`,
 and `chunks` counts only chunks the destination accepted. Chunk *k* is written only after the model
 accepted it, so storage never sees a byte the model did not count.
@@ -189,10 +189,10 @@ Three platforms, one matrix workflow, 582 tests each (559 before this phase, 23 
 | windows-latest | `ok listed=0 picked=582 executed=582 passed=582 failed=0 skipped=0 refused=0` |
 | macos-latest | `ok listed=0 picked=582 executed=582 passed=582 failed=0 skipped=0 refused=0` |
 
-- Run [`52955521680`](https://github.com/anilreddy/nexus-download-manager/actions/runs/52955521680) —
+- Run [`52955521680`](https://github.com/anilreddy/BloodFlow/actions/runs/52955521680) —
   first attempt, red: two `[access]` refusals (`moved_read_param` on `PipelineRun.begin`,
   `view_escapes` on `carried_failure`), fixed by taking ownership where the pipeline keeps a value.
-- Run [`52956093489`](https://github.com/anilreddy/nexus-download-manager/actions/runs/52956093489) —
+- Run [`52956093489`](https://github.com/anilreddy/BloodFlow/actions/runs/52956093489) —
   green ×3, 582/582 on each platform.
 
 Compiler: Blood **0.0.28** (`#de7e0ab5` linux, `#43475fb3` macOS, `#905363dd` windows), pinning

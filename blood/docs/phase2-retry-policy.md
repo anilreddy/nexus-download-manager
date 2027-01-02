@@ -12,7 +12,7 @@ Phase 2.11 actually shipped.
 
 | Concern | Where |
 | --- | --- |
-| Budget | `nexus.http.RetryPolicy { enabled, max_attempts, attempts }` |
+| Budget | `bloodflow.http.RetryPolicy { enabled, max_attempts, attempts }` |
 | Defaults | `enabled = true`, `max_attempts = 0`, `attempts = 0` — a caller that states no policy gets no retries |
 | Constructors | `RetryPolicy.none()`, `RetryPolicy.at_most(max_attempts)` |
 | Budget-only question | `RetryPolicy.permits(p)` — enabled **and** attempts below the maximum |
@@ -84,7 +84,7 @@ transition, no persistent retry history, no database, no UI, no external depende
 
 ## 6. Tests
 
-`nexus/http/src/retry_tests.blood`, 15 cases:
+`bloodflow/http/src/retry_tests.blood`, 15 cases:
 
 - enabled policy allowing while budget remains, and a disabled one always denying (including with a
   zero budget);

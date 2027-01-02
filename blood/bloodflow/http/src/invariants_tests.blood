@@ -1,0 +1,392 @@
+/// The domain check: which records hold together, which do not, why, in what order, and what it leaves
+/// alone.
+namespace bloodflow.http;
+
+/// A record of `ordinal`: named "record", in `state`, with `received` of `expected` bytes.
+priv fn invariant_record(
+    ordinal: u64,
+    state: bloodflow.core.DownloadState,
+    received: u64,
+    expected: Option<u64>,
+) -> DownloadRecord {
+    let measurement = bloodflow.core.Progress { received: received, expected: expected }
+    DownloadRecord { state: state, progress: measurement, ..record_of(ordinal, "record") }
+}
+
+/// The first invariant issue `r` reports, or `None` when it reports none.
+priv fn first_invariant_issue(r: DownloadRecord) -> Option<bloodflow.core.EngineError> {
+    let issues = r.invariant_issues()
+    if issues.is_empty() {
+        return .None
+    }
+    .Some(issues[0u64].clone())
+}
+
+/// The failure `validate_invariants` produced for `r`, or `None` when it accepted the record.
+priv fn invariant_refusal(r: DownloadRecord) -> Option<bloodflow.core.EngineError> {
+    try {
+        let _ = r.validate_invariants()?
+        .None
+    } catch {
+        err => .Some(err),
+    }
+}
+
+/// The first queue disagreement `s` has with `c`, or `None` when the queue agrees with it.
+priv fn first_queue_issue(
+    s: DownloadSnapshot,
+    c: DownloadCollection,
+) -> Option<bloodflow.core.EngineError> {
+    let issues = s.queue_invariant_issues(c)
+    if issues.is_empty() {
+        return .None
+    }
+    .Some(issues[0u64].clone())
+}
+
+/// The failure `validate_invariants` produced for the queue `c`, or `None` when it accepted it.
+priv fn queue_refusal(c: DownloadCollection) -> Option<bloodflow.core.EngineError> {
+    try {
+        let _ = c.validate_invariants()?
+        .None
+    } catch {
+        err => .Some(err),
+    }
+}
+
+/// The failure `validate_queue_invariants` produced for `s` against `c`, or `None` when it agreed.
+priv fn snapshot_refusal(
+    s: DownloadSnapshot,
+    c: DownloadCollection,
+) -> Option<bloodflow.core.EngineError> {
+    try {
+        let _ = s.validate_queue_invariants(c)?
+        .None
+    } catch {
+        err => .Some(err),
+    }
+}
+
+/// `c` with `id` given `priority`, or `None` when the change was refused.
+priv fn reprioritised(
+    c: DownloadCollection,
+    id: bloodflow.core.TaskId,
+    priority: Priority,
+) -> Option<DownloadCollection> {
+    try {
+        .Some(c.set_priority(id, priority)?)
+    } catch {
+        bloodflow.core.EngineError { .. } => .None,
+    }
+}
+
+/// A request for `uri` expecting a thousand bytes, with no preferred file name.
+priv fn invariant_request(move uri: str) -> HttpRequest {
+    HttpRequest {
+        protocol: bloodflow.core.Protocol.Http,
+        source_uri: uri,
+        destination: Destination { directory: "/tmp/bloodflow", filename: .None },
+        expected_length: .Some(1_000u64),
+    }
+}
+
+/// Metadata named `name` for the first task, over `uri`.
+priv fn invariant_metadata(move name: str, move uri: str) -> DownloadMetadata {
+    DownloadMetadata {
+        task_id: task_id_of(1u64),
+        display_name: name,
+        request: invariant_request(uri),
+    }
+}
+
+test "a queued download reports no invariant issues" {
+    let record = record_of(1u64, "record")
+    assert record.state is .Queued
+    assert record.invariant_issues().is_empty()
+    assert invariant_refusal(record) is .None
+}
+
+test "a downloading download reports no invariant issues" {
+    let record = invariant_record(1u64, .Downloading, 400u64, .Some(1_000u64))
+    assert record.invariant_issues().is_empty()
+    assert invariant_refusal(record) is .None
+}
+
+test "a paused download reports no invariant issues" {
+    let record = invariant_record(1u64, .Paused, 250u64, .Some(1_000u64))
+    assert record.invariant_issues().is_empty()
+    assert invariant_refusal(record) is .None
+}
+
+test "a completed download that arrived in full reports no invariant issues" {
+    let record = invariant_record(1u64, .Completed, 1_000u64, .Some(1_000u64))
+    assert record.invariant_issues().is_empty()
+    assert invariant_refusal(record) is .None
+}
+
+test "a completed download of unknown length reports no invariant issues" {
+    let record = invariant_record(1u64, .Completed, 7u64, .None)
+    assert !record.progress.is_total_known()
+    assert record.invariant_issues().is_empty()
+}
+
+test "a failed download with a context reports no invariant issues" {
+    let context = DownloadFailure.of(.NetworkFailure, "the connection was cut")
+    let record = DownloadRecord {
+        state: .Failed,
+        failure: .Some(context),
+        ..record_of(1u64, "record")
+    }
+    assert record.invariant_issues().is_empty()
+    assert invariant_refusal(record) is .None
+}
+
+test "invalid request metadata is reported through the domain check" {
+    let nameless = DownloadRecord.initial(invariant_metadata("", "http://example.invalid/file.bin"))
+    let named = first_invariant_issue(nameless)
+    let .Some(empty_name) = named else { assert false }
+    assert empty_name.code is .InvalidArgument
+    assert empty_name.message == "display name must not be empty"
+    let sourceless = DownloadRecord.initial(invariant_metadata("record", ""))
+    let reported = first_invariant_issue(sourceless)
+    let .Some(no_uri) = reported else { assert false }
+    assert no_uri.code is .InvalidArgument
+    assert no_uri.message == "source URI must not be empty"
+}
+
+test "invalid progress is reported through the domain check" {
+    let record = invariant_record(1u64, .Downloading, 1_200u64, .Some(1_000u64))
+    let reported = first_invariant_issue(record)
+    let .Some(overshoot) = reported else { assert false }
+    assert overshoot.code is .InvalidArgument
+    assert overshoot.message == "received bytes must not exceed the expected total"
+    assert !overshoot.retryable
+}
+
+test "a failed download without a context is reported" {
+    let silent = invariant_record(1u64, .Failed, 0u64, .Some(1_000u64))
+    let reported = first_invariant_issue(silent)
+    let .Some(missing) = reported else { assert false }
+    assert missing.message == "a failed download needs a failure context"
+}
+
+test "a healthy download carrying a failure context is reported" {
+    let context = DownloadFailure.of(.ServerFailure, "the server answered 503")
+    let healthy = DownloadRecord {
+        failure: .Some(context),
+        ..invariant_record(1u64, .Downloading, 10u64, .Some(1_000u64))
+    }
+    let reported = first_invariant_issue(healthy)
+    let .Some(early) = reported else { assert false }
+    assert early.message == "only a failed download carries a failure context"
+}
+
+test "a completed download that arrived short is reported" {
+    let record = invariant_record(1u64, .Completed, 900u64, .Some(1_000u64))
+    let issues = record.invariant_issues()
+    assert issues.len() == 1u64
+    assert issues[0u64].message == "a completed download must have received every expected byte"
+    assert issues[0u64].code is .InvalidArgument
+    let refusal = invariant_refusal(record)
+    let .Some(refused) = refusal else { assert false }
+    assert refused.message == issues[0u64].message
+}
+
+test "invalid integrity metadata is reported through the domain check" {
+    let expected = Checksum { algorithm: "sha256", value: "aaaa" }
+    let calculated = Checksum { algorithm: "sha256", value: "bbbb" }
+    let lying = IntegrityMetadata {
+        expected: .Some(expected),
+        calculated: .Some(calculated),
+        status: .Verified,
+    }
+    let record = DownloadRecord {
+        integrity: lying,
+        ..invariant_record(1u64, .Downloading, 10u64, .Some(1_000u64))
+    }
+    let reported = first_invariant_issue(record)
+    let .Some(confused) = reported else { assert false }
+    assert confused.message
+        == "the integrity status verified does not match the checksums, which imply mismatch"
+}
+
+test "a record reports several issues at once, in a fixed order" {
+    let context = DownloadFailure.of(.NetworkFailure, "the connection was cut")
+    let base = DownloadRecord.initial(invariant_metadata("", "http://example.invalid/file.bin"))
+    let confused = IntegrityMetadata {
+        expected: .Some(Checksum { algorithm: "sha256", value: "aaaa" }),
+        calculated: .Some(Checksum { algorithm: "sha256", value: "bbbb" }),
+        status: .Verified,
+    }
+    let record = DownloadRecord {
+        state: .Completed,
+        progress: bloodflow.core.Progress { received: 1_200u64, expected: .Some(1_000u64) },
+        failure: .Some(context),
+        integrity: confused,
+        ..base
+    }
+    let issues = record.invariant_issues()
+    assert issues.len() == 5u64
+    assert issues[0u64].message == "display name must not be empty"
+    assert issues[1u64].message == "received bytes must not exceed the expected total"
+    assert issues[2u64].message
+        == "the integrity status verified does not match the checksums, which imply mismatch"
+    assert issues[3u64].message == "only a failed download carries a failure context"
+    assert issues[4u64].message == "a completed download must have received every expected byte"
+}
+
+test "invariant validation does not change the record it checks" {
+    let record = invariant_record(1u64, .Completed, 900u64, .Some(1_000u64))
+    let before = record.clone()
+    let issues = record.invariant_issues()
+    assert issues.len() == 1u64
+    assert record == before
+    let refusal = invariant_refusal(record)
+    assert refusal is .Some(_)
+    assert record == before
+    assert record.state is .Completed
+    assert record.progress.received == 900u64
+}
+
+test "repeated invariant validation produces identical reports" {
+    let record = invariant_record(1u64, .Completed, 900u64, .Some(1_000u64))
+    let once = record.invariant_issues()
+    let twice = record.invariant_issues()
+    assert once.len() == twice.len()
+    assert once[0u64].message == twice[0u64].message
+    assert once[0u64].code.as_str() == twice[0u64].code.as_str()
+    assert once[0u64].describe() == twice[0u64].describe()
+}
+
+test "a queue of valid downloads reports no invariant issues" {
+    let .Some(first) = added(DownloadCollection.empty(), record_of(1u64, "first")) else {
+        assert false
+    }
+    let .Some(queue) = added(first, invariant_record(2u64, .Downloading, 10u64, .Some(1_000u64))) else {
+        assert false
+    }
+    assert queue.invariant_issues().is_empty()
+    assert queue_refusal(queue) is .None
+}
+
+test "a queue reports its records in queue order" {
+    let .Some(first) = added(DownloadCollection.empty(), record_of(1u64, "first")) else {
+        assert false
+    }
+    let .Some(second) = added(first, invariant_record(2u64, .Completed, 900u64, .Some(1_000u64))) else {
+        assert false
+    }
+    let .Some(queue) = added(second, invariant_record(3u64, .Completed, 800u64, .Some(1_000u64))) else {
+        assert false
+    }
+    assert queue.count() == 3u64
+    let issues = queue.invariant_issues()
+    assert issues.len() == 2u64
+    assert issues[0u64].message == "a completed download must have received every expected byte"
+    assert issues[1u64].message == issues[0u64].message
+    let .Some(where_two) = queue.position_of(task_id_of(2u64)) else { assert false }
+    assert where_two == 1u64
+    let refusal = queue_refusal(queue)
+    let .Some(refused) = refusal else { assert false }
+    assert refused.message == issues[0u64].message
+}
+
+test "a snapshot the queue agrees with reports no queue issues" {
+    let .Some(queue) = added(DownloadCollection.empty(), record_of(1u64, "record")) else {
+        assert false
+    }
+    let .Some(shot) = queue.snapshot(task_id_of(1u64)) else { assert false }
+    assert shot.queue_invariant_issues(queue).is_empty()
+    assert first_queue_issue(shot, queue) is .None
+    assert snapshot_refusal(shot, queue) is .None
+}
+
+test "a snapshot of a download the queue does not hold is refused" {
+    let .Some(queue) = added(DownloadCollection.empty(), record_of(1u64, "record")) else {
+        assert false
+    }
+    let .Some(shot) = queue.snapshot(task_id_of(1u64)) else { assert false }
+    let stranger = DownloadSnapshot { id: task_id_of(2u64), ..shot }
+    let reported = first_queue_issue(stranger, queue)
+    let .Some(missing) = reported else { assert false }
+    assert missing.code is .NotFound
+    assert missing.message == "no download with this identifier is in the collection"
+}
+
+test "a snapshot position must be the position the queue holds" {
+    let .Some(queue) = added(DownloadCollection.empty(), record_of(1u64, "first")) else {
+        assert false
+    }
+    let .Some(two) = added(queue, record_of(2u64, "second")) else { assert false }
+    let .Some(shot) = two.snapshot(task_id_of(2u64)) else { assert false }
+    let .Some(held_at) = shot.position else { assert false }
+    assert held_at == 1u64
+    let elsewhere = DownloadSnapshot { position: .Some(99u64), ..shot.clone() }
+    let reported = first_queue_issue(elsewhere, two)
+    let .Some(out_of_range) = reported else { assert false }
+    assert out_of_range.message == "the snapshot position is not the position the queue holds"
+    let unplaced = DownloadSnapshot { position: .None, ..shot }
+    let second = first_queue_issue(unplaced, two)
+    let .Some(unstated) = second else { assert false }
+    assert unstated.message == out_of_range.message
+}
+
+test "a priority change does not move a download, and a snapshot that says otherwise is refused" {
+    let .Some(queue) = added(DownloadCollection.empty(), record_of(1u64, "first")) else {
+        assert false
+    }
+    let .Some(two) = added(queue, record_of(2u64, "second")) else { assert false }
+    let .Some(three) = added(two, record_of(3u64, "third")) else { assert false }
+    let .Some(raised) = reprioritised(three, task_id_of(2u64), .High) else { assert false }
+    let .Some(where_two) = raised.position_of(task_id_of(2u64)) else { assert false }
+    assert where_two == 1u64
+    let view = raised.priority_ordered()
+    assert view[0u64].metadata.task_id == task_id_of(2u64)
+    let .Some(shot) = raised.snapshot(task_id_of(2u64)) else { assert false }
+    assert shot.priority is .High
+    assert shot.queue_invariant_issues(raised).is_empty()
+    let mislabelled = DownloadSnapshot { priority: .Low, ..shot.clone() }
+    let reported = first_queue_issue(mislabelled, raised)
+    let .Some(wrong_priority) = reported else { assert false }
+    assert wrong_priority.message == "the snapshot priority is not the priority of the download it names"
+    let stale = DownloadSnapshot { state: .Paused, ..shot }
+    let second = first_queue_issue(stale, raised)
+    let .Some(wrong_state) = second else { assert false }
+    assert wrong_state.message == "the snapshot state is not the state of the download it names"
+}
+
+test "an over-drawn retry policy makes the snapshot disagree with the queue" {
+    let .Some(queue) = added(DownloadCollection.empty(), record_of(1u64, "record")) else {
+        assert false
+    }
+    let .Some(shot) = queue.snapshot(task_id_of(1u64)) else { assert false }
+    assert shot.retry is .None
+    let policy = RetryPolicy { enabled: true, max_attempts: 3u64, attempts: 9u64 }
+    let overdrawn = DownloadSnapshot {
+        retry: .Some(policy.clone()),
+        ..shot.clone()
+    }
+    let reported = first_queue_issue(overdrawn, queue)
+    let .Some(over) = reported else { assert false }
+    assert over.message == "the retry attempt count 9 exceeds the maximum of 3"
+    assert !policy.permits()
+    let within = DownloadSnapshot { retry: .Some(RetryPolicy.at_most(3u64)), ..shot }
+    assert within.queue_invariant_issues(queue).is_empty()
+}
+
+test "queue validation does not change the snapshot or the queue" {
+    let .Some(queue) = added(DownloadCollection.empty(), record_of(1u64, "record")) else {
+        assert false
+    }
+    let .Some(shot) = queue.snapshot(task_id_of(1u64)) else { assert false }
+    let count_before = queue.count()
+    let position_before = queue.position_of(task_id_of(1u64))
+    let snapshot_before = shot.clone()
+    let issues = shot.queue_invariant_issues(queue)
+    assert issues.is_empty()
+    assert queue.count() == count_before
+    assert queue.position_of(task_id_of(1u64)) == position_before
+    assert shot == snapshot_before
+    let again = shot.queue_invariant_issues(queue)
+    assert again.len() == issues.len()
+}

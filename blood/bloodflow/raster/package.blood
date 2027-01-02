@@ -1,0 +1,28 @@
+/// `bloodflow.raster`: the CPU reference backend — a paint list evaluated into pixels, and pixels encoded as
+/// a PNG a person can look at.
+///
+/// Phase 2.46. This package exists because a renderer that cannot be run is a diagram. Nothing in this
+/// workspace can open a window (Phase 2.41 established why: the toolkit is a fetched `[ffi]` package and
+/// no runner has a display), so the honest way to demonstrate that the paint list, the palette and the
+/// components are *real* is to evaluate them on the CPU and look at the result.
+///
+/// The backend is written as a **pure function of the paint list**: `Image.render(paints, theme, w, h)`
+/// walks every pixel, composites the commands that cover it in draw order, and never mutates a
+/// framebuffer. That is not a stylistic choice, it is the design: a pure evaluator is deterministic
+/// across three operating systems down to the byte, it can be asserted pixel by pixel in a test, and it
+/// cannot hide state that a GPU backend would have.
+///
+/// What it is not: a GPU backend. It composites with integer maths, it draws no backdrop blur, and it
+/// treats a text run as a greeked bar rather than as glyphs, because this workspace has no font and
+/// `std.draw` — when the toolchain was asked — turned out to be a namespace for printing values, not a
+/// rasterizer. Those three limits are in `docs/phase2-rendering-foundation.md`, and every image this
+/// package produces is labelled as the CPU reference rather than as a screenshot.
+Package {
+    name: "bloodflow.raster"
+    caps: []
+    test_caps: []
+    deps: [
+        Dep { name: "bloodflow.render", caps: [] }
+        Dep { name: "bloodflow.ui", caps: [] }
+    ]
+}

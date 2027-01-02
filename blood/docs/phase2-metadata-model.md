@@ -13,11 +13,11 @@ what Phase 2.4 actually shipped.
 
 | Concern | Where | Notes |
 | --- | --- | --- |
-| Metadata | `nexus.http.DownloadMetadata` | identifier, display name, the request, two optional facts; `Copy`-free but immutable and comparable |
-| Identity | `task_id: nexus.core.TaskId` | the same newtype the engine contract and `TaskSnapshot` use |
-| Transport facts | `request: nexus.http.HttpRequest` | Phase 2.1's request, carried whole — not copied field by field |
+| Metadata | `bloodflow.http.DownloadMetadata` | identifier, display name, the request, two optional facts; `Copy`-free but immutable and comparable |
+| Identity | `task_id: bloodflow.core.TaskId` | the same newtype the engine contract and `TaskSnapshot` use |
+| Transport facts | `request: bloodflow.http.HttpRequest` | Phase 2.1's request, carried whole — not copied field by field |
 | Content type | `content_type: Option<str>` | opaque text; no MIME parsing |
-| Suggested name | `suggested_filename: Option<str>` | what the source offered; checked with `nexus.core.is_safe_filename` |
+| Suggested name | `suggested_filename: Option<str>` | what the source offered; checked with `bloodflow.core.is_safe_filename` |
 | Name precedence | `DownloadMetadata.preferred_filename(m)` | requested name first, suggestion second, nothing third |
 | Validation | `DownloadMetadata.issues(m)`, `DownloadMetadata.validate(m)` | Phase 2.1's convention: report everything, fail with the first |
 
@@ -25,10 +25,10 @@ what Phase 2.4 actually shipped.
 
 | Type | From | Why it is reused and not re-declared |
 | --- | --- | --- |
-| `HttpRequest`, `Destination` | Phase 2.1 (`nexus.http`) | the protocol, source URI, destination and expected length have one definition and one rule set |
-| `nexus.core.TaskId` | Phase 1 (`nexus.core.ids`) | one identity vocabulary; the nil check is the existing `TaskId.is_nil` |
-| `nexus.core.EngineError`, `ErrorCode` | Phase 1 (`nexus.core.errors`) | no second error model; every refusal is `invalid_argument` and not retryable |
-| `nexus.core.is_safe_filename` | Phase 1 (`nexus.core.request`) | a suggested name is a name, and the platform rules are already written |
+| `HttpRequest`, `Destination` | Phase 2.1 (`bloodflow.http`) | the protocol, source URI, destination and expected length have one definition and one rule set |
+| `bloodflow.core.TaskId` | Phase 1 (`bloodflow.core.ids`) | one identity vocabulary; the nil check is the existing `TaskId.is_nil` |
+| `bloodflow.core.EngineError`, `ErrorCode` | Phase 1 (`bloodflow.core.errors`) | no second error model; every refusal is `invalid_argument` and not retryable |
+| `bloodflow.core.is_safe_filename` | Phase 1 (`bloodflow.core.request`) | a suggested name is a name, and the platform rules are already written |
 | `HttpRequest.issues` | Phase 2.1 | the request's rules are *run*, never restated |
 
 Nothing from Phase 2.2 (`DownloadState`) or Phase 2.3 (`Progress`) appears in the metadata, on
@@ -73,8 +73,8 @@ rather than a reference, so a caller cannot accidentally hold metadata open.
 
 ## 5. Why there is no creation time
 
-`nexus.core` has no deterministic time type. The only clock in the workspace is the `.Clock` host
-capability declared by `nexus.runtime` and `nexus.session`, and `nexus.http` declares no capability
+`bloodflow.core` has no deterministic time type. The only clock in the workspace is the `.Clock` host
+capability declared by `bloodflow.runtime` and `bloodflow.session`, and `bloodflow.http` declares no capability
 at all — by design, so the contract cannot reach a host service by accident. Adding a timestamp here
 would mean either reading a clock inside a pure validator (making validation depend on when it ran)
 or inventing a time abstraction this phase does not need. The field is omitted, and this sentence is
@@ -91,7 +91,7 @@ does not have or a request this phase must not make.
 
 ## 7. Tests
 
-`nexus/http/src/metadata_tests.blood`, 13 cases:
+`bloodflow/http/src/metadata_tests.blood`, 13 cases:
 
 - **valid complete metadata** and **valid metadata with every optional field absent**;
 - **a nil identifier** refused with the exact message and `describe()` text;

@@ -1,0 +1,493 @@
+/// One exchange: the request written, the response read, the body stored, the file published.
+namespace bloodflow.download;
+
+/// Everything a begun exchange still needs when its response arrives.
+///
+/// It is a value, not a handle: no descriptor lives here, so an exchange that is refused leaks nothing,
+/// and `finish` consumes the begun value, so "forgot to finish" is a compile error rather than a leaked
+/// socket.
+pub struct Plan {
+    /// Where the request went and what it asked for.
+    pub target: Target,
+    /// The directory the file is written into.
+    pub directory: str,
+    /// The plain file name inside it.
+    pub filename: str,
+    /// What to do when a file of that name already exists.
+    pub policy: bloodflow.storage.OverwritePolicy,
+    /// The response bounds the stream is opened with.
+    pub limits: bloodflow.wire.Limits,
+    /// The read window: the most body bytes one piece may carry.
+    pub window: u64,
+}
+
+/// A download that has started: either a live connection with its request queued, or the reason it
+/// never got that far.
+///
+/// The connection is carried, not hidden, because the caller's next step is `finish` — the only
+/// function that takes a `Begun`, and it closes the connection on every path.
+pub enum Begun {
+    /// The request was written; the response has not been read.
+    Ready { connection: bloodflow.net.Connection, plan: Plan },
+    /// Nothing was dialled.
+    Refused { url: str, error: FetchError },
+}
+
+/// What one exchange did, and what it left behind.
+///
+/// One vocabulary with `bloodflow.pipeline.PipelineResult`: an outcome beside the code it reports, a
+/// message that cannot disagree with the failure it carries, the accounting, and the payloads each
+/// category produces — the response head, the last storage answer, the failure itself.
+pub struct DownloadResult {
+    /// What happened.
+    pub outcome: FetchOutcome,
+    /// `FetchOutcome.as_str()` of [[DownloadResult.outcome]].
+    pub code: str,
+    /// One line a caller may log.
+    pub message: str,
+    /// The URL as given.
+    pub url: str,
+    /// The directory the file belongs in.
+    pub directory: str,
+    /// The file name it would have, when the exchange got as far as naming it.
+    pub filename: Option<str> = .None,
+    /// Bytes received, bytes stored, bytes promised.
+    pub progress: Transfer,
+    /// How many chunks the storage contract accepted.
+    pub chunks: u64 = 0u64,
+    /// The response head, exactly when a response arrived.
+    pub head: Option<bloodflow.wire.Head> = .None,
+    /// The last storage answer, exactly when a destination was opened.
+    pub storage: Option<bloodflow.storage.StorageResult> = .None,
+    /// The failure that stopped the exchange, exactly when it did not complete.
+    pub error: Option<bloodflow.core.EngineError> = .None,
+    /// The stored byte a resumed exchange continued from: zero for a download that started at zero.
+    pub resumed_from: u64 = 0u64,
+    /// The partial response's content range, exactly when the server answered `206`.
+    pub range: Option<ContentRange> = .None,
+    /// Whether a partial file was abandoned and the body written again from byte zero.
+    pub restarted: bool = false,
+}
+
+/// Whether a complete file exists at the destination.
+pub fn DownloadResult.is_completed(r: DownloadResult) -> bool {
+    FetchOutcome.is_completed(r.outcome)
+}
+
+/// The path the file belongs at, when the exchange named one: `directory/filename`.
+pub fn DownloadResult.file_path(r: DownloadResult) -> Option<str> {
+    match r.filename {
+        .None => .None,
+        .Some(name) => .Some(std.path.join(r.directory.clone(), name)),
+    }
+}
+
+/// The read window this phase uses unless a caller says otherwise: 8 KiB, one wire read at a time.
+pub fn default_window() -> u64 {
+    8192u64
+}
+
+/// Validates, dials and writes the request, answering either a live exchange or the refusal.
+///
+/// The steps are the phase's own, and each refuses before the next one runs: the URL, through
+/// [[Target.parse]]; `https`, refused here because no verified TLS stack exists at 0.0.30; the
+/// destination, through `bloodflow.http.Destination.issues`; the file name, through
+/// `bloodflow.core.is_safe_filename`; the endpoint, through `bloodflow.net.Endpoint.parse`; the connection,
+/// through `bloodflow.net.Connection.open`; and the request bytes, written once.
+///
+/// Nothing is read here. A real download calls `begin` and then `finish` immediately; a test calls
+/// `begin`, lets a loopback server answer, and then calls `finish` — the only order in which one
+/// blocking thread can be both the client and the server.
+pub fn begin(
+    url: str,
+    destination: bloodflow.http.Destination,
+    policy: bloodflow.storage.OverwritePolicy,
+    limits: bloodflow.wire.Limits,
+    window: u64,
+) -> Begun needs { std.sys.Dns, std.sys.Net } {
+    let attempt: std.Result<Begun, FetchError> = try {
+        let begun: Begun = dial(url.clone(), destination, policy, limits, window)?
+        std.Result.Ok { value: begun }
+    } catch {
+        err => std.Result.Err { error: err },
+    }
+    match attempt {
+        .Ok { value } => value,
+        .Err { error } => Begun.Refused { url: url.clone(), error: error },
+    }
+}
+
+/// [[begin]]'s body, with the refusals as failures rather than as a value.
+fn dial(
+    url: str,
+    destination: bloodflow.http.Destination,
+    policy: bloodflow.storage.OverwritePolicy,
+    limits: bloodflow.wire.Limits,
+    window: u64,
+) -> Begun needs { std.sys.Dns, std.sys.Net } fails { FetchError } {
+    let target: Target = Target.parse(url.clone())?
+    if target.secure {
+        fail FetchError.TlsUnavailable { host: target.host.clone() }
+    }
+    let filename: str = chosen_filename(target.clone(), destination.clone())?
+    let endpoint: bloodflow.net.Endpoint = try {
+        let parsed: bloodflow.net.Endpoint =
+            bloodflow.net.Endpoint.parse(target.host.clone(), target.port)?
+        parsed
+    } catch {
+        err => fail FetchError.from_network(err),
+    }
+    let connection: bloodflow.net.Connection = try {
+        let opened: bloodflow.net.Connection = bloodflow.net.Connection.open(endpoint)?
+        opened
+    } catch {
+        err => fail FetchError.from_network(err),
+    }
+    let request: std.bytes.Bytes = get_bytes(target.clone())
+    try {
+        bloodflow.net.Connection.send_all(connection, request.view_of())?
+    } catch {
+        err => {
+            bloodflow.net.Connection.close(move connection)
+            fail FetchError.from_network(err)
+        }
+    }
+    Begun.Ready {
+        connection: connection,
+        plan: Plan {
+            target: target,
+            directory: destination.directory.clone(),
+            filename: filename,
+            policy: policy,
+            limits: limits,
+            window: window,
+        },
+    }
+}
+
+/// Reads the response, validates the status, streams the body into storage and finalizes the file.
+///
+/// Every exit closes the connection; every exit after the destination was opened either finalizes it —
+/// only when the body ended and the stored length is the promised length — or aborts it, so a failed
+/// download leaves no staging file behind and no partial file under the published name.
+pub fn finish(move begun: Begun)
+    -> DownloadResult needs { std.sys.Net, bloodflow.storage.StorageSink } {
+    match begun {
+        .Refused { url, error } => refused_result(url, error),
+        .Ready { connection, plan } => respond(move connection, plan),
+    }
+}
+
+/// The rest of the exchange, once a request is on the wire.
+fn respond(move connection: bloodflow.net.Connection, plan: Plan)
+    -> DownloadResult needs { std.sys.Net, bloodflow.storage.StorageSink } {
+    match bloodflow.wire.ResponseStream.open(move connection, plan.limits) {
+        .Failed { error } => stopped(plan, FetchError.from_protocol(error)),
+        .Ready { head, stream } => with_head(move stream, head, plan),
+    }
+}
+
+/// The response head, and the verdict its status line earns.
+fn with_head(move stream: bloodflow.wire.ResponseStream, head: bloodflow.wire.Head, plan: Plan)
+    -> DownloadResult needs { std.sys.Net, bloodflow.storage.StorageSink } {
+    let status: u16 = bloodflow.wire.Head.status_code(head)
+    if status < 200u16 || status >= 300u16 {
+        let reason: str = bloodflow.wire.Head.reason(head)
+        let location: Option<str> = bloodflow.wire.Head.get(head, "location")
+        bloodflow.wire.ResponseStream.close(move stream)
+        let answer: DownloadResult = stopped(plan, status_refusal(status, reason, location))
+        answer.head = .Some(head.clone())
+        return answer
+    }
+    open_and_stream(move stream, head, plan)
+}
+
+/// A success status: open the destination, then stream into it.
+fn open_and_stream(
+    move stream: bloodflow.wire.ResponseStream,
+    head: bloodflow.wire.Head,
+    plan: Plan,
+) -> DownloadResult needs { std.sys.Net, bloodflow.storage.StorageSink } {
+    let destination: bloodflow.http.Destination = bloodflow.http.Destination {
+        directory: plan.directory.clone(),
+        filename: .Some(plan.filename.clone()),
+    }
+    let target: bloodflow.storage.StorageTarget = bloodflow.storage.StorageTarget.of(
+        destination, plan.filename.clone(), plan.policy,
+    )
+    let accepted = bloodflow.storage.StorageSink.open(bloodflow.storage.StorageSession.initial(target))
+    if !bloodflow.storage.StorageOutcome.is_success(accepted.outcome) {
+        bloodflow.wire.ResponseStream.close(move stream)
+        let answer: DownloadResult = stopped(
+            plan,
+            FetchError.StorageOpen {
+                outcome: bloodflow.storage.StorageOutcome.as_str(accepted.outcome),
+                detail: carried(accepted.error.clone()),
+            },
+        )
+        answer.head = .Some(head.clone())
+        answer.storage = .Some(accepted)
+        return answer
+    }
+    stream_body(move stream, head, plan, accepted)
+}
+
+/// The body loop: one wire piece, one storage chunk, until the body ends or something stops it.
+fn stream_body(
+    move stream: bloodflow.wire.ResponseStream,
+    head: bloodflow.wire.Head,
+    plan: Plan,
+    accepted: bloodflow.storage.StorageResult,
+) -> DownloadResult needs { std.sys.Net, bloodflow.storage.StorageSink } {
+    let expected: Option<u64> = bloodflow.wire.Head.expected(head)
+    let window: std.bytes.Bytes = std.bytes.Bytes.with_capacity(plan.window)
+    let current: bloodflow.wire.ResponseStream = stream
+    let holding: bloodflow.storage.StorageSession = accepted.session.clone()
+    let kept: Option<bloodflow.wire.Head> = .Some(head.clone())
+    let written: u64 = 0u64
+    let sequence: u64 = 0u64
+    loop {
+        window.clear()
+        match bloodflow.wire.ResponseStream.next(move current, mut window, plan.window) {
+            .Chunk { stream: next, length } => {
+                let piece: std.bytes.Bytes = std.bytes.Bytes.with_capacity(length)
+                std.bytes.Bytes.push_bytes(mut piece, window.view_of())
+                let chunk: bloodflow.transport.BodyChunk =
+                    bloodflow.transport.BodyChunk.of(sequence, piece)
+                let stored = bloodflow.storage.StorageSink.write(holding, chunk)
+                if !bloodflow.storage.StorageOutcome.is_success(stored.outcome) {
+                    let received: u64 = bloodflow.wire.ResponseStream.received(next)
+                    bloodflow.wire.ResponseStream.close(move next)
+                    bloodflow.storage.StorageSink.abort(stored.session)
+                    let answer: DownloadResult = stopped(
+                        plan,
+                        FetchError.StorageWrite {
+                            outcome: bloodflow.storage.StorageOutcome.as_str(stored.outcome),
+                            detail: carried(stored.error),
+                        },
+                    )
+                    answer.progress = Transfer {
+                        received: received, written: written, expected: expected,
+                    }
+                    answer.head = kept
+                    answer.chunks = sequence
+                    answer.storage = .Some(stored)
+                    return answer
+                }
+                holding = stored.session
+                written = written + length
+                sequence = sequence + 1u64
+                current = next
+            }
+            .End { stream: next, total } => {
+                bloodflow.wire.ResponseStream.close(move next)
+                let progress: Transfer = Transfer {
+                    received: total, written: written, expected: expected,
+                }
+                if total == 0u64 {
+                    bloodflow.storage.StorageSink.abort(holding)
+                    let answer: DownloadResult = empty_body(plan, progress, sequence)
+                    answer.head = kept
+                    return answer
+                }
+                let promised: Option<u64> = expected
+                match promised {
+                    .Some(total_promised) => {
+                        if written != total_promised {
+                            bloodflow.storage.StorageSink.abort(holding)
+                            let answer: DownloadResult = stopped(
+                                plan,
+                                FetchError.LengthMismatch {
+                                    expected: total_promised, received: written,
+                                },
+                            )
+                            answer.progress = progress
+                            answer.head = kept
+                            answer.chunks = sequence
+                            return answer
+                        }
+                    }
+                    .None => (),
+                }
+                let done = bloodflow.storage.StorageSink.finalize(holding)
+                if !bloodflow.storage.StorageOutcome.is_success(done.outcome) {
+                    let answer: DownloadResult = stopped(
+                        plan,
+                        FetchError.StorageFinalize {
+                            outcome: bloodflow.storage.StorageOutcome.as_str(done.outcome),
+                            detail: carried(done.error),
+                        },
+                    )
+                    answer.progress = progress
+                    answer.head = kept
+                    answer.chunks = sequence
+                    answer.storage = .Some(done)
+                    return answer
+                }
+                let answer: DownloadResult = completed(plan, progress, sequence)
+                answer.head = kept
+                answer.storage = .Some(done)
+                return answer
+            }
+            .Failed { stream: next, error } => {
+                let received: u64 = bloodflow.wire.ResponseStream.received(next)
+                bloodflow.wire.ResponseStream.close(move next)
+                bloodflow.storage.StorageSink.abort(holding)
+                let answer: DownloadResult = stopped(plan, FetchError.from_protocol(error))
+                answer.progress = Transfer {
+                    received: received, written: written, expected: expected,
+                }
+                answer.head = kept
+                answer.chunks = sequence
+                return answer
+            }
+        }
+    }
+}
+
+/// The file name for `target` under `destination`: the request's own, or the URL's last segment.
+///
+/// The precedence is `bloodflow.http.DownloadMetadata.preferred_filename`'s — a name the caller stated wins
+/// — and either name is judged by `bloodflow.core.is_safe_filename`, the workspace's one cross-platform
+/// name rule. A name that rule refuses is refused here: not repaired, and never replaced by a name this
+/// layer invented, because a download whose destination cannot be named is a request to fix.
+fn chosen_filename(target: Target, destination: bloodflow.http.Destination)
+    -> str fails { FetchError } {
+    let issues = bloodflow.http.Destination.issues(destination.clone())
+    if !issues.is_empty() {
+        let first: bloodflow.core.EngineError = issues[0u64].clone()
+        fail FetchError.InvalidDestination { detail: first.message.clone() }
+    }
+    match destination.filename {
+        .Some(stated) => {
+            if !bloodflow.core.is_safe_filename(stated.clone()) {
+                fail FetchError.UnsafeFilename { name: stated.clone() }
+            }
+            stated.clone()
+        }
+        .None => {
+            let leaf: Option<str> = target.leaf.clone()
+            match leaf {
+                .None => fail FetchError.InvalidDestination {
+                    detail: "the URL suggests no file name and the request states none",
+                },
+                .Some(suggested) => {
+                    if !bloodflow.core.is_safe_filename(suggested.clone()) {
+                        fail FetchError.UnsafeFilename { name: suggested.clone() }
+                    }
+                    suggested
+                }
+            }
+        }
+    }
+}
+
+/// The refusal a status line earns: a redirect this phase does not follow, or a rejection.
+fn status_refusal(status: u16, reason: str, location: Option<str>) -> FetchError {
+    match location {
+        .None => FetchError.from_status(status, reason),
+        .Some(target) => {
+            if status >= 300u16 && status < 400u16 {
+                FetchError.from_redirect(status, target)
+            } else {
+                FetchError.from_status(status, reason)
+            }
+        }
+    }
+}
+
+/// The message a storage answer carries, or the empty text when it carries none.
+fn carried(error: Option<bloodflow.core.EngineError>) -> str {
+    match error {
+        .None => "",
+        .Some(said) => said.message.clone(),
+    }
+}
+
+/// An exchange that never dialled: nothing was stored, and the directory is not known.
+fn refused_result(url: str, error: FetchError) -> DownloadResult {
+    DownloadResult {
+        outcome: FetchError.outcome(error),
+        code: FetchOutcome.as_str(FetchError.outcome(error)),
+        message: FetchError.text(error.clone()),
+        url: url.clone(),
+        directory: "",
+        filename: .None,
+        progress: Transfer.start(.None),
+        chunks: 0u64,
+        head: .None,
+        storage: .None,
+        error: .Some(FetchError.engine(error)),
+    }
+}
+
+/// An exchange that stopped after naming its destination.
+fn stopped(plan: Plan, error: FetchError) -> DownloadResult {
+    DownloadResult {
+        outcome: FetchError.outcome(error),
+        code: FetchOutcome.as_str(FetchError.outcome(error)),
+        message: FetchError.text(error.clone()),
+        url: plan.target.url.clone(),
+        directory: plan.directory.clone(),
+        filename: .Some(plan.filename.clone()),
+        progress: Transfer.start(.None),
+        chunks: 0u64,
+        head: .None,
+        storage: .None,
+        error: .Some(FetchError.engine(error)),
+    }
+}
+
+/// A finished file.
+fn completed(plan: Plan, progress: Transfer, chunks: u64) -> DownloadResult {
+    DownloadResult {
+        outcome: .Completed,
+        code: FetchOutcome.as_str(.Completed),
+        message: completed_message(plan.filename.clone(), progress),
+        url: plan.target.url.clone(),
+        directory: plan.directory.clone(),
+        filename: .Some(plan.filename.clone()),
+        progress: progress,
+        chunks: chunks,
+        head: .None,
+        storage: .None,
+        error: .None,
+    }
+}
+
+/// A body that arrived complete and carried no bytes: the storage contract cannot finalize it, so no
+/// file is claimed and the outcome says exactly that.
+fn empty_body(plan: Plan, progress: Transfer, chunks: u64) -> DownloadResult {
+    DownloadResult {
+        outcome: .EmptyBody,
+        code: FetchOutcome.as_str(.EmptyBody),
+        message: empty_body_message(plan.filename.clone()),
+        url: plan.target.url.clone(),
+        directory: plan.directory.clone(),
+        filename: .Some(plan.filename.clone()),
+        progress: progress,
+        chunks: chunks,
+        head: .None,
+        storage: .None,
+        error: .None,
+    }
+}
+
+/// The line a finished download reports.
+fn completed_message(name: str, progress: Transfer) -> str {
+    let out: str = std.text.with_capacity(64u64 + name.len)
+    out.push("stored ")
+    std.text.push_u64(mut out, progress.written)
+    out.push(" bytes in ")
+    out.push(name)
+    out
+}
+
+/// The line an empty body reports.
+fn empty_body_message(name: str) -> str {
+    let out: str = std.text.with_capacity(96u64 + name.len)
+    out.push("the response carried no bytes for ")
+    out.push(name)
+    out.push("; a zero-byte destination cannot be finalized by the storage contract")
+    out
+}

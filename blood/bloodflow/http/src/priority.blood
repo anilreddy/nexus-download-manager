@@ -1,0 +1,32 @@
+/// How important a download is to the user: three levels, descriptive only.
+namespace bloodflow.http;
+
+/// The priority of one download.
+///
+/// Three levels, no numbers and no weights: a caller says what it means, and this phase never turns
+/// that into an ordering decision. `Normal` is the default — a record created without an explicit
+/// priority is `Normal`, so a caller that has no opinion says nothing and gets the middle level.
+///
+/// The declared order (`Low` < `Normal` < `High`) is a total order the derive gives for comparison
+/// and reporting. **Nothing in this package sorts by it**: queue order is Phase 2.6's positions, and
+/// priority-based ordering is a separate decision that a later phase may make. Keeping the two apart
+/// is deliberate — a priority that reordered the queue on assignment would make every priority change
+/// a hidden queue mutation.
+///
+/// The enum is closed, so an invalid priority is unrepresentable rather than rejected: there is no
+/// fourth value to validate away, and no numeric range to range-check.
+@derive(std.Eq, std.Ord, Copy, Show)
+pub enum Priority {
+    Low,
+    Normal,
+    High,
+}
+
+/// Stable snake_case text used in diagnostics.
+pub fn Priority.as_str(p: Priority) -> str {
+    match p {
+        .Low => "low",
+        .Normal => "normal",
+        .High => "high",
+    }
+}

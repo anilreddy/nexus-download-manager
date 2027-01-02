@@ -36,9 +36,14 @@ BloodFlow is written in Blood `0.0.30`. The Rust implementation under `crates/` 
 - **Do not publish a release.** The first official release is gated on the checks in
   [`blood/docs/bloodflow-release-plan.md`](blood/docs/bloodflow-release-plan.md); publishing by hand
   is not a substitute for them.
-- **Do not rename the data.** `NEXUS_DATA_DIR`, `<data dir>/NEXUS` and `nexus.db` are user data, not
-  branding; see the keep list in
-  [`blood/docs/phase2-branding-bloodflow.md`](blood/docs/phase2-branding-bloodflow.md).
+- **Do not rename the data.** `<data dir>/NEXUS`, `nexus.db`, `NEXUS_DATA_DIR` and the `NEXUS_*`
+  overrides are user data, not branding. They are still read: a rename of one of them is a migration
+  that reads the old name first, and it starts by editing
+  `legacy_identifiers()` in [`blood/bloodflow/ui/src/product.blood`](blood/bloodflow/ui/src/product.blood),
+  not by running a find-and-replace. See
+  [`blood/docs/bloodflow-identity.md`](blood/docs/bloodflow-identity.md).
+- **Do not spell the product name in a new file.** It comes from `product.blood`, so a window title, an
+  installer and a release note cannot disagree about what the application is called.
 
 ## Pull requests
 

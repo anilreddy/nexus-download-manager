@@ -14,7 +14,7 @@ byte or touch a disk, because nothing in the workspace can.
 
 | File | Change |
 | --- | --- |
-| `blood/nexus/http/src/integration_tests.blood` | **new** — fourteen scenarios, ten groups, and the scenario builders they share |
+| `blood/bloodflow/http/src/integration_tests.blood` | **new** — fourteen scenarios, ten groups, and the scenario builders they share |
 | `blood/docs/phase2-integration.md` | this record |
 | `blood/docs/README.md`, `blood/docs/phase2-plan.md` | totals and the 2.22 entry |
 
@@ -22,7 +22,7 @@ No production file changed. No existing test changed. No test was skipped, weake
 
 ## 2. How the suite is organised
 
-The repository has one testing convention — `test "…" { … }` in a `namespace nexus.http` source file,
+The repository has one testing convention — `test "…" { … }` in a `namespace bloodflow.http` source file,
 discovered by `blood test` — so this phase adds a file, not a framework. Tests are grouped by the **prefix
 of their title**, so a red run names the part of the lifecycle that broke before any log is opened:
 
@@ -67,8 +67,8 @@ The scenarios are deliberately cross-module rather than one-module-per-test:
 
 | Interaction | Proven by |
 | --- | --- |
-| `nexus.core` request rules → `nexus.http` metadata → record → collection | `request and metadata` (valid and refused) |
-| `nexus.http` failure context → `nexus.core` transition table (`downloading` → `failed`) | `failure and retry`, `cross-module invariants` |
+| `bloodflow.core` request rules → `bloodflow.http` metadata → record → collection | `request and metadata` (valid and refused) |
+| `bloodflow.http` failure context → `bloodflow.core` transition table (`downloading` → `failed`) | `failure and retry`, `cross-module invariants` |
 | failure classification → `RetryPolicy.decide` → the retry handler's answer | `failure and retry` |
 | Phase 2.6 positions ↔ Phase 2.7 priority ↔ Phase 2.8 priority view | `priority behaviour`, `collection and queue` |
 | Phase 2.13 snapshot ↔ Phase 2.17 queue invariants | `snapshot consistency` and every `integration_settled` call |

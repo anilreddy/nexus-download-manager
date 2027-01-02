@@ -1,0 +1,201 @@
+/// What a download's bytes are supposed to be, what they turned out to be, and whether that agreement
+/// has been decided.
+namespace bloodflow.http;
+
+/// Where integrity verification stands for one download.
+///
+/// Five answers, and no sixth: either there is nothing to check (`not_available`), something is
+/// expected but not yet measured (`pending`), the measurement decided the question (`verified`,
+/// `mismatch`), or it could not decide (`failed` — different algorithms, or a measurement with no
+/// expectation to compare against).
+///
+/// The status is **declared**, and [[IntegrityMetadata.issues]] checks it against the checksums it is
+/// declared about. It is never inferred on a caller's behalf, because a model that quietly promoted a
+/// mismatch to `failed` would be reporting an opinion as a fact.
+@derive(std.Eq, std.Ord, Copy, Show)
+pub enum IntegrityStatus {
+    NotAvailable,
+    Pending,
+    Verified,
+    Mismatch,
+    Failed,
+}
+
+/// Stable snake_case text used in diagnostics.
+pub fn IntegrityStatus.as_str(s: IntegrityStatus) -> str {
+    match s {
+        .NotAvailable => "not_available",
+        .Pending => "pending",
+        .Verified => "verified",
+        .Mismatch => "mismatch",
+        .Failed => "failed",
+    }
+}
+
+/// One checksum: an algorithm identifier and a value, both opaque text.
+///
+/// **No algorithm is implemented, and none is claimed.** `algorithm` is a label — `"sha256"` says
+/// which function the caller used elsewhere, not that this workspace can compute it, and nothing here
+/// hashes a byte. The value is the caller's own representation (hex, base64, whatever it holds); this
+/// model never parses, decodes, normalises or re-encodes it, and comparison is exact text equality.
+/// That is the deterministic representation: two checksums compare equal exactly when their algorithm
+/// and value strings are identical, so no locale, case folding or trimming can make two
+/// representations of the same digest disagree.
+///
+/// An identifier or a value may not be empty — an empty algorithm names nothing and an empty value
+/// matches nothing — so neither can be used to mean "absent". Absence is `Option`'s job.
+@derive(std.Eq, Show)
+pub struct Checksum {
+    pub algorithm: str,
+    pub value: str,
+}
+
+/// Every reason `s` is not a usable checksum, in a stable order: the algorithm, then the value.
+///
+/// Both refusals are `invalid_argument` and not retryable: an empty string never becomes non-empty by
+/// asking again.
+pub fn Checksum.issues(s: Checksum) -> Vec<bloodflow.core.EngineError> {
+    let issues: Vec<bloodflow.core.EngineError> = Vec.new()
+    if s.algorithm == "" {
+        issues.push(bloodflow.core.EngineError.invalid_argument("the checksum algorithm is empty"))
+    }
+    if s.value == "" {
+        issues.push(bloodflow.core.EngineError.invalid_argument("the checksum value is empty"))
+    }
+    issues
+}
+
+/// Refuses `s` with its first issue.
+pub fn Checksum.validate(s: Checksum) fails { bloodflow.core.EngineError } {
+    let issues = Checksum.issues(s)
+    if issues.is_empty() {
+        return
+    }
+    let first: bloodflow.core.EngineError = issues[0u64].clone()
+    fail first
+}
+
+/// What a download's bytes are expected to be, what they were measured as, and the declared verdict.
+///
+/// The two checksums are optional and independent, which is what keeps "no expectation" distinct from
+/// "an expectation that happens to be empty": absent is `.None`, and an empty value is a `Checksum`
+/// that fails validation. Collapsing the two would let a caller verify against nothing and call it a
+/// success.
+///
+/// The status is part of the value, so a record carries one verdict rather than a rule for computing
+/// one. [[IntegrityMetadata.decided_status]] says what the checksums imply, and the declared status
+/// must agree with it — a caller may not mark a download `verified` on hope.
+///
+/// Nothing here reads a file, hashes bytes, downloads anything or makes a security claim. A `verified`
+/// status means two strings matched; what produced them is outside this model entirely.
+@derive(std.Eq, Show)
+pub struct IntegrityMetadata {
+    pub expected: Option<Checksum> = .None,
+    pub calculated: Option<Checksum> = .None,
+    pub status: IntegrityStatus = .NotAvailable,
+}
+
+/// Integrity metadata for a download that has nothing to check.
+pub fn IntegrityMetadata.none() -> IntegrityMetadata {
+    IntegrityMetadata {
+        expected: .None,
+        calculated: .None,
+        status: IntegrityStatus.NotAvailable,
+    }
+}
+
+/// Integrity metadata expecting `expected` and not yet measured.
+pub fn IntegrityMetadata.expecting(move expected: Checksum) -> IntegrityMetadata {
+    IntegrityMetadata {
+        expected: .Some(expected),
+        calculated: .None,
+        status: IntegrityStatus.Pending,
+    }
+}
+
+/// The status the two checksums imply, whatever the declared status says.
+///
+/// | expected | calculated | implied |
+/// | --- | --- | --- |
+/// | none | none | `not_available` |
+/// | none | some | `failed` — nothing to compare against |
+/// | some | none | `pending` |
+/// | some | some, same algorithm, equal values | `verified` |
+/// | some | some, same algorithm, other values | `mismatch` |
+/// | some | some, different algorithms | `failed` — the values are not comparable |
+///
+/// The case is total: every pair of optional checksums implies exactly one status, so there is no
+/// combination a caller has to guess about, and validation has a single answer to compare against.
+pub fn IntegrityMetadata.decided_status(m: IntegrityMetadata) -> IntegrityStatus {
+    match m.expected {
+        .None => {
+            match m.calculated {
+                .None => IntegrityStatus.NotAvailable,
+                .Some(_) => {
+                    IntegrityStatus.Failed
+                }
+            }
+        }
+        .Some(expected) => {
+            match m.calculated {
+                .None => IntegrityStatus.Pending,
+                .Some(calculated) => {
+                    if expected.algorithm != calculated.algorithm {
+                        IntegrityStatus.Failed
+                    } else if expected.value == calculated.value {
+                        IntegrityStatus.Verified
+                    } else {
+                        IntegrityStatus.Mismatch
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The issues of one optional checksum, in the checksum's own order.
+priv fn IntegrityMetadata.checksum_issues(held: Option<Checksum>) -> Vec<bloodflow.core.EngineError> {
+    match held {
+        .None => {
+            let absent: Vec<bloodflow.core.EngineError> = Vec.new()
+            absent
+        }
+        .Some(checksum) => checksum.issues(),
+    }
+}
+
+/// Every reason `m` is not a usable integrity record: the expected checksum, then the calculated one,
+/// then the declared status.
+///
+/// The status rule is one rule, not five: a record is usable exactly when its declared status equals
+/// the one its checksums imply. That is what stops `verified` being written over a mismatch, `mismatch`
+/// being written over two equal values, and `not_available` being written over a measurement nobody has
+/// an expectation for. Nothing is repaired — a wrong status is reported, not replaced, so a caller
+/// cannot lose the evidence that the declaration was wrong.
+pub fn IntegrityMetadata.issues(m: IntegrityMetadata) -> Vec<bloodflow.core.EngineError> {
+    let issues: Vec<bloodflow.core.EngineError> = Vec.new()
+    for issue in IntegrityMetadata.checksum_issues(m.expected) {
+        issues.push(issue.clone())
+    }
+    for issue in IntegrityMetadata.checksum_issues(m.calculated) {
+        issues.push(issue.clone())
+    }
+    let implied = IntegrityMetadata.decided_status(m)
+    if m.status != implied {
+        let confused = bloodflow.core.EngineError.invalid_argument(
+            "the integrity status ${m.status.as_str()} does not match the checksums, which imply ${implied.as_str()}",
+        )
+        issues.push(confused)
+    }
+    issues
+}
+
+/// Refuses `m` with its first issue.
+pub fn IntegrityMetadata.validate(m: IntegrityMetadata) fails { bloodflow.core.EngineError } {
+    let issues = IntegrityMetadata.issues(m)
+    if issues.is_empty() {
+        return
+    }
+    let first: bloodflow.core.EngineError = issues[0u64].clone()
+    fail first
+}

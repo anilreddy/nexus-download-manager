@@ -1,0 +1,751 @@
+/// Recovery in motion: a partial file continued by a byte range, or refused with a stated reason.
+///
+/// The rules this file keeps, in order:
+///
+/// - a continuation is only attempted when the bytes on disk and the record beside them agree;
+/// - the range asked for is exactly the offset the partial file ends at;
+/// - a `206` is accepted only when its `Content-Range` names that offset;
+/// - a `200` answer to a range request is a server that either ignored the range or refused the
+///   `If-Range` guard, and either way the partial is worthless: the body is written again from zero;
+/// - a `416` is the server saying the resource is not the one the partial came from, and the partial is
+///   kept rather than destroyed while a human can still look at it;
+/// - every byte is appended through `bloodflow.disk`'s own file primitives, and the file's size after each
+///   append is checked against the bytes accounted for, so a short write cannot hide;
+/// - nothing is published until the length agrees with what the server promised.
+///
+/// No checksum is computed here and none is claimed: identity rests on the server's validators, and
+/// completeness rests on the length the server stated. That is what this phase can prove, and the phase
+/// report says so.
+namespace bloodflow.download;
+
+/// Everything a resumable exchange decided before it asked for a byte.
+pub struct ResumePlan {
+    /// Where the request went and what it asked for.
+    pub target: Target,
+    /// The directory the file is written into.
+    pub directory: str,
+    /// The plain file name inside it.
+    pub filename: str,
+    /// The response bounds the stream is opened with.
+    pub limits: bloodflow.wire.Limits,
+    /// The read window: the most body bytes one piece may carry.
+    pub window: u64,
+    /// The partial file, in the destination directory.
+    pub part_path: str,
+    /// Where the finished file is published.
+    pub final_path: str,
+    /// The record that makes the partial resumable.
+    pub record_path: str,
+    /// The bytes already stored that this exchange intends to keep.
+    pub stored: u64,
+    /// The complete length of the resource, when it is known.
+    pub total: Option<u64>,
+    /// The validators the partial was stored under.
+    pub validators: Validators,
+    /// The range asked for: everything from `stored` onwards, or nothing when `stored` is zero.
+    pub asked: RangeRequest,
+    /// Whether a partial file was found and abandoned, so the body is written from zero.
+    pub restart: bool,
+}
+
+/// A resumable download that has started: a live connection, or the reason there is none.
+pub enum ResumeBegun {
+    /// The request was written; the response has not been read.
+    Ready { connection: bloodflow.net.Connection, plan: ResumePlan },
+    /// Nothing was dialled.
+    Refused { url: str, error: FetchError },
+}
+
+/// Validates, inspects the partial file and its record, then dials and writes the request.
+///
+/// The partial file is the authority on how many bytes exist; the record is the authority on what they
+/// are. When the two disagree the exchange stops before a socket is opened, because the alternative is
+/// appending a second resource's bytes to the first one's.
+pub fn begin_resume(
+    url: str,
+    destination: bloodflow.http.Destination,
+    policy: bloodflow.storage.OverwritePolicy,
+    limits: bloodflow.wire.Limits,
+    window: u64,
+) -> ResumeBegun needs { std.sys.Dns, std.sys.Fs, std.sys.Net } {
+    let attempt: std.Result<ResumeBegun, FetchError> = try {
+        let begun: ResumeBegun = dial_resume(
+            url.clone(), destination, policy, limits, window,
+        )?
+        std.Result.Ok { value: begun }
+    } catch {
+        err => std.Result.Err { error: err },
+    }
+    match attempt {
+        .Ok { value } => value,
+        .Err { error } => ResumeBegun.Refused { url: url.clone(), error: error },
+    }
+}
+
+/// [[begin_resume]]'s body, with every refusal a failure rather than a value.
+fn dial_resume(
+    url: str,
+    destination: bloodflow.http.Destination,
+    policy: bloodflow.storage.OverwritePolicy,
+    limits: bloodflow.wire.Limits,
+    window: u64,
+) -> ResumeBegun needs { std.sys.Dns, std.sys.Fs, std.sys.Net } fails { FetchError } {
+    let target: Target = Target.parse(url.clone())?
+    if target.secure {
+        fail FetchError.TlsUnavailable { host: target.host.clone() }
+    }
+    let filename: str = chosen_filename(target.clone(), destination.clone())?
+    let stated: bloodflow.storage.StorageTarget = bloodflow.storage.StorageTarget.of(
+        destination.clone(), filename.clone(), policy,
+    )
+    let resolved: bloodflow.disk.DiskPath = try {
+        let found: bloodflow.disk.DiskPath = bloodflow.disk.resolve(stated)?
+        found
+    } catch {
+        err => fail FetchError.StorageOpen {
+            outcome: "disk_refused", detail: bloodflow.disk.DiskError.text(err),
+        },
+    }
+    let directory: str = resolved.dir.clone()
+    let part_path: str = resolved.part_path.clone()
+    let final_path: str = resolved.final_path.clone()
+    let record_path: str = std.path.join(directory.clone(), record_name(filename.clone()))
+    if policy is .Refuse {
+        // The policy is enforced here because the publish step is a rename, and a rename over a
+        // file the caller told us to refuse would replace it without saying so.
+        let standing: bool = try {
+            let found: bool = bloodflow.disk.exists(final_path.clone())?
+            found
+        } catch {
+            err => fail FetchError.StorageOpen {
+                outcome: "disk_refused", detail: bloodflow.disk.DiskError.text(err),
+            },
+        }
+        if standing {
+            fail FetchError.InvalidDestination {
+                detail: "the destination holds a file the policy refuses to replace",
+            }
+        }
+    }
+    let on_disk: Option<u64> = try {
+        let found: Option<u64> = partial_size(part_path.clone())?
+        found
+    } catch {
+        err => fail FetchError.StorageOpen {
+            outcome: "disk_refused", detail: bloodflow.disk.DiskError.text(err),
+        },
+    }
+    let known: Option<RecoveryRecord> = read_record(record_path.clone())
+    let stored: u64 = 0u64
+    let total: Option<u64> = .None
+    let validators: Validators = Validators.absent()
+    let restart: bool = false
+    match known {
+        .None => {
+            match on_disk {
+                .None => (),
+                .Some(_) => {
+                    // A partial with no record cannot be proved to belong to this resource,
+                    // so it is abandoned rather than appended to. The bytes are gone; the file
+                    // that would have been published is still not claimed to exist.
+                    restart = true
+                    wipe(part_path.clone())
+                }
+            }
+        }
+        .Some(record) => {
+            if record.url != target.url {
+                let problem: RecoveryError = RecoveryError.Corrupt {
+                    detail: "the record belongs to a different URL than the one asked for",
+                }
+                fail recovery_failure(problem)
+            }
+            let record_file: str = record.filename.clone()
+            if record_file != filename {
+                let problem: RecoveryError = RecoveryError.Corrupt {
+                    detail: "the record names a different file than this destination",
+                }
+                fail recovery_failure(problem)
+            }
+            match on_disk {
+                .None => {
+                    // The record outlived the bytes it described; it describes nothing now.
+                    restart = true
+                    discard(record_path.clone())
+                }
+                .Some(size) => {
+                    if size == 0u64 {
+                        discard(record_path.clone())
+                    } else {
+                        if record.stored != size {
+                            let problem: RecoveryError = RecoveryError.LengthDisagrees {
+                                stated: record.stored, found: size,
+                            }
+                            fail recovery_failure(problem)
+                        }
+                        stored = size
+                        total = record.total
+                        validators = record.validators()
+                    }
+                }
+            }
+        }
+    }
+    let asked: RangeRequest = RangeRequest.from_offset(stored)
+    let endpoint: bloodflow.net.Endpoint = try {
+        let parsed: bloodflow.net.Endpoint =
+            bloodflow.net.Endpoint.parse(target.host.clone(), target.port)?
+        parsed
+    } catch {
+        err => fail FetchError.from_network(err),
+    }
+    let connection: bloodflow.net.Connection = try {
+        let opened: bloodflow.net.Connection = bloodflow.net.Connection.open(endpoint)?
+        opened
+    } catch {
+        err => fail FetchError.from_network(err),
+    }
+    let request: std.bytes.Bytes = if stored == 0u64 {
+        get_bytes(target.clone())
+    } else {
+        get_range_bytes(target.clone(), asked, Validators.if_range(validators.clone()))
+    }
+    try {
+        bloodflow.net.Connection.send_all(connection, request.view_of())?
+    } catch {
+        err => {
+            bloodflow.net.Connection.close(move connection)
+            fail FetchError.from_network(err)
+        }
+    }
+    ResumeBegun.Ready {
+        connection: connection,
+        plan: ResumePlan {
+            target: target,
+            directory: directory,
+            filename: filename,
+            limits: limits,
+            window: window,
+            part_path: part_path,
+            final_path: final_path,
+            record_path: record_path,
+            stored: stored,
+            total: total,
+            validators: validators,
+            asked: asked,
+            restart: restart,
+        },
+    }
+}
+
+/// The record for `path`, or `.None` when there is none: a missing record is a fact, not a failure.
+fn read_record(path: str) -> Option<RecoveryRecord> needs { std.sys.Fs } {
+    let read: std.Result<RecoveryRecord, RecoveryError> = try {
+        std.Result.Ok { value: load(path.clone())? }
+    } catch {
+        err => std.Result.Err { error: err },
+    }
+    match read {
+        .Ok { value } => .Some(value),
+        .Err { .. } => .None,
+    }
+}
+
+/// A recovery failure as the exchange's own failure.
+fn recovery_failure(problem: RecoveryError) -> FetchError {
+    let code: str = RecoveryError.code(problem.clone())
+    FetchError.Recovery { code: code, detail: RecoveryError.text(problem) }
+}
+
+/// Deletes a partial file that cannot be continued.
+fn wipe(path: str) needs { std.sys.Fs } {
+    bloodflow.disk.remove_quiet(path)
+}
+
+/// Reads the response and continues the download, or reports why it stopped.
+pub fn finish_resume(move begun: ResumeBegun)
+    -> DownloadResult needs { std.sys.Fs, std.sys.Net } {
+    match begun {
+        .Refused { url, error } => refused_result(url, error),
+        .Ready { connection, plan } => resume_respond(move connection, plan),
+    }
+}
+
+/// The rest of the exchange, once the request is on the wire.
+fn resume_respond(move connection: bloodflow.net.Connection, plan: ResumePlan)
+    -> DownloadResult needs { std.sys.Fs, std.sys.Net } {
+    match bloodflow.wire.ResponseStream.open(move connection, plan.limits) {
+        .Failed { error } => {
+            let failure: FetchError = FetchError.from_protocol(error)
+            resume_stopped(plan, failure, 0u64, 0u64, .None, .None, .None)
+        }
+        .Ready { head, stream } => resume_head(move stream, head, plan),
+    }
+}
+
+/// The status line's verdict for a resumable exchange.
+fn resume_head(
+    move stream: bloodflow.wire.ResponseStream,
+    head: bloodflow.wire.Head,
+    plan: ResumePlan,
+) -> DownloadResult needs { std.sys.Fs, std.sys.Net } {
+    let status: u16 = bloodflow.wire.Head.status_code(head)
+    if status == 206u16 {
+        match bloodflow.wire.Head.get(head, "content-range") {
+            .None => {
+                bloodflow.wire.ResponseStream.close(move stream)
+                let failure: FetchError = FetchError.RangeRejected {
+                    detail: "a partial response stated no content range",
+                }
+                return range_stopped(plan, failure, head)
+            }
+            .Some(text) => {
+                let parsed: std.Result<ContentRange, RangeError> = try {
+                    std.Result.Ok { value: ContentRange.parse(text.clone())? }
+                } catch {
+                    err => std.Result.Err { error: err },
+                }
+                match parsed {
+                    .Err { error } => {
+                        bloodflow.wire.ResponseStream.close(move stream)
+                        let failure: FetchError = FetchError.RangeRejected {
+                            detail: RangeError.text(error),
+                        }
+                        return range_stopped(plan, failure, head)
+                    }
+                    .Ok { value } => {
+                        if !ContentRange.answers(value, plan.asked, plan.total) {
+                            bloodflow.wire.ResponseStream.close(move stream)
+                            let failure: FetchError = FetchError.RangeRejected {
+                                detail: mismatch_detail(plan.asked, plan.total, value),
+                            }
+                            return range_stopped(plan, failure, head)
+                        }
+                        let remote: Validators = validators_of(head.clone())
+                        let verdict: Identity = Validators.compare(
+                            plan.validators.clone(), remote.clone(),
+                        )
+                        if verdict is .Changed {
+                            bloodflow.wire.ResponseStream.close(move stream)
+                            let failure: FetchError = FetchError.Recovery {
+                                code: "resource_changed",
+                                detail: changed_detail(plan.validators.clone(), remote),
+                            }
+                            return range_stopped(plan, failure, head)
+                        }
+                        let total: Option<u64> = value.total
+                        stream_range(move stream, head, plan, total, .Some(value))
+                    }
+                }
+            }
+        }
+    } else if status == 416u16 {
+        bloodflow.wire.ResponseStream.close(move stream)
+        let failure: FetchError = FetchError.RangeNotSatisfiable {
+            detail: range_unsatisfiable_detail(plan.stored, plan.total),
+        }
+        range_stopped(plan, failure, head)
+    } else if status >= 200u16 && status < 300u16 {
+        // Not 206: the server ignored the range, or refused the guard and sent the whole
+        // resource. Either way the partial describes a resource this response may not be, so it
+        // is abandoned rather than appended to.
+        begin_from_zero(move stream, head, plan)
+    } else {
+        let reason: str = bloodflow.wire.Head.reason(head)
+        let location: Option<str> = bloodflow.wire.Head.get(head, "location")
+        bloodflow.wire.ResponseStream.close(move stream)
+        let failure: FetchError = status_refusal(status, reason, location)
+        range_stopped(plan, failure, head)
+    }
+}
+
+/// A range exchange that stopped before a byte was written: nothing to record, and the head kept.
+fn range_stopped(plan: ResumePlan, failure: FetchError, head: bloodflow.wire.Head)
+    -> DownloadResult needs { std.sys.Fs } {
+    resume_stopped(plan, failure, 0u64, 0u64, .None, .Some(head.clone()), .None)
+}
+
+/// Writes the body from byte zero, discarding whatever partial file was there.
+fn begin_from_zero(
+    move stream: bloodflow.wire.ResponseStream,
+    head: bloodflow.wire.Head,
+    plan: ResumePlan,
+) -> DownloadResult needs { std.sys.Fs, std.sys.Net } {
+    discard(plan.record_path.clone())
+    let expected: Option<u64> = bloodflow.wire.Head.expected(head)
+    let restarting: ResumePlan = restarting_plan(plan)
+    stream_range(move stream, head, restarting, expected, .None)
+}
+
+/// The same plan, marked as a restart from zero, queued for the whole resource.
+fn restarting_plan(plan: ResumePlan) -> ResumePlan {
+    ResumePlan {
+        target: plan.target.clone(),
+        directory: plan.directory.clone(),
+        filename: plan.filename.clone(),
+        limits: plan.limits,
+        window: plan.window,
+        part_path: plan.part_path.clone(),
+        final_path: plan.final_path.clone(),
+        record_path: plan.record_path.clone(),
+        stored: 0u64,
+        total: plan.total,
+        validators: plan.validators.clone(),
+        asked: RangeRequest.from_offset(0u64),
+        // A restart is only news when something was there to abandon.
+        restart: plan.restart || plan.stored > 0u64,
+    }
+}
+
+/// Appends the body to the partial file, one window at a time, and publishes it when it is whole.
+///
+/// `from` is the offset the partial file already ends at: the file must hold exactly that many bytes
+/// before this runs, every append is checked to have grown it by exactly the bytes received, and the
+/// final size must be the length the server promised before anything is renamed.
+fn stream_range(
+    move stream: bloodflow.wire.ResponseStream,
+    head: bloodflow.wire.Head,
+    plan: ResumePlan,
+    total: Option<u64>,
+    range: Option<ContentRange>,
+) -> DownloadResult needs { std.sys.Fs, std.sys.Net } {
+    let plan: ResumePlan = plan_adopting(plan, validators_of(head.clone()), total)
+    let from: u64 = plan.stored
+    let window: std.bytes.Bytes = std.bytes.Bytes.with_capacity(plan.window)
+    let current: bloodflow.wire.ResponseStream = stream
+    let kept: Option<bloodflow.wire.Head> = .Some(head.clone())
+    let written: u64 = 0u64
+    let sequence: u64 = 0u64
+    if from == 0u64 {
+        // A body written from zero starts a new file: whatever partial was there described a
+        // resource this response is not, so it is removed rather than appended to.
+        let prepared: std.Result<bool, bloodflow.disk.DiskError> = try {
+            let present: bool = bloodflow.disk.exists(plan.part_path.clone())?
+            if present {
+                bloodflow.disk.remove_quiet(plan.part_path.clone())
+            }
+            bloodflow.disk.create_empty(plan.part_path.clone())?
+            std.Result.Ok { value: true }
+        } catch {
+            err => std.Result.Err { error: err },
+        }
+        match prepared {
+            .Ok { .. } => (),
+            .Err { error } => {
+                bloodflow.wire.ResponseStream.close(move current)
+                let failure: FetchError = FetchError.StorageOpen {
+                    outcome: "disk_refused", detail: bloodflow.disk.DiskError.text(error),
+                }
+                return resume_stopped(plan, failure, 0u64, 0u64, .None, kept, .None)
+            }
+        }
+    }
+    let part_path: str = plan.part_path.clone()
+    loop {
+        window.clear()
+        match bloodflow.wire.ResponseStream.next(move current, mut window, plan.window) {
+            .Chunk { stream: next, length } => {
+                let appended: std.Result<u64, bloodflow.disk.DiskError> = try {
+                    std.Result.Ok {
+                        value: bloodflow.disk.append_bytes(
+                            part_path, window.view_of(),
+                        )?,
+                    }
+                } catch {
+                    err => std.Result.Err { error: err },
+                }
+                match appended {
+                    .Err { error } => {
+                        bloodflow.wire.ResponseStream.close(move next)
+                        let failure: FetchError = FetchError.StorageWrite {
+                            outcome: "disk_failed", detail: bloodflow.disk.DiskError.text(error),
+                        }
+                        return resume_stopped(
+                            plan, failure, written, sequence, total, kept, range,
+                        )
+                    }
+                    .Ok { value } => {
+                        if value != from + written + length {
+                            bloodflow.wire.ResponseStream.close(move next)
+                            let failure: FetchError = FetchError.StorageWrite {
+                                outcome: "append_mismatch",
+                                detail: "the file did not grow by the bytes received",
+                            }
+                            return resume_stopped(
+                            plan, failure, written, sequence, total, kept, range,
+                        )
+                        }
+                    }
+                }
+                written = written + length
+                sequence = sequence + 1u64
+                current = next
+            }
+            .End { stream: next, total: received } => {
+                bloodflow.wire.ResponseStream.close(move next)
+                let stored: u64 = from + written
+                if received != written {
+                    let failure: FetchError = FetchError.LengthMismatch {
+                        expected: written, received: received,
+                    }
+                    return resume_stopped(
+                        plan, failure, written, sequence, total, kept, range,
+                    )
+                }
+                match total {
+                    .None => (),
+                    .Some(promised) => {
+                        if stored != promised {
+                            let failure: FetchError = FetchError.LengthMismatch {
+                                expected: promised, received: stored,
+                            }
+                            return resume_stopped(
+                            plan, failure, written, sequence, total, kept, range,
+                        )
+                        }
+                    }
+                }
+                return finalize_resume(plan, stored, written, total, sequence, kept, range)
+            }
+            .Failed { stream: next, error } => {
+                bloodflow.wire.ResponseStream.close(move next)
+                let failure: FetchError = FetchError.from_protocol(error)
+                return resume_stopped(
+                    plan, failure, written, sequence, total, kept, range,
+                )
+            }
+        }
+    }
+}
+
+/// Flushes, checks the final length and publishes — then, and only then, reports completion.
+fn finalize_resume(
+    plan: ResumePlan,
+    stored: u64,
+    written: u64,
+    total: Option<u64>,
+    chunks: u64,
+    head: Option<bloodflow.wire.Head>,
+    range: Option<ContentRange>,
+) -> DownloadResult needs { std.sys.Fs } {
+    let flushed: std.Result<u64, bloodflow.disk.DiskError> = try {
+        std.Result.Ok { value: bloodflow.disk.flush_file(plan.part_path.clone())? }
+    } catch {
+        err => std.Result.Err { error: err },
+    }
+    let size: u64 = match flushed {
+        .Err { error } => {
+            let failure: FetchError = FetchError.StorageFinalize {
+                outcome: "flush_failed", detail: bloodflow.disk.DiskError.text(error),
+            }
+            return resume_stopped(plan, failure, written, chunks, total, head, range)
+        }
+        .Ok { value } => value,
+    }
+    if size != stored {
+        let failure: FetchError = FetchError.StorageFinalize {
+            outcome: "flush_mismatch",
+            detail: "the file after the flush is not the length it was before it",
+        }
+        return resume_stopped(plan, failure, written, chunks, total, head, range)
+    }
+    let published: std.Result<bool, bloodflow.disk.DiskError> = try {
+        bloodflow.disk.publish(plan.part_path.clone(), plan.final_path.clone())?
+        std.Result.Ok { value: true }
+    } catch {
+        err => std.Result.Err { error: err },
+    }
+    match published {
+        .Err { error } => {
+            let failure: FetchError = FetchError.StorageFinalize {
+                outcome: "publish_failed", detail: bloodflow.disk.DiskError.text(error),
+            }
+            resume_stopped(plan, failure, written, chunks, total, head, range)
+        }
+        .Ok { .. } => {
+            discard(plan.record_path.clone())
+            let progress: Transfer = Transfer {
+                received: written,
+                written: stored,
+                expected: total,
+            }
+            resume_completed(plan, progress, chunks, head, range)
+        }
+    }
+}
+
+/// A resumable exchange that completed: the file is published, and the record is gone.
+fn resume_completed(
+    plan: ResumePlan,
+    progress: Transfer,
+    chunks: u64,
+    head: Option<bloodflow.wire.Head>,
+    range: Option<ContentRange>,
+) -> DownloadResult {
+    DownloadResult {
+        outcome: .Completed,
+        code: FetchOutcome.as_str(.Completed),
+        message: resumed_message(plan.filename.clone(), progress, plan.stored),
+        url: plan.target.url.clone(),
+        directory: plan.directory.clone(),
+        filename: .Some(plan.filename.clone()),
+        progress: progress,
+        chunks: chunks,
+        head: head.clone(),
+        storage: .None,
+        error: .None,
+        resumed_from: plan.stored,
+        range: range,
+        restarted: plan.restart,
+    }
+}
+
+/// A resumable exchange that stopped: the partial file is kept, and the record says how far it got.
+fn resume_stopped(
+    plan: ResumePlan,
+    failure: FetchError,
+    written: u64,
+    chunks: u64,
+    total: Option<u64>,
+    head: Option<bloodflow.wire.Head>,
+    range: Option<ContentRange>,
+) -> DownloadResult needs { std.sys.Fs } {
+    let stored: u64 = plan.stored + written
+    if stored > 0u64 {
+        let kept: RecoveryRecord = RecoveryRecord {
+            url: plan.target.url.clone(),
+            directory: plan.directory.clone(),
+            filename: plan.filename.clone(),
+            total: total,
+            stored: stored,
+            etag: plan.validators.etag.clone(),
+            last_modified: plan.validators.last_modified.clone(),
+        }
+        let noted: bool = store_quiet(kept, plan.record_path.clone())
+        if !noted {
+            // Half a record is worse than none: the next attempt must not read a truncated one.
+            discard(plan.record_path.clone())
+        }
+    }
+    DownloadResult {
+        outcome: FetchError.outcome(failure.clone()),
+        code: FetchOutcome.as_str(FetchError.outcome(failure.clone())),
+        message: FetchError.text(failure.clone()),
+        url: plan.target.url.clone(),
+        directory: plan.directory.clone(),
+        filename: .Some(plan.filename.clone()),
+        progress: Transfer {
+            received: written, written: stored, expected: total,
+        },
+        chunks: chunks,
+        head: head.clone(),
+        storage: .None,
+        error: .Some(FetchError.engine(failure)),
+        resumed_from: plan.stored,
+        range: range,
+        restarted: plan.restart,
+    }
+}
+
+/// The line a completed resumed download reports.
+fn resumed_message(name: str, progress: Transfer, from: u64) -> str {
+    let out: str = std.text.with_capacity(96u64 + name.len)
+    if from == 0u64 {
+        out.push("stored ")
+    } else {
+        out.push("continued at byte ")
+        std.text.push_u64(mut out, from)
+        out.push(" and stored ")
+    }
+    std.text.push_u64(mut out, progress.written)
+    out.push(" bytes in ")
+    out.push(name)
+    out
+}
+
+/// The validators a response head states, exactly as sent.
+fn validators_of(head: bloodflow.wire.Head) -> Validators {
+    Validators {
+        etag: bloodflow.wire.Head.get(head.clone(), "etag"),
+        last_modified: bloodflow.wire.Head.get(head, "last-modified"),
+    }
+}
+
+/// The plan as the response forces it to be: the validators and the total the head just stated.
+///
+/// The record keeps these, not the values an earlier exchange wrote, because they are the ones a later
+/// `If-Range` must carry for the bytes on disk to be provably the same resource's.
+fn plan_adopting(plan: ResumePlan, remote: Validators, total: Option<u64>) -> ResumePlan {
+    let known: Option<u64> = match total {
+        .None => plan.total,
+        .Some(stated) => .Some(stated),
+    }
+    ResumePlan {
+        target: plan.target.clone(),
+        directory: plan.directory.clone(),
+        filename: plan.filename.clone(),
+        limits: plan.limits,
+        window: plan.window,
+        part_path: plan.part_path.clone(),
+        final_path: plan.final_path.clone(),
+        record_path: plan.record_path.clone(),
+        stored: plan.stored,
+        total: known,
+        validators: remote.clone(),
+        asked: plan.asked,
+        restart: plan.restart,
+    }
+}
+
+/// Why appending would splice two versions of a file together.
+fn changed_detail(stored: Validators, remote: Validators) -> str {
+    let out: str = std.text.with_capacity(160u64)
+    match stored.etag {
+        .None => out.push("the modification date changed: "),
+        .Some(tag) => {
+            out.push("the entity tag changed from ")
+            out.push(tag)
+            out.push(" to ")
+        }
+    }
+    match remote.etag {
+        .None => out.push("none"),
+        .Some(tag) => out.push(tag),
+    }
+    out
+}
+
+/// Why a partial response is not the answer to the range that was asked for.
+fn mismatch_detail(asked: RangeRequest, known: Option<u64>, got: ContentRange) -> str {
+    let out: str = std.text.with_capacity(160u64)
+    out.push("the response covers bytes ")
+    std.text.push_u64(mut out, got.from)
+    out.push("-")
+    std.text.push_u64(mut out, got.to)
+    out.push(" and the request asked from byte ")
+    std.text.push_u64(mut out, asked.from)
+    match known {
+        .None => (),
+        .Some(total) => {
+            out.push(" of ")
+            std.text.push_u64(mut out, total)
+        }
+    }
+    out
+}
+
+/// Why `416` is the answer it is, stated in the caller's terms.
+fn range_unsatisfiable_detail(offset: u64, known: Option<u64>) -> str {
+    let out: str = std.text.with_capacity(128u64)
+    out.push("the server holds no byte at offset ")
+    std.text.push_u64(mut out, offset)
+    match known {
+        .None => (),
+        .Some(total) => {
+            out.push("; the partial expects ")
+            std.text.push_u64(mut out, total)
+            out.push(" bytes")
+        }
+    }
+    out
+}

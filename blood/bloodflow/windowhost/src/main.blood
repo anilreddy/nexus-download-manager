@@ -1,0 +1,139 @@
+/// The window layer, executed: a scripted host feed, printed line by line, twice.
+///
+/// What this program is: `bloodflow.window` driven the way a platform adapter would drive it — a window
+/// created, shown, resized, focused, rescaled, unfocused, pumped and closed — with the stage, the
+/// action and the counters printed as they happen. The workflow runs it twice and diffs the two runs,
+/// which is the only determinism claim worth making: the same script produces the same bytes.
+///
+/// What this program is not: a window. No runner here has a display, the toolkit that could open one
+/// is a fetched `[ffi]` package the workspace cannot adopt, and nothing below allocates a surface or
+/// draws a pixel. The trace goes to standard error, like every other diagnostic in this workspace.
+namespace bloodflow.windowhost;
+
+/// `yes` or `no`, because a report a person reads should not be `true`.
+priv fn yes(v: bool) -> str {
+    if v {
+        "yes"
+    } else {
+        "no"
+    }
+}
+
+/// The program root: it wires standard error, which is the only host layer it needs, and runs the feed.
+///
+/// A program is the one place a host layer may be wired, so `main` provides the stream and the trace
+/// declares that it needs one — the same shape as `bloodflow.app` and `bloodflow.conformance`.
+pub fn main() -> u8 {
+    provide { std.sys.SystemStdio } {
+        trace()
+    }
+}
+
+/// The window layer's whole documented path, run once, with the phases of the feed reported.
+priv fn trace() -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("window: host=none windows_open=0 toolkit=unavailable")
+
+    // The lifecycle: every stage a window passes through before it is closed.
+    let script: Vec<bloodflow.window.Signal> = Vec.new()
+    script.push(bloodflow.window.Signal.Create)
+    script.push(bloodflow.window.Signal.Show)
+    script.push(bloodflow.window.Signal.Resize { width: 1100u64, height: 700u64 })
+    script.push(bloodflow.window.Signal.FocusGained)
+    script.push(bloodflow.window.Signal.Scale { permille: 1500u64 })
+    script.push(bloodflow.window.Signal.FocusLost)
+    let walked: bloodflow.window.State = bloodflow.window.State.start()
+    let steps: u64 = 0u64
+    let refusals: u64 = 0u64
+    let i: u64 = 0u64
+    while i < script.len() {
+        let step: bloodflow.window.Step = bloodflow.window.apply(walked, script[i])
+        let text: str = bloodflow.window.Action.describe(step.action)
+        if text.starts_with("refused") {
+            refusals = refusals + 1u64
+            std.sys.Stdio.eprintln("window: ${text}")
+        }
+        walked = step.state
+        steps = steps + 1u64
+        i = i + 1u64
+    }
+    let stage: str = bloodflow.window.Stage.key(walked.stage)
+    std.sys.Stdio.eprintln("window: script steps=${steps} final_stage=${stage} refusals=${refusals}")
+
+    // The focus gate: a key that arrives while the window does not hold the focus is dropped.
+    let key: bloodflow.window.Event = bloodflow.window.Event.Key {
+        primary: false,
+        shift: false,
+        key: "n",
+    }
+    let intent: bloodflow.window.Intent = bloodflow.window.interpret(walked, key)
+    let gate: str = bloodflow.window.Intent.key(intent)
+    let why: str = bloodflow.window.Intent.reason(intent)
+    std.sys.Stdio.eprintln("window: focus_gate=${gate} reason=${why}")
+
+    // The frame pump: one draw for a batch, and the second request coalesced while the budget is full.
+    let batch: Vec<bloodflow.window.Signal> = Vec.new()
+    batch.push(bloodflow.window.Signal.FocusGained)
+    batch.push(bloodflow.window.Signal.Resize { width: 760u64, height: 520u64 })
+    let frame: bloodflow.window.Frame = bloodflow.window.pump(
+        walked, bloodflow.window.Pump.start(), batch, bloodflow.window.Budget.default(),
+    )
+    let pump_text: str = "pump handled=${frame.pump.handled} drew=${yes(frame.drew)}"
+    let pump_tail: str = "in_flight=${frame.pump.in_flight} deferred=${frame.deferred}"
+    std.sys.Stdio.eprintln("window: ${pump_text} ${pump_tail}")
+    let behind: Vec<bloodflow.window.Signal> = Vec.new()
+    behind.push(bloodflow.window.Signal.Resize { width: 800u64, height: 600u64 })
+    let one_frame: bloodflow.window.Budget = bloodflow.window.Budget {
+        max_events: 8u64,
+        max_in_flight: 1u64,
+    }
+    let again: bloodflow.window.Frame = bloodflow.window.pump(frame.state, frame.pump, behind, one_frame)
+    let again_text: str = "pump_again drew=${yes(again.drew)}"
+    let again_tail: str = "coalesced=${again.pump.coalesced} in_flight=${again.pump.in_flight}"
+    std.sys.Stdio.eprintln("window: ${again_text} ${again_tail}")
+
+    // The draw list: bounded by the window, not by the work, and the pixels a scaled display needs.
+    let display: bloodflow.window.Display = bloodflow.window.Display.of(1100u64, 700u64)
+    let layout: bloodflow.ui.Layout = bloodflow.window.Display.layout(display)
+    let scene: bloodflow.window.Scene = bloodflow.window.skeleton(display, bloodflow.ui.Screen.Content, 100000u64)
+    let scene_text: str = "scene draws=${scene.draws.len()}"
+    let scene_mid: str = "fills=${bloodflow.window.Scene.fills(scene)}"
+    let scene_tail: str = "texts=${bloodflow.window.Scene.texts(scene)}"
+    let scene_end: str = "clips=${bloodflow.window.Scene.clips(scene)}"
+    let scene_rows: str = "visible_rows=${layout.visible_rows}"
+    std.sys.Stdio.eprintln("window: ${scene_text} ${scene_mid} ${scene_tail} ${scene_end} ${scene_rows}")
+    let hidpi: bloodflow.window.Display = bloodflow.window.Display.at(display, 1500u64)
+    let logical: bloodflow.window.Size = hidpi.size
+    let physical: bloodflow.window.Size = bloodflow.window.Display.physical(hidpi)
+    let display_text: str = "display logical=${logical.width}x${logical.height}"
+    let display_tail: str = "scale=${hidpi.scale} physical=${physical.width}x${physical.height}"
+    std.sys.Stdio.eprintln("window: ${display_text} ${display_tail}")
+
+    // The close: a release, then destruction, and a window that refuses to be drawn afterwards.
+    let closing_batch: Vec<bloodflow.window.Signal> = Vec.new()
+    closing_batch.push(bloodflow.window.Signal.CloseRequested)
+    let closing: bloodflow.window.Frame = bloodflow.window.pump(
+        again.state, again.pump, closing_batch, bloodflow.window.Budget.default(),
+    )
+    let destroy: Vec<bloodflow.window.Signal> = Vec.new()
+    destroy.push(bloodflow.window.Signal.Destroyed)
+    let closed: bloodflow.window.Frame = bloodflow.window.pump(
+        closing.state, closing.pump, destroy, bloodflow.window.Budget.default(),
+    )
+    let final_stage: str = bloodflow.window.Stage.key(closed.state.stage)
+    std.sys.Stdio.eprintln("window: closed stage=${final_stage} windows_open=0")
+
+    if refusals != 0u64 {
+        std.sys.Stdio.eprintln("window: failed ${refusals} scripted signal(s) were refused")
+        return 1u8
+    }
+    if again.drew || again.pump.coalesced != 1u64 {
+        std.sys.Stdio.eprintln("window: failed the frame budget did not coalesce a draw")
+        return 1u8
+    }
+    if !closed.state.is_closed() {
+        std.sys.Stdio.eprintln("window: failed the window did not finish closing")
+        return 1u8
+    }
+    std.sys.Stdio.eprintln("window: status=ok")
+    0u8
+}

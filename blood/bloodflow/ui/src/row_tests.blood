@@ -1,0 +1,248 @@
+/// One row: what it says, and — more importantly — what it refuses to say when nothing was measured.
+namespace bloodflow.ui;
+
+/// A row as text, which is how the honesty rules are checked: an absent value is the empty text.
+priv fn shown(o: Option<str>) -> str {
+    match o {
+        .None => "",
+        .Some(text) => text.clone(),
+    }
+}
+
+/// A download that is half way through a byte count, with a measured speed.
+priv fn moving() -> Row {
+    Row {
+        id: 1u64,
+        name: "report.pdf",
+        source: "example.org",
+        size: .Some(1000u64),
+        status: Status.Downloading,
+        written: 400u64,
+        speed: .Some(100u64),
+        order: 1u64,
+    }
+}
+
+/// A finished download whose size is known.
+priv fn finished() -> Row {
+    Row {
+        id: 2u64,
+        name: "photo.png",
+        source: "example.org",
+        size: .Some(2048u64),
+        status: Status.Completed,
+        written: 2048u64,
+        speed: .None,
+        order: 2u64,
+    }
+}
+
+test "a row of unknown size reports no progress at all" {
+    let unknown: Row = Row {
+        id: 3u64,
+        name: "stream.bin",
+        source: "example.org",
+        size: .None,
+        status: Status.Downloading,
+        written: 4096u64,
+        speed: .None,
+        order: 3u64,
+    }
+    assert Row.permille(unknown) is .None
+    assert Row.progress_text(unknown) is .None
+    assert Row.size_text(unknown) is .None
+    assert Row.eta_seconds(unknown) is .None
+}
+
+test "a row knows how far it has got in thousandths" {
+    assert Row.permille(moving()) == .Some(400u64)
+    assert Row.permille(finished()) == .Some(1000u64)
+}
+
+test "progress is capped at the whole, whatever the disk reports" {
+    let over: Row = Row {
+        id: 4u64,
+        name: "late.bin",
+        source: "example.org",
+        size: .Some(10u64),
+        status: Status.Downloading,
+        written: 40u64,
+        speed: .None,
+        order: 4u64,
+    }
+    assert Row.permille(over) == .Some(1000u64)
+}
+
+test "a size is written in the unit a person reads" {
+    assert bytes_text(512u64) == "512 B"
+    assert bytes_text(1024u64) == "1 KB"
+    assert bytes_text(1536u64) == "1.5 KB"
+    assert bytes_text(1048576u64) == "1 MB"
+    assert bytes_text(1572864u64) == "1.5 MB"
+    assert bytes_text(1073741824u64) == "1 GB"
+    assert Row.size_text(finished()) == .Some("2 KB")
+}
+
+test "the progress line is written only when the total is known" {
+    assert shown(Row.progress_text(moving())) == "400 B of 1000 B"
+    assert shown(Row.progress_text(finished())) == "2 KB of 2 KB"
+}
+
+test "speed is absent when nothing was measured, and zero is not a measurement" {
+    let idle: Row = Row {
+        id: 5u64,
+        name: "idle.bin",
+        source: "example.org",
+        size: .Some(100u64),
+        status: Status.Paused,
+        written: 10u64,
+        speed: .Some(0u64),
+        order: 5u64,
+    }
+    assert Row.speed_text(moving()) == .Some("100 B/s")
+    assert Row.speed_text(finished()) is .None
+    assert Row.speed_text(idle) is .None
+}
+
+test "a transfer rate carries its own unit and is measured per second" {
+    assert rate_text(1536u64) == "1.5 KB/s"
+    assert rate_text(10485760u64) == "10 MB/s"
+}
+
+test "the time remaining is rounded up, so it never reads zero while bytes are arriving" {
+    let tail: Row = Row {
+        id: 6u64,
+        name: "nearly.bin",
+        source: "example.org",
+        size: .Some(1001u64),
+        status: Status.Downloading,
+        written: 400u64,
+        speed: .Some(100u64),
+        order: 6u64,
+    }
+    assert Row.eta_seconds(moving()) == .Some(6u64)
+    assert Row.eta_seconds(tail) == .Some(7u64)
+}
+
+test "the time remaining is absent when either half of it is unknown" {
+    let slow: Row = Row {
+        id: 7u64,
+        name: "stopped.bin",
+        source: "example.org",
+        size: .Some(1000u64),
+        status: Status.Downloading,
+        written: 400u64,
+        speed: .Some(0u64),
+        order: 7u64,
+    }
+    assert Row.eta_seconds(slow) is .None
+    assert Row.eta_seconds(finished()) is .None
+    assert Row.eta_text(finished()) is .None
+    assert shown(Row.eta_text(moving())) == "6 s"
+}
+
+test "a duration reads as seconds, minutes or hours" {
+    assert duration_text(45u64) == "45 s"
+    assert duration_text(60u64) == "1 min 00 s"
+    assert duration_text(125u64) == "2 min 05 s"
+    assert duration_text(3600u64) == "1 h 00 min"
+    assert duration_text(3900u64) == "1 h 05 min"
+}
+
+test "each state permits its own actions, and refusal comes first" {
+    let completed: Vec<Action> = Row.actions(finished())
+    assert completed.len() == 4u64
+    assert completed[0] is .Open
+    assert completed[1] is .Reveal
+    let failing: Row = Row {
+        id: 8u64,
+        name: "broken.bin",
+        source: "example.org",
+        size: .None,
+        status: Status.Failed,
+        written: 0u64,
+        speed: .None,
+        order: 8u64,
+    }
+    let failed: Vec<Action> = Row.actions(failing)
+    assert failed.len() == 3u64
+    assert failed[0] is .Retry
+    let paused: Row = Row {
+        id: 9u64,
+        name: "held.bin",
+        source: "example.org",
+        size: .None,
+        status: Status.Paused,
+        written: 10u64,
+        speed: .None,
+        order: 9u64,
+    }
+    assert Row.actions(paused)[0] is .Resume
+    assert Row.actions(moving())[0] is .Pause
+    let queued: Row = Row {
+        id: 10u64,
+        name: "waiting.bin",
+        source: "example.org",
+        size: .None,
+        status: Status.Queued,
+        written: 0u64,
+        speed: .None,
+        order: 10u64,
+    }
+    let waiting: Vec<Action> = Row.actions(queued)
+    assert waiting.len() == 2u64
+    assert waiting[0] is .CopyLink
+}
+
+test "every action has a label a menu can show and a key a report can name" {
+    let all: Vec<Action> = Vec.new()
+    all.push(Action.Open)
+    all.push(Action.Reveal)
+    all.push(Action.CopyLink)
+    all.push(Action.Pause)
+    all.push(Action.Resume)
+    all.push(Action.Retry)
+    all.push(Action.Remove)
+    for i in 0..all.len() {
+        assert Action.label(all[i]).len > 0u64
+        assert Action.key(all[i]).len > 0u64
+    }
+    assert Action.label(Action.CopyLink) == "Copy Link"
+    assert Action.key(Action.CopyLink) == "copy_link"
+}
+
+test "a status maps to the section it appears in and to the rank it sorts by" {
+    assert Status.section(Status.Downloading) is .Downloading
+    assert Status.section(Status.Completed) is .Completed
+    assert Status.rank(Status.Failed) < Status.rank(Status.Downloading)
+    assert Status.rank(Status.Completed) > Status.rank(Status.Queued)
+    assert Status.label(Status.Failed) == "Failed"
+    assert Status.key(Status.Failed) == "failed"
+}
+
+test "a terminal state is one a person must act on before anything else happens" {
+    assert Status.is_terminal(Status.Completed)
+    assert Status.is_terminal(Status.Failed)
+    assert !Status.is_terminal(Status.Downloading)
+    assert !Status.is_terminal(Status.Queued)
+    assert !Status.is_terminal(Status.Paused)
+    assert Row.is_complete(finished())
+    assert !Row.is_complete(moving())
+}
+
+test "every status is drawn with a role, and the two loud ones are not the same role" {
+    assert Status.role(Status.Downloading) is Role.Accent
+    assert Status.role(Status.Completed) is Role.Success
+    assert Status.role(Status.Failed) is Role.Danger
+    assert Status.role(Status.Paused) is Role.Warning
+    assert Status.role(Status.Queued) is Role.TextSecondary
+    assert Status.role(Status.Downloading) != Status.role(Status.Completed)
+    assert Status.role(Status.Downloading) != Status.role(Status.Failed)
+    assert Status.role(Status.Completed) != Status.role(Status.Failed)
+    // A row in flight is red, a finished one is green: the palette, not the caller, decides that.
+    let light: Theme = Theme.light()
+    let moving: Color = Theme.role(light, Status.role(Status.Downloading))
+    let finished: Color = Theme.role(light, Status.role(Status.Completed))
+    assert moving.r > moving.g
+    assert finished.g > finished.r
+}

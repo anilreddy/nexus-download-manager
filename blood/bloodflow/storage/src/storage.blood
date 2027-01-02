@@ -1,0 +1,673 @@
+/// The download-storage contract: a destination, its lifecycle, its failures and the port a writer fills.
+///
+/// Nothing here opens, writes, renames, reads or inspects anything. A session is a value that states
+/// which operations the contract allows next; the transitions below are the reference behaviour a real
+/// implementation must match, and `StorageSink` is the port that implementation will provide.
+namespace bloodflow.storage;
+
+/// What to do when the destination already exists.
+///
+/// The policy is the caller's decision and is never inferred: `Refuse` is what a caller who does not
+/// want to lose a file asks for, and `Replace` is an explicit statement that the existing file may be
+/// overwritten. This phase implements neither — it only makes "I meant to overwrite" representable, so a
+/// later writer cannot choose it silently on the caller's behalf.
+@derive(std.Eq, std.Ord, Copy, Show)
+pub enum OverwritePolicy {
+    /// Fail rather than replace a file that is already there.
+    Refuse,
+    /// Replace a file that is already there.
+    Replace,
+}
+
+/// Stable snake_case text used in diagnostics.
+pub fn OverwritePolicy.as_str(p: OverwritePolicy) -> str {
+    match p {
+        .Refuse => "refuse",
+        .Replace => "replace",
+    }
+}
+
+/// Whether this policy permits replacing an existing file.
+pub fn OverwritePolicy.replaces(p: OverwritePolicy) -> bool {
+    match p {
+        .Refuse => false,
+        .Replace => true,
+    }
+}
+
+/// Where one download would be stored: the destination, the plain file name, and the overwrite policy.
+///
+/// `destination` is Phase 2.4's `bloodflow.http.Destination` unchanged — the same directory and the same
+/// optional requested name the request carries — so there is one destination model, not a storage copy
+/// that could disagree with the request. `filename` is the name a writer would use, already resolved
+/// from the request and the response by [[bloodflow.http.DownloadMetadata.preferred_filename]].
+///
+/// Two names can therefore meet here, and the rule between them is stated rather than inferred: when
+/// the request fixed a name, the target may not use a different one. The target is a claim about a
+/// future file, so it keeps the caller's decision rather than overruling it.
+///
+/// There is no temporary-file field and no partial-file suffix, because the domain has neither: a
+/// download's destination is one path, and inventing `.part` or `.tmp` naming here would be a strategy
+/// this phase cannot test and later phases would have to live with. A target therefore names one file
+/// and nothing else.
+@derive(std.Eq, Show)
+pub struct StorageTarget {
+    /// Where the file goes — the request's own destination, not a copy of its fields.
+    pub destination: bloodflow.http.Destination,
+    /// The plain file name inside that directory.
+    pub filename: str,
+    /// What to do if a file of that name is already there.
+    pub policy: OverwritePolicy,
+}
+
+/// A target for `destination`, `filename` and `policy`, stated as given.
+pub fn StorageTarget.of(
+    move destination: bloodflow.http.Destination,
+    move filename: str,
+    policy: OverwritePolicy,
+) -> StorageTarget {
+    StorageTarget { destination: destination, filename: filename, policy: policy }
+}
+
+/// The target a download's metadata describes, with the file name resolved by Phase 2.4's precedence:
+/// the request's fixed name first, the source's suggestion second.
+///
+/// A download that names no file at all cannot be stored, and that is the one thing this resolver
+/// refuses — no name is invented from the URI, the display name or a counter. Whatever the request
+/// fixed is carried across unchanged, so [[StorageTarget.issues]] can still refuse a name the request
+/// stated badly rather than quietly repairing it.
+pub fn StorageTarget.for_metadata(
+    m: bloodflow.http.DownloadMetadata,
+    policy: OverwritePolicy,
+) -> StorageTarget fails { bloodflow.core.EngineError } {
+    let found = bloodflow.http.DownloadMetadata.preferred_filename(m)
+    match found {
+        .None => fail bloodflow.core.EngineError.invalid_argument(
+            "the download states no file name to store",
+        ),
+        .Some(name) => StorageTarget.of(m.request.destination.clone(), name, policy),
+    }
+}
+
+/// Every reason `t` must not be stored at, in a stable order.
+///
+/// The rules are the request contract's and the core name rule's, in that order: `Destination.issues`
+/// — an empty directory, then a stated file name that is not a plain file name — then the target's own
+/// name, which must be a plain file name, then the agreement between the two names when the request
+/// fixed one.
+///
+/// Nothing about a path is parsed, split, joined, expanded or normalised. A directory is text the caller
+/// wrote and it comes back byte for byte; a name is a name, not a path. What "plain file name" means is
+/// `bloodflow.core.is_safe_filename`, the workspace's single cross-platform rule, so a name accepted here is
+/// accepted on Linux, macOS and Windows alike and a name one platform would reinterpret is refused
+/// everywhere. That is the whole of the cross-platform story this phase can state without a filesystem:
+/// separators, drive colons, reserved characters, control bytes, a leading or trailing space or dot,
+/// `.` and `..`, and the reserved device names are all refused, while case sensitivity, symlinks,
+/// permissions and path-length limits are not asserted at all, because asserting them would mean
+/// inspecting a machine.
+pub fn StorageTarget.issues(t: StorageTarget) -> Vec<bloodflow.core.EngineError> {
+    let issues: Vec<bloodflow.core.EngineError> = bloodflow.http.Destination.issues(t.destination)
+    if !bloodflow.core.is_safe_filename(t.filename) {
+        issues.push(bloodflow.core.EngineError.invalid_argument(
+            "the storage file name must be a plain file name",
+        ))
+    }
+    if t.destination.filename is .Some(requested) {
+        if requested != t.filename {
+            issues.push(bloodflow.core.EngineError.invalid_argument(
+                "the storage file name must be the name the request fixed",
+            ))
+        }
+    }
+    issues
+}
+
+/// Refuses `t` with its first issue.
+pub fn StorageTarget.validate(t: StorageTarget) fails { bloodflow.core.EngineError } {
+    let issues = StorageTarget.issues(t)
+    if issues.is_empty() {
+        return
+    }
+    let first: bloodflow.core.EngineError = issues[0u64].clone()
+    fail first
+}
+
+/// Where one destination is in its life.
+///
+/// `NotOpened` and `Opened` are the two states a caller reaches first; `Writing` begins with the first
+/// accepted chunk; `Finalized` is claimed only by [[StorageSession.finalize]]; `Aborted` only by
+/// [[StorageSession.abort]]; `Failed` only by [[StorageSession.fail]], which is how a provider reports a
+/// storage failure. `Finalized`, `Aborted` and `Failed` are terminal: no chunk is accepted after any of
+/// them, and nothing leaves them.
+@derive(std.Eq, std.Ord, Copy, Show)
+pub enum StorageState {
+    /// The destination is described but nothing has been opened for it.
+    NotOpened,
+    /// The destination is accepted and ready for bytes.
+    Opened,
+    /// At least one chunk has been accepted.
+    Writing,
+    /// The download is finished.
+    Finalized,
+    /// The download was abandoned.
+    Aborted,
+    /// Storage failed; the session carries the failure.
+    Failed,
+}
+
+/// Stable snake_case text used in diagnostics.
+pub fn StorageState.as_str(s: StorageState) -> str {
+    match s {
+        .NotOpened => "not_opened",
+        .Opened => "opened",
+        .Writing => "writing",
+        .Finalized => "finalized",
+        .Aborted => "aborted",
+        .Failed => "failed",
+    }
+}
+
+/// Whether the destination is open for bytes — `Opened` or `Writing`, and nothing else.
+pub fn StorageState.accepts_writes(s: StorageState) -> bool {
+    match s {
+        .NotOpened => false,
+        .Opened => true,
+        .Writing => true,
+        .Finalized => false,
+        .Aborted => false,
+        .Failed => false,
+    }
+}
+
+/// Whether this state can still change: `Finalized`, `Aborted` and `Failed` cannot.
+pub fn StorageState.is_terminal(s: StorageState) -> bool {
+    match s {
+        .NotOpened => false,
+        .Opened => false,
+        .Writing => false,
+        .Finalized => true,
+        .Aborted => true,
+        .Failed => true,
+    }
+}
+
+/// What one storage attempt did.
+///
+/// Six categories are storage's own — a destination that cannot be stored at, a permission failure, a
+/// full disk, a write that failed, a finalization that failed, and success — and `Refused` is the
+/// seventh, for an operation that never reached storage at all: a lifecycle it is not allowed in, or a
+/// build with no storage implementation compiled in. Which of those it was is the carried error's own
+/// code (`invalid_state`, `provider_unavailable`, `invalid_argument`), so a caller can branch on the
+/// coarse category and report on the exact cause.
+@derive(std.Eq, std.Ord, Copy, Show)
+pub enum StorageOutcome {
+    /// The operation was performed.
+    Succeeded,
+    /// The destination cannot be stored at.
+    InvalidDestination,
+    /// The platform refused permission.
+    PermissionDenied,
+    /// There is no room for the bytes.
+    InsufficientSpace,
+    /// Writing the bytes failed.
+    WriteFailed,
+    /// Finishing the file failed.
+    FinalizeFailed,
+    /// Nothing was attempted: the lifecycle or the build does not allow it.
+    Refused,
+}
+
+/// Stable snake_case text used in diagnostics and in the result's own code field.
+pub fn StorageOutcome.as_str(o: StorageOutcome) -> str {
+    match o {
+        .Succeeded => "succeeded",
+        .InvalidDestination => "invalid_destination",
+        .PermissionDenied => "permission_denied",
+        .InsufficientSpace => "insufficient_space",
+        .WriteFailed => "write_failed",
+        .FinalizeFailed => "finalize_failed",
+        .Refused => "refused",
+    }
+}
+
+/// Whether this outcome performed what was asked.
+pub fn StorageOutcome.is_success(o: StorageOutcome) -> bool {
+    match o {
+        .Succeeded => true,
+        .InvalidDestination => false,
+        .PermissionDenied => false,
+        .InsufficientSpace => false,
+        .WriteFailed => false,
+        .FinalizeFailed => false,
+        .Refused => false,
+    }
+}
+
+/// The answer to one storage attempt.
+///
+/// The shape is Phase 2.16's `CommandResult`, Phase 2.26's `FetchResult` and Phase 2.27's `ChunkResult`:
+/// an outcome beside the code it reports, a message that cannot disagree with the error it carries, the
+/// session **after** the attempt — unchanged whenever the attempt was refused — and the error exactly
+/// when something was refused.
+@derive(std.Eq, Show)
+pub struct StorageResult {
+    /// What happened.
+    pub outcome: StorageOutcome,
+    /// `StorageOutcome.as_str()` of [[StorageResult.outcome]].
+    pub code: str,
+    /// One line a caller may log; the error's own message when there is one.
+    pub message: str,
+    /// The session after the attempt.
+    pub session: StorageSession,
+    /// The failure that refused the attempt, exactly when it was refused.
+    pub error: Option<bloodflow.core.EngineError> = .None,
+}
+
+/// An attempt that was performed: `session` is the state it produced.
+pub fn StorageResult.succeeded(
+    move session: StorageSession,
+    message: str,
+) -> StorageResult {
+    StorageResult {
+        outcome: .Succeeded,
+        code: StorageOutcome.as_str(.Succeeded),
+        message: message.clone(),
+        session: session,
+        error: .None,
+    }
+}
+
+/// An attempt that was refused: `session` is unchanged, and `error` is the value that refused it.
+pub fn StorageResult.refused(
+    move session: StorageSession,
+    outcome: StorageOutcome,
+    error: bloodflow.core.EngineError,
+) -> StorageResult {
+    StorageResult {
+        outcome: outcome,
+        code: StorageOutcome.as_str(outcome),
+        message: error.message.clone(),
+        session: session,
+        error: .Some(error.clone()),
+    }
+}
+
+/// Everything wrong with this answer, in a stable order.
+///
+/// The rules are the pairing, not the storage: the code must name the outcome, the message must be
+/// present, a refused answer must carry the error whose message it reports and no other, a succeeded
+/// answer must carry no error at all, and a succeeded answer must never carry a failed session — a
+/// build that cannot store anything cannot report that it did.
+pub fn StorageResult.issues(r: StorageResult) -> Vec<bloodflow.core.EngineError> {
+    let issues: Vec<bloodflow.core.EngineError> = Vec.new()
+    if r.code != StorageOutcome.as_str(r.outcome) {
+        issues.push(bloodflow.core.EngineError.invalid_state(
+            "a storage result must report the code of its outcome",
+        ))
+    }
+    if r.message.len() == 0u64 {
+        issues.push(bloodflow.core.EngineError.invalid_argument(
+            "a storage result must carry a message",
+        ))
+    }
+    match r.outcome {
+        .Succeeded => {
+            match r.error {
+                .Some(_) => issues.push(bloodflow.core.EngineError.invalid_state(
+                    "a succeeded storage result must not carry an error",
+                )),
+                .None => (),
+            }
+            if r.session.state is .Failed {
+                issues.push(bloodflow.core.EngineError.invalid_state(
+                    "a succeeded storage result must not carry a failed session",
+                ))
+            }
+        }
+        .InvalidDestination => refusal_paired(mut issues, r),
+        .PermissionDenied => refusal_paired(mut issues, r),
+        .InsufficientSpace => refusal_paired(mut issues, r),
+        .WriteFailed => refusal_paired(mut issues, r),
+        .FinalizeFailed => refusal_paired(mut issues, r),
+        .Refused => refusal_paired(mut issues, r),
+    }
+    issues
+}
+
+/// The pairing every refused category shares: a carried error, and a message that is that error's message.
+priv fn refusal_paired(mut issues: Vec<bloodflow.core.EngineError>, r: StorageResult) {
+    match r.error {
+        .None => issues.push(bloodflow.core.EngineError.invalid_state(
+            "a refused storage result must carry the error that refused it",
+        )),
+        .Some(held) => {
+            if r.message != held.message {
+                issues.push(bloodflow.core.EngineError.invalid_state(
+                    "a refused storage result must report the message of its refusal",
+                ))
+            }
+        }
+    }
+}
+
+/// Whether this answer satisfies [[StorageResult.issues]].
+pub fn StorageResult.is_coherent(r: StorageResult) -> bool {
+    StorageResult.issues(r).is_empty()
+}
+
+/// Refuses `r` with its first issue.
+pub fn StorageResult.validate(r: StorageResult) fails { bloodflow.core.EngineError } {
+    let issues = StorageResult.issues(r)
+    if issues.is_empty() {
+        return
+    }
+    let first: bloodflow.core.EngineError = issues[0u64].clone()
+    fail first
+}
+
+/// One destination and where it is in its life.
+///
+/// The session is the value the contract is asked about: it holds no handle, no file and no buffer, so
+/// copying it, comparing it and handing it back cannot leak a resource that was never acquired. Its
+/// transitions are the reference behaviour: they decide what the contract allows, they answer with a
+/// [[StorageResult]] that carries the session afterwards, and they perform nothing.
+@derive(std.Eq, Show)
+pub struct StorageSession {
+    /// The destination this session is for.
+    pub target: StorageTarget,
+    /// Where it is in its life.
+    pub state: StorageState,
+}
+
+/// A session for `target` that has opened nothing.
+pub fn StorageSession.initial(move target: StorageTarget) -> StorageSession {
+    StorageSession { target: target, state: .NotOpened }
+}
+
+/// Accepts the destination, or reports why it cannot be stored at.
+///
+/// Only `NotOpened` may be opened, so a second `open` — or one after a finalization, an abort or a
+/// failure — is `refused` with `invalid_state` and leaves the session exactly as it was. The target is
+/// validated first, with the rules [[StorageTarget.issues]] states, and an unusable destination is
+/// `invalid_destination` carrying that rule's own first error: a destination the contract refuses is
+/// never opened and never repaired. Opening claims nothing about a file — nothing is created here.
+pub fn StorageSession.open(session: StorageSession) -> StorageResult {
+    if session.state is .NotOpened {
+        let issues = StorageTarget.issues(session.target)
+        if !issues.is_empty() {
+            let first: bloodflow.core.EngineError = issues[0u64].clone()
+            return StorageResult.refused(session.clone(), .InvalidDestination, first)
+        }
+        let opened = session.enter(.Opened)
+        return StorageResult.succeeded(opened, opened_message())
+    }
+    let refusal = open_refusal(session.state)
+    StorageResult.refused(session.clone(), .Refused, refusal)
+}
+
+/// Accepts one chunk for the destination, or reports why not.
+///
+/// Order, fixed: the lifecycle first — a chunk is writable only from `Opened` or `Writing`, so
+/// `NotOpened`, `Finalized`, `Aborted` and `Failed` are all `refused` with `invalid_state` — then the
+/// chunk itself, through Phase 2.27's `BodyChunk.issues`, so an empty or oversized chunk is
+/// `write_failed` carrying the byte model's own `invalid_argument` rather than a storage rule invented
+/// here. The first accepted chunk moves `Opened` to `Writing`; the session is then `Writing` for the rest
+/// of the transfer. No byte is stored by this contract.
+pub fn StorageSession.write(
+    session: StorageSession,
+    chunk: bloodflow.transport.BodyChunk,
+) -> StorageResult {
+    if !StorageState.accepts_writes(session.state) {
+        let refusal = write_refusal(session.state)
+        return StorageResult.refused(session.clone(), .Refused, refusal)
+    }
+    let chunk_issues = bloodflow.transport.BodyChunk.issues(chunk)
+    if !chunk_issues.is_empty() {
+        let first: bloodflow.core.EngineError = chunk_issues[0u64].clone()
+        return StorageResult.refused(session.clone(), .WriteFailed, first)
+    }
+    let writing = session.enter(.Writing)
+    let message = write_message(writing, chunk)
+    StorageResult.succeeded(writing, message)
+}
+
+/// Finishes the destination, or reports why not.
+///
+/// `Writing` finalizes. `Finalized` finalizes again and answers exactly what it answered the first time,
+/// because finishing a finished download is a fact about it, not a second operation. Everything else is
+/// `refused` with `invalid_state`: `NotOpened` because nothing was opened, `Opened` because a destination
+/// with no accepted bytes has nothing to finish, `Aborted` because an abandoned download must not become
+/// a file, and `Failed` because a failed destination must never report a successful finalization.
+pub fn StorageSession.finalize(session: StorageSession) -> StorageResult {
+    if session.state is .Finalized {
+        return StorageResult.succeeded(session.clone(), finalized_message())
+    }
+    if session.state is .Writing {
+        let done = session.enter(.Finalized)
+        return StorageResult.succeeded(done, finalized_message())
+    }
+    let refusal = finalize_refusal(session.state)
+    StorageResult.refused(session.clone(), .Refused, refusal)
+}
+
+/// Abandons the destination, or reports why not.
+///
+/// `NotOpened`, `Opened` and `Writing` all become `Aborted`, and an already aborted session answers the
+/// same way again, so a repeated abort is not an error. `Finalized` cannot be aborted — the download is
+/// finished — and `Failed` stays failed: a failure is not undone by declaring the transfer abandoned.
+/// Aborting performs no I/O; it only states that no further chunk will be accepted.
+pub fn StorageSession.abort(session: StorageSession) -> StorageResult {
+    if session.state is .Aborted {
+        return StorageResult.succeeded(session.clone(), aborted_message())
+    }
+    if StorageState.accepts_writes(session.state) || session.state is .NotOpened {
+        let stopped = session.enter(.Aborted)
+        return StorageResult.succeeded(stopped, aborted_message())
+    }
+    let refusal = abort_refusal(session.state)
+    StorageResult.refused(session.clone(), .Refused, refusal)
+}
+
+/// Reports a storage failure: the session becomes `Failed` and `error` is carried unchanged.
+///
+/// This is the one path a provider has for saying that storage itself went wrong — a permission denial,
+/// a full disk, a failed write or a failed finalization — so the category and the message are the
+/// provider's and are never rewritten here. Success cannot be reported through it: a `Succeeded` outcome
+/// is `refused` with `invalid_argument`, because a failure path that can report success is how a caller
+/// ends up believing a file exists.
+pub fn StorageSession.fail(
+    session: StorageSession,
+    outcome: StorageOutcome,
+    error: bloodflow.core.EngineError,
+) -> StorageResult {
+    if outcome is .Succeeded {
+        let refused = bloodflow.core.EngineError.invalid_argument(
+            "a storage failure must report a failure category",
+        )
+        return StorageResult.refused(session.clone(), .Refused, refused)
+    }
+    let failed = session.enter(.Failed)
+    StorageResult.refused(failed, outcome, error)
+}
+
+/// The session with `state`, carrying the same target.
+priv fn StorageSession.enter(session: StorageSession, state: StorageState) -> StorageSession {
+    StorageSession { target: session.target.clone(), state: state }
+}
+
+/// The line a successful open reports.
+priv fn opened_message() -> str {
+    "the destination is accepted for this download; this phase opens no file"
+}
+
+/// The line a finished destination reports.
+priv fn finalized_message() -> str {
+    "the destination is finalized for this download; this phase writes no file"
+}
+
+/// The line an abandoned destination reports.
+priv fn aborted_message() -> str {
+    "the destination is aborted for this download; no chunk is accepted after it"
+}
+
+/// The line an accepted chunk reports.
+priv fn write_message(session: StorageSession, chunk: bloodflow.transport.BodyChunk) -> str {
+    let length = bloodflow.transport.BodyChunk.length(chunk)
+    "the chunk of ${length} bytes is offered to ${session.target.filename}; nothing is written"
+}
+
+/// Why a session in `state` cannot be opened.
+priv fn open_refusal(state: StorageState) -> bloodflow.core.EngineError {
+    match state {
+        .NotOpened => bloodflow.core.EngineError.invalid_state("the destination is not open"),
+        .Opened => bloodflow.core.EngineError.invalid_state(
+            "the destination is already open; open is declared once",
+        ),
+        .Writing => bloodflow.core.EngineError.invalid_state(
+            "the destination is already writing; open is declared once",
+        ),
+        .Finalized => bloodflow.core.EngineError.invalid_state(
+            "the destination is finalized; it cannot be opened again",
+        ),
+        .Aborted => bloodflow.core.EngineError.invalid_state(
+            "the destination is aborted; it cannot be opened again",
+        ),
+        .Failed => bloodflow.core.EngineError.invalid_state(
+            "the destination failed; it cannot be opened again",
+        ),
+    }
+}
+
+/// Why a session in `state` cannot accept a chunk.
+priv fn write_refusal(state: StorageState) -> bloodflow.core.EngineError {
+    match state {
+        .NotOpened => bloodflow.core.EngineError.invalid_state(
+            "the destination is not open; open it before writing a chunk",
+        ),
+        .Opened => bloodflow.core.EngineError.invalid_state("the destination is open"),
+        .Writing => bloodflow.core.EngineError.invalid_state("the destination is writing"),
+        .Finalized => bloodflow.core.EngineError.invalid_state(
+            "the destination is finalized; it accepts no further chunk",
+        ),
+        .Aborted => bloodflow.core.EngineError.invalid_state(
+            "the destination is aborted; it accepts no further chunk",
+        ),
+        .Failed => bloodflow.core.EngineError.invalid_state(
+            "the destination failed; it accepts no further chunk",
+        ),
+    }
+}
+
+/// Why a session in `state` cannot be finalized.
+priv fn finalize_refusal(state: StorageState) -> bloodflow.core.EngineError {
+    match state {
+        .NotOpened => bloodflow.core.EngineError.invalid_state(
+            "the destination is not open; it cannot be finalized",
+        ),
+        .Opened => bloodflow.core.EngineError.invalid_state(
+            "the destination has accepted no bytes; finalize follows a write",
+        ),
+        .Writing => bloodflow.core.EngineError.invalid_state("the destination is writing"),
+        .Finalized => bloodflow.core.EngineError.invalid_state("the destination is finalized"),
+        .Aborted => bloodflow.core.EngineError.invalid_state(
+            "the destination is aborted; an abandoned download cannot be finalized",
+        ),
+        .Failed => bloodflow.core.EngineError.invalid_state(
+            "the destination failed; a failed destination cannot be finalized",
+        ),
+    }
+}
+
+/// Why a session in `state` cannot be aborted.
+priv fn abort_refusal(state: StorageState) -> bloodflow.core.EngineError {
+    match state {
+        .NotOpened => bloodflow.core.EngineError.invalid_state("the destination is not open"),
+        .Opened => bloodflow.core.EngineError.invalid_state("the destination is open"),
+        .Writing => bloodflow.core.EngineError.invalid_state("the destination is writing"),
+        .Finalized => bloodflow.core.EngineError.invalid_state(
+            "the destination is finalized; a finished download cannot be aborted",
+        ),
+        .Aborted => bloodflow.core.EngineError.invalid_state("the destination is aborted"),
+        .Failed => bloodflow.core.EngineError.invalid_state(
+            "the destination failed; a failure is not undone by aborting",
+        ),
+    }
+}
+
+/// The port: what a download-storage implementation has to do.
+///
+/// Blood 0.0.28 has no trait objects; a `service` is the language's polymorphism, the same mechanism
+/// `HttpTransport` and `BodySink` use. The four operations are the whole of what a download needs: open
+/// a destination, offer it a chunk, finish it, or abandon it. Nothing in the signature names a path, a
+/// file handle, a platform or a buffer, so an implementation is free to be a real file on Linux, macOS or
+/// Windows — or, today, nothing at all.
+///
+/// The reference transitions are [[StorageSession]]'s: an implementation must answer with the same
+/// categories and the same states, and must report its own storage failures through
+/// [[StorageSession.fail]] so a failed session can never be finalized.
+pub service StorageSink default StorageSink.Absent {
+    /// Opens the destination for `session`.
+    fn open(session: StorageSession) -> StorageResult
+
+    /// Offers `chunk` to the destination of `session`, in body order.
+    fn write(session: StorageSession, chunk: bloodflow.transport.BodyChunk) -> StorageResult
+
+    /// Finishes the destination of `session`.
+    fn finalize(session: StorageSession) -> StorageResult
+
+    /// Abandons the destination of `session`.
+    fn abort(session: StorageSession) -> StorageResult
+}
+
+/// The storage of a build that contains none.
+///
+/// It is the service default, so a program that provides no sink still compiles, and every operation
+/// that would need a file is refused with `provider_unavailable` instead of being silently accepted:
+/// nothing here claims that a byte was written. The contract's own ordering holds — an unusable
+/// destination, a lifecycle that forbids the operation or a chunk the byte model refuses is reported
+/// first, by the reference transition, because a caller holding a broken session should fix that before
+/// asking why storage is missing.
+///
+/// `abort` is performed rather than refused, because abandoning a destination needs no storage at all:
+/// it is a statement that no further chunk will be accepted, and stating it is honest even in a build
+/// that could never have written one. It holds no state, so two calls answer the same way.
+pub layer StorageSink.Absent: StorageSink {
+    fn open(session: StorageSession) -> StorageResult {
+        let checked = StorageSession.open(session)
+        if checked.outcome is .Succeeded {
+            return StorageResult.refused(session.clone(), .Refused, absent_error())
+        }
+        checked
+    }
+
+    fn write(session: StorageSession, chunk: bloodflow.transport.BodyChunk) -> StorageResult {
+        let checked = StorageSession.write(session, chunk)
+        if checked.outcome is .Succeeded {
+            return StorageResult.refused(session.clone(), .Refused, absent_error())
+        }
+        checked
+    }
+
+    fn finalize(session: StorageSession) -> StorageResult {
+        let checked = StorageSession.finalize(session)
+        if checked.outcome is .Succeeded {
+            return StorageResult.refused(session.clone(), .Refused, absent_error())
+        }
+        checked
+    }
+
+    fn abort(session: StorageSession) -> StorageResult {
+        StorageSession.abort(session)
+    }
+}
+
+/// The failure [[StorageSink.Absent]] reports for an operation that would need a file.
+///
+/// `provider_unavailable` is the category the engine, transport and body contracts already use for "no
+/// implementation is compiled into this build", so a caller needs no new rule to recognise it. It is not
+/// retryable in any useful sense: no amount of asking compiles storage in.
+pub fn absent_error() -> bloodflow.core.EngineError {
+    bloodflow.core.EngineError.provider_unavailable(
+        "no download storage is compiled into this build; this phase defines the contract only",
+    )
+}

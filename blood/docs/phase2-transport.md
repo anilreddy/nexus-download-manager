@@ -1,7 +1,7 @@
 # Phase 2.23 — HTTP transport interface foundation
 
 Phase 2.23 states what a transport is asked and what it answers. It adds one workspace member,
-`nexus.transport`, holding types and rules only. **No transport is implemented**: there is no socket,
+`bloodflow.transport`, holding types and rules only. **No transport is implemented**: there is no socket,
 no TLS session, no HTTP client, no DNS lookup, no redirect, no cookie jar, no proxy, no connection
 pool and no worker. The only layer compiled in refuses every request with `provider_unavailable`.
 
@@ -12,18 +12,18 @@ claims to.
 
 | File | Contents |
 | --- | --- |
-| `blood/nexus/transport/package.blood` | the member: `name: "nexus.transport"`, `caps: []`, `test_caps: []`, deps on `nexus.core` and `nexus.http` |
-| `blood/nexus/transport/src/method.blood` | `HttpMethod` (`Get`, `Head`), `as_str`, `as_http_str`, `parse`, `unsupported` |
-| `blood/nexus/transport/src/header.blood` | `Header`, `Headers`, `Header.issues`, `Headers.issues`, `Headers.find`, `is_token`, `equals_ci`, `has_control_byte` |
-| `blood/nexus/transport/src/status.blood` | `StatusCode`, `MIN/MAX_STATUS_CODE`, `ok`, `issues`, `class_str`, `is_success`, `is_informational`, `allows_body` |
-| `blood/nexus/transport/src/request.blood` | `TransportRequest` (`method`, `protocol`, `source_uri`, `headers`), `of`, `with_header`, `issues`, `validate`, `is_usable` |
-| `blood/nexus/transport/src/response.blood` | `TransportResponse` (`status`, `headers`, `content_length`, `content_type`), `issues`, `validate`, `is_ok`, `is_media_type` |
-| `blood/nexus/transport/src/transport.blood` | `TransportOutcome`, `TransportResult`, its constructors and readers, `HttpTransport` service, `HttpTransport.Absent` layer, `absent_error` |
-| `blood/nexus/transport/src/request_tests.blood` | 12 tests |
-| `blood/nexus/transport/src/response_tests.blood` | 8 tests |
-| `blood/nexus/transport/src/transport_tests.blood` | 8 tests |
-| `blood/nexus/http/src/request.blood` | one extraction: `HttpRequest.uri_issues` is now a public function and `HttpRequest.issues` runs it — no behaviour change |
-| `blood/workspace.blood` | `nexus/transport` added as the eighth member |
+| `blood/bloodflow/transport/package.blood` | the member: `name: "bloodflow.transport"`, `caps: []`, `test_caps: []`, deps on `bloodflow.core` and `bloodflow.http` |
+| `blood/bloodflow/transport/src/method.blood` | `HttpMethod` (`Get`, `Head`), `as_str`, `as_http_str`, `parse`, `unsupported` |
+| `blood/bloodflow/transport/src/header.blood` | `Header`, `Headers`, `Header.issues`, `Headers.issues`, `Headers.find`, `is_token`, `equals_ci`, `has_control_byte` |
+| `blood/bloodflow/transport/src/status.blood` | `StatusCode`, `MIN/MAX_STATUS_CODE`, `ok`, `issues`, `class_str`, `is_success`, `is_informational`, `allows_body` |
+| `blood/bloodflow/transport/src/request.blood` | `TransportRequest` (`method`, `protocol`, `source_uri`, `headers`), `of`, `with_header`, `issues`, `validate`, `is_usable` |
+| `blood/bloodflow/transport/src/response.blood` | `TransportResponse` (`status`, `headers`, `content_length`, `content_type`), `issues`, `validate`, `is_ok`, `is_media_type` |
+| `blood/bloodflow/transport/src/transport.blood` | `TransportOutcome`, `TransportResult`, its constructors and readers, `HttpTransport` service, `HttpTransport.Absent` layer, `absent_error` |
+| `blood/bloodflow/transport/src/request_tests.blood` | 12 tests |
+| `blood/bloodflow/transport/src/response_tests.blood` | 8 tests |
+| `blood/bloodflow/transport/src/transport_tests.blood` | 8 tests |
+| `blood/bloodflow/http/src/request.blood` | one extraction: `HttpRequest.uri_issues` is now a public function and `HttpRequest.issues` runs it — no behaviour change |
+| `blood/workspace.blood` | `bloodflow/transport` added as the eighth member |
 
 28 tests, 3 suites. The workspace ledger moves from 422 tests / 34 suites to **450 tests / 37
 suites**.
@@ -35,7 +35,7 @@ suites**.
 ```blood
 pub struct TransportRequest {
     pub method: HttpMethod,          // Get, Head — a closed set
-    pub protocol: nexus.core.Protocol,  // Http, Https — core's type, not a copy
+    pub protocol: bloodflow.core.Protocol,  // Http, Https — core's type, not a copy
     pub source_uri: str,
     pub headers: Headers,
 }
@@ -68,11 +68,11 @@ pub enum TransportOutcome { Responded, Failed }
 pub struct TransportResult {
     pub outcome: TransportOutcome,
     pub response: Option<TransportResponse> = .None,
-    pub error: Option<nexus.core.EngineError> = .None,
+    pub error: Option<bloodflow.core.EngineError> = .None,
 }
 ```
 
-The shape mirrors `nexus.engine.CommandResult` — an outcome value beside an optional error — because
+The shape mirrors `bloodflow.engine.CommandResult` — an outcome value beside an optional error — because
 the workspace has one convention for answers. Blood 0.0.28 has no payload enum in this codebase to
 copy (`Outcome`, `ErrorCode`, `Protocol`, `State`, `Command` and `IntegrityState` are all unit
 variants), so the two payloads are carried in fields and their exclusivity is *checked* rather than
@@ -110,7 +110,7 @@ use; Phase 2.23 produces only the first two.
 - **GET and HEAD only.** The set is closed, so an unsupported method is unrepresentable; text enters
   through `HttpMethod.parse`, which is exact — `"get"`, `" POST"` and `"POST"` are all refused — and
   `HttpMethod.unsupported` turns such text into an `invalid_argument` that names what was attempted.
-- **HTTP and HTTPS.** The protocol is `nexus.core.Protocol`, so a transport and a download request
+- **HTTP and HTTPS.** The protocol is `bloodflow.core.Protocol`, so a transport and a download request
   cannot disagree about what `https` means. `Protocol.requires_tls` is the existing answer to "does
   this need TLS", and Phase 2.23 neither provides nor claims one.
 - **Status codes are numbers, not a closed enum.** `100..=599` is valid; `0`, `99` and `600` are
@@ -202,7 +202,7 @@ Compiler: `0.0.28` (`#de7e0ab5` linux, `#43475fb3` macOS, `#905363dd` windows), 
 Settled by compiling, in this phase:
 
 - a `pub service` with a struct argument and a struct return, with a `pub layer` implementing it and
-  a `provide { HttpTransport.Absent }` scope supplying it (the pattern `nexus.engine` uses);
+  a `provide { HttpTransport.Absent }` scope supplying it (the pattern `bloodflow.engine` uses);
 - `@derive(std.Eq, Copy, Show)` on a struct with a `u64` field, and `std.Ord` on a unit enum;
 - **no** derive on a struct holding a `Vec` — the compiler's rule, and the reason `Headers` offers
   `len`/`at` instead of `std.Eq`;
@@ -221,9 +221,9 @@ socket or TLS API worth naming.
 
 | Platform | Job | Tests | Result |
 | --- | --- | --- | --- |
-| ubuntu-latest | [Blood foundation · ubuntu-latest](https://github.com/anilreddy/nexus-download-manager/actions/runs/52918901181) | `listed=0 picked=450 executed=450 passed=450 failed=0 skipped=0 refused=0` | `load`, `check`, `lint`, `test`, `bootstrap`, conformance and `build` all passed |
-| windows-latest | [Blood foundation · windows-latest](https://github.com/anilreddy/nexus-download-manager/actions/runs/52918901181) | 450/450 | all passed |
-| macos-latest | [Blood foundation · macos-latest](https://github.com/anilreddy/nexus-download-manager/actions/runs/52918901181) | 450/450 | all passed |
+| ubuntu-latest | [Blood foundation · ubuntu-latest](https://github.com/anilreddy/BloodFlow/actions/runs/52918901181) | `listed=0 picked=450 executed=450 passed=450 failed=0 skipped=0 refused=0` | `load`, `check`, `lint`, `test`, `bootstrap`, conformance and `build` all passed |
+| windows-latest | [Blood foundation · windows-latest](https://github.com/anilreddy/BloodFlow/actions/runs/52918901181) | 450/450 | all passed |
+| macos-latest | [Blood foundation · macos-latest](https://github.com/anilreddy/BloodFlow/actions/runs/52918901181) | 450/450 | all passed |
 
 `blood lint` is clean: no warnings, so no advice to suppress. The two earlier red runs on this
 branch were authoring defects in the new files, both fixed at the root: `mut`-at-call-site and
@@ -243,7 +243,7 @@ helpers, and one mistyped method argument in the ftp test.
 - **`content_length` is duplicated from `headers`.** A transport must keep the two consistent; this
   phase states the number and validates it against the status, but cannot compare it with a header
   list it never folds.
-- **Nothing consumes the contract yet.** `nexus.engine` does not depend on `nexus.transport`: wiring
+- **Nothing consumes the contract yet.** `bloodflow.engine` does not depend on `bloodflow.transport`: wiring
   a provider into the engine is a later phase, and this one deliberately leaves the download domain
   unaware of it.
 - **`TransportResult` is not a payload enum.** The two payloads live in fields with checked

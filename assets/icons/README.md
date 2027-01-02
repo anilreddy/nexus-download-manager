@@ -4,7 +4,7 @@ The identity is a droplet and a flow chevron: a crimson tile, a white droplet, a
 pointing the direction a download moves. The tile is the application-icon treatment; the same droplet
 without the tile is the mark.
 
-The colours come from the Blood palette in `blood/nexus/ui/src/theme.blood`: `accent` `#D92D3E`,
+The colours come from the Blood palette in `blood/bloodflow/ui/src/theme.blood`: `accent` `#D92D3E`,
 `accent_pressed` `#A91F35`, and the dark-surface focus red `#F04452`. Their measured contrast is in
 `blood/docs/phase2-theme-blood-palette.md`; nothing here introduces a colour that is not in that table.
 

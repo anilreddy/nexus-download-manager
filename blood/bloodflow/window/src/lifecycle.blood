@@ -1,0 +1,314 @@
+/// The life of one top-level window: the stages it passes through, the signals a host reports, and the
+/// action the host must take for each one.
+///
+/// This is the part of a native window that can be written and tested before a window exists. The host
+/// — whichever platform adapter is underneath — reports what the operating system did; this machine
+/// decides what is now legal, what the host must do next, and what it must refuse. A refused signal is
+/// returned rather than dropped, so an adapter that reports events out of order is caught by its own
+/// tests instead of drawing into a released surface.
+///
+/// The two rules worth stating, because everything else follows from them:
+///
+/// 1. **Only a visible window may be drawn.** `Created` is allocated and not shown, `Closing` is
+///    being released; both refuse to be drawn, and neither is an error.
+/// 2. **A closed window is not reopened.** Reopening is a new `State`, so a stale handle cannot
+///    resurrect a surface the device has already released.
+namespace bloodflow.window;
+
+/// The largest window side this layer accepts, in logical pixels.
+///
+/// A resize is the one signal whose arguments come straight from a window manager, so it is also the
+/// one signal that can arrive with a value no display could produce. It is refused with a reason
+/// instead of being multiplied into an allocation.
+pub const MAX_DIMENSION: u64 = 16384u64;
+
+/// The display scales accepted, in thousandths: half to four times.
+pub const MIN_SCALE_PERMILLE: u64 = 500u64;
+/// The upper end of the accepted display scales, in thousandths.
+pub const MAX_SCALE_PERMILLE: u64 = 4000u64;
+
+/// What a window is doing.
+@derive(std.Eq, Copy, Show)
+pub enum Stage {
+    /// No window has been requested.
+    Absent,
+    /// The host allocated a window. It is not visible and must not be drawn.
+    Created,
+    /// It is visible and may be drawn, whether or not it holds the focus.
+    Shown,
+    /// Visible, focused, and receiving keys.
+    Focused,
+    /// Visible, but another window holds the focus, so the keys are not ours.
+    Inactive,
+    /// A close was accepted: resources are being released and nothing may be drawn.
+    Closing,
+    /// Released. Nothing may draw, and reopening means starting again.
+    Closed,
+}
+
+/// The name a stage is reported under.
+pub fn Stage.key(s: Stage) -> str {
+    match s {
+        .Absent => "absent",
+        .Created => "created",
+        .Shown => "shown",
+        .Focused => "focused",
+        .Inactive => "inactive",
+        .Closing => "closing",
+        .Closed => "closed",
+    }
+}
+
+/// Something the operating system did to the window, as the platform adapter reports it.
+@derive(std.Eq, Copy, Show)
+pub enum Signal {
+    /// The window object was allocated.
+    Create,
+    /// The window became visible.
+    Show,
+    /// The window changed size, in logical pixels.
+    Resize { width: u64, height: u64 },
+    /// The display's scale changed, in thousandths: the window moved between monitors.
+    Scale { permille: u64 },
+    /// The window took the keyboard focus.
+    FocusGained,
+    /// The keyboard focus moved to another window.
+    FocusLost,
+    /// The user asked to close the window.
+    CloseRequested,
+    /// The operating system released the window.
+    Destroyed,
+}
+
+/// What the host must do after a signal.
+pub enum Action {
+    /// Nothing: the signal was legal and changed nothing the host can see.
+    Idle,
+    /// Draw the next frame.
+    Redraw,
+    /// Release surface and device resources, deepest first.
+    Release,
+    /// The signal was not legal in this stage. The reason is reported, not swallowed.
+    Refused { reason: str },
+}
+
+/// How an action is reported, for a trace and for a test.
+pub fn Action.describe(a: Action) -> str {
+    match a {
+        .Idle => "idle",
+        .Redraw => "redraw",
+        .Release => "release",
+        .Refused { reason } => "refused: ${reason}",
+    }
+}
+
+/// A window's life so far: its stage, its size, the display's scale and how many releases it has had.
+@derive(std.Eq, Copy, Show)
+pub struct State {
+    pub stage: Stage,
+    /// The window's width in logical pixels, or zero before it has been sized.
+    pub width: u64,
+    /// The window's height in logical pixels, or zero before it has been sized.
+    pub height: u64,
+    /// The display scale in thousandths.
+    pub scale: u64,
+    /// How many times the host has been told to release, so a double release is visible.
+    pub releases: u64,
+}
+
+/// A state and the action the host must take to reach it.
+pub struct Step {
+    pub state: State,
+    pub action: Action,
+}
+
+/// A window that has not been created: no size, nominal scale, nothing released.
+pub fn State.start() -> State {
+    State {
+        stage: .Absent,
+        width: 0u64,
+        height: 0u64,
+        scale: 1000u64,
+        releases: 0u64,
+    }
+}
+
+/// Whether the host may draw.
+///
+/// Only a visible window may be drawn. A created window has no surface to draw into yet, and a closing
+/// one is being released, so both answer no — which is a correct answer, not a failure.
+pub fn State.can_draw(s: State) -> bool {
+    match s.stage {
+        .Shown => true,
+        .Focused => true,
+        .Inactive => true,
+        _ => false,
+    }
+}
+
+/// Whether the window has stopped accepting drawing work: closing, or already closed.
+pub fn State.is_closing(s: State) -> bool {
+    match s.stage {
+        .Closing => true,
+        .Closed => true,
+        _ => false,
+    }
+}
+
+/// Whether the window is gone for good.
+pub fn State.is_closed(s: State) -> bool {
+    s.stage == Stage.Closed
+}
+
+/// Applies one host signal to `s`, returning the new state and what the host must do.
+///
+/// This is the whole platform-independent half of a window event loop: an adapter calls it once per
+/// operating-system event and obeys the action it gets back.
+pub fn apply(s: State, signal: Signal) -> Step {
+    match signal {
+        .Create => create(s),
+        .Show => show(s),
+        .Resize { width, height } => resize(s, width, height),
+        .Scale { permille } => rescale(s, permille),
+        .FocusGained => focus_gained(s),
+        .FocusLost => focus_lost(s),
+        .CloseRequested => close_requested(s),
+        .Destroyed => destroyed(s),
+    }
+}
+
+/// Reports a signal as refused, leaving the state exactly as it was.
+priv fn refused(s: State, reason: str) -> Step {
+    Step { state: s, action: Action.Refused { reason: reason.clone() } }
+}
+
+/// The same window in another stage, with everything else carried over.
+priv fn restaged(s: State, stage: Stage) -> State {
+    State {
+        stage: stage,
+        width: s.width,
+        height: s.height,
+        scale: s.scale,
+        releases: s.releases,
+    }
+}
+
+/// The same window, resized.
+priv fn resized(s: State, width: u64, height: u64) -> State {
+    State { stage: s.stage, width: width, height: height, scale: s.scale, releases: s.releases }
+}
+
+/// The same window, on a display with another scale.
+priv fn rescaled(s: State, permille: u64) -> State {
+    State {
+        stage: s.stage,
+        width: s.width,
+        height: s.height,
+        scale: permille,
+        releases: s.releases,
+    }
+}
+
+/// The same window, beginning to close, with the release counted.
+priv fn closing(s: State) -> State {
+    State {
+        stage: .Closing,
+        width: s.width,
+        height: s.height,
+        scale: s.scale,
+        releases: s.releases + 1u64,
+    }
+}
+
+/// Allocating the window is the only legal move from `Absent`, and it draws nothing: there is no
+/// surface to draw into until the window is shown.
+priv fn create(s: State) -> Step {
+    match s.stage {
+        .Absent => Step { state: restaged(s, .Created), action: Action.Idle },
+        _ => refused(s, "a window cannot be created from ${Stage.key(s.stage)}"),
+    }
+}
+
+/// Showing the window is what first justifies a frame.
+priv fn show(s: State) -> Step {
+    match s.stage {
+        .Created => Step { state: restaged(s, .Shown), action: Action.Redraw },
+        .Shown => Step { state: s, action: Action.Idle },
+        _ => refused(s, "a window cannot be shown from ${Stage.key(s.stage)}"),
+    }
+}
+
+/// A resize is refused before it can be multiplied into an allocation, and it only draws once the
+/// window is visible: resizing a created window changes the size a later `Show` will draw at.
+priv fn resize(s: State, width: u64, height: u64) -> Step {
+    if width == 0u64 || height == 0u64 {
+        return refused(s, "a window with no area cannot be drawn")
+    }
+    if width > MAX_DIMENSION || height > MAX_DIMENSION {
+        return refused(s, "a window larger than ${MAX_DIMENSION} px is not a display size")
+    }
+    match s.stage {
+        .Created => Step { state: resized(s, width, height), action: Action.Idle },
+        .Shown => Step { state: resized(s, width, height), action: Action.Redraw },
+        .Focused => Step { state: resized(s, width, height), action: Action.Redraw },
+        .Inactive => Step { state: resized(s, width, height), action: Action.Redraw },
+        _ => refused(s, "a window cannot be resized from ${Stage.key(s.stage)}"),
+    }
+}
+
+/// A display scale outside the accepted range is refused; inside it, the frame is drawn again because
+/// every logical pixel now covers a different number of physical ones.
+priv fn rescale(s: State, permille: u64) -> Step {
+    if permille < MIN_SCALE_PERMILLE || permille > MAX_SCALE_PERMILLE {
+        return refused(s, "a display scale of ${permille} per mille is outside 0.5x to 4x")
+    }
+    match s.stage {
+        .Created => Step { state: rescaled(s, permille), action: Action.Idle },
+        .Shown => Step { state: rescaled(s, permille), action: Action.Redraw },
+        .Focused => Step { state: rescaled(s, permille), action: Action.Redraw },
+        .Inactive => Step { state: rescaled(s, permille), action: Action.Redraw },
+        _ => refused(s, "the display scale cannot change from ${Stage.key(s.stage)}"),
+    }
+}
+
+/// Taking the focus on a window that is already focused changes nothing.
+priv fn focus_gained(s: State) -> Step {
+    match s.stage {
+        .Shown => Step { state: restaged(s, .Focused), action: Action.Redraw },
+        .Inactive => Step { state: restaged(s, .Focused), action: Action.Redraw },
+        .Focused => Step { state: s, action: Action.Idle },
+        _ => refused(s, "focus cannot be taken from ${Stage.key(s.stage)}"),
+    }
+}
+
+/// Losing the focus makes the window inactive rather than hidden: it is still drawn, it no longer
+/// receives keys.
+priv fn focus_lost(s: State) -> Step {
+    match s.stage {
+        .Focused => Step { state: restaged(s, .Inactive), action: Action.Redraw },
+        .Shown => Step { state: s, action: Action.Idle },
+        .Inactive => Step { state: s, action: Action.Idle },
+        _ => refused(s, "focus cannot be lost from ${Stage.key(s.stage)}"),
+    }
+}
+
+/// A close request releases, once. A second request is refused rather than releasing twice.
+priv fn close_requested(s: State) -> Step {
+    match s.stage {
+        .Created => Step { state: closing(s), action: Action.Release },
+        .Shown => Step { state: closing(s), action: Action.Release },
+        .Focused => Step { state: closing(s), action: Action.Release },
+        .Inactive => Step { state: closing(s), action: Action.Release },
+        .Closing => refused(s, "the window is already closing"),
+        .Absent => refused(s, "there is no window to close"),
+        .Closed => refused(s, "the window is already closed"),
+    }
+}
+
+/// Destruction finishes a close that was already accepted; it cannot start one.
+priv fn destroyed(s: State) -> Step {
+    match s.stage {
+        .Closing => Step { state: restaged(s, .Closed), action: Action.Idle },
+        _ => refused(s, "there is no closing window to destroy"),
+    }
+}

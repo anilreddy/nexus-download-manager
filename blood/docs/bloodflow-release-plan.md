@@ -76,24 +76,25 @@ Until the closed gates are open, **no release is created** — not a draft, not 
 
 - It will not claim TLS, HTTPS, BitTorrent, animations, or a screenshot it does not have.
 - It will state the local-only data model: no telemetry, downloads stay on the device.
-- It will link the compatibility promise: `NEXUS_DATA_DIR`, `<data dir>/NEXUS` and `nexus.db` keep
-  their names, so a person's existing data directory keeps working
-  ([branding record](phase2-branding-bloodflow.md)).
+- It will link the compatibility promise: `<data dir>/NEXUS` and `nexus.db` keep their names, and the
+  `NEXUS_*` variables are still read beside their `BLOODFLOW_*` spellings, so a person's existing data
+  directory and shell profile keep working
+  ([identity record](bloodflow-identity.md)).
 
 ## 6. People on a NEXUS beta
 
 Their installation checks for updates by asset name, and the releases that carried those assets are
 gone. **An installed NEXUS beta will not update itself to BloodFlow.** It has to be replaced by hand,
-once a BloodFlow build exists; its data directory and `nexus.db` are where BloodFlow will look for
+once a BloodFlow build exists; its data directory and `bloodflow.db` are where BloodFlow will look for
 them, so nothing needs to be exported first. This is a consequence of withdrawing the old identity
 rather than leaving it downloadable, and it is recorded here because a release note that omits it
 would be misleading.
 
 ## 7. Naming inside the build
 
-The Blood packages are still `nexus.core`, `nexus.download`, `nexus.app` and so on, and the program
-root is `nexus.app.main`. Those are *build-graph identifiers*, not product strings: renaming them
+The Blood packages are still `bloodflow.core`, `bloodflow.download`, `bloodflow.app` and so on, and the program
+root is `bloodflow.app.main`. Those are *build-graph identifiers*, not product strings: renaming them
 touches seventeen package manifests and every import for no user-visible benefit. The product-facing
-names are BloodFlow (`nexus.ui.product`, and the strings listed in the branding record); the package
+names are BloodFlow (`bloodflow.ui.product`, and the strings listed in the branding record); the package
 prefixes move only if the Blood toolchain gains an aliasing mechanism worth the churn, and that is a
 separate decision with its own tests.

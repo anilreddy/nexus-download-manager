@@ -1,0 +1,275 @@
+/// Two palettes and the one way a component is allowed to ask for a colour.
+///
+/// A component never names a hex value. It names a [[Role]] — the job a colour does — and the theme
+/// answers with the colour that does that job in the appearance that is in force. That indirection is
+/// what makes a dark theme possible at all: if a list row hard-codes the colour of its divider,
+/// there is no second theme, only a second program.
+namespace bloodflow.ui;
+
+/// What the interface looks like: light or dark. There is no third appearance; a high-contrast or
+/// tinted variant would be another theme value, not another enum case.
+@derive(std.Eq, Copy, Show)
+pub enum Appearance {
+    /// Dark text on light surfaces.
+    Light,
+    /// Light text on dark surfaces.
+    Dark,
+}
+
+/// What the person asked for, which is not always what they get: `System` follows the desktop.
+@derive(std.Eq, Copy, Show)
+pub enum Preference {
+    /// Always light.
+    Light,
+    /// Always dark.
+    Dark,
+    /// Whatever the desktop is doing.
+    System,
+}
+
+/// The appearance `p` resolves to, given whether the desktop is currently dark.
+///
+/// `System` is not a third theme: it is a rule that reads the host once and answers one of the two.
+pub fn Preference.resolve(p: Preference, system_is_dark: bool) -> Appearance {
+    match p {
+        .Light => Appearance.Light,
+        .Dark => Appearance.Dark,
+        .System => if system_is_dark { Appearance.Dark } else { Appearance.Light },
+    }
+}
+
+/// The job a colour does. A component asks for a job, never for a value.
+@derive(std.Eq, Copy, Show)
+pub enum Role {
+    /// The window background, behind everything.
+    Canvas,
+    /// A panel that sits on the canvas: the sidebar, the list's own background.
+    Surface,
+    /// A surface that is lifted off another: a hovered row, a menu, a dialog.
+    SurfaceRaised,
+    /// The hairline between two regions.
+    Border,
+    /// The border that has to be seen: a focused field, a selected row's edge.
+    BorderStrong,
+    /// Primary text: file names, section titles.
+    TextPrimary,
+    /// Secondary text: source hosts, sizes, counts.
+    TextSecondary,
+    /// Tertiary text: captions, disabled labels.
+    TextTertiary,
+    /// The one accent: the primary action, the selected section, a live progress bar.
+    Accent,
+    /// Text and icons drawn on the accent colour.
+    AccentText,
+    /// The accent one step further from the surface: what a pointer resting on the control shows.
+    AccentHover,
+    /// The accent one step further still, and the deepest crimson: what a pressed control shows.
+    AccentPressed,
+    /// The accent drained to a wash: the background of a selected navigation row, and nothing else.
+    AccentTint,
+    /// A download that finished.
+    Success,
+    /// A download that is paused, or a warning that is not yet a failure.
+    Warning,
+    /// A download that failed.
+    Danger,
+    /// The ring drawn around whatever holds keyboard focus.
+    Focus,
+}
+
+/// Every role, in the order a documentation table lists them. A test walks this list, which is how a
+/// palette can be checked exhaustively rather than by the three colours someone remembered.
+pub fn Role.every() -> Vec<Role> {
+    let all: Vec<Role> = Vec.new()
+    all.push(Role.Canvas)
+    all.push(Role.Surface)
+    all.push(Role.SurfaceRaised)
+    all.push(Role.Border)
+    all.push(Role.BorderStrong)
+    all.push(Role.TextPrimary)
+    all.push(Role.TextSecondary)
+    all.push(Role.TextTertiary)
+    all.push(Role.Accent)
+    all.push(Role.AccentText)
+    all.push(Role.AccentHover)
+    all.push(Role.AccentPressed)
+    all.push(Role.AccentTint)
+    all.push(Role.Success)
+    all.push(Role.Warning)
+    all.push(Role.Danger)
+    all.push(Role.Focus)
+    all
+}
+
+/// The name a role is stored and reported under.
+pub fn Role.key(r: Role) -> str {
+    match r {
+        .Canvas => "canvas",
+        .Surface => "surface",
+        .SurfaceRaised => "surface_raised",
+        .Border => "border",
+        .BorderStrong => "border_strong",
+        .TextPrimary => "text_primary",
+        .TextSecondary => "text_secondary",
+        .TextTertiary => "text_tertiary",
+        .Accent => "accent",
+        .AccentText => "accent_text",
+        .AccentHover => "accent_hover",
+        .AccentPressed => "accent_pressed",
+        .AccentTint => "accent_tint",
+        .Success => "success",
+        .Warning => "warning",
+        .Danger => "danger",
+        .Focus => "focus",
+    }
+}
+
+/// One resolved palette: every role, exactly once.
+@derive(std.Eq, Copy, Show)
+pub struct Theme {
+    pub appearance: Appearance,
+    pub canvas: Color,
+    pub surface: Color,
+    pub surface_raised: Color,
+    pub border: Color,
+    pub border_strong: Color,
+    pub text_primary: Color,
+    pub text_secondary: Color,
+    pub text_tertiary: Color,
+    pub accent: Color,
+    pub accent_text: Color,
+    pub accent_hover: Color,
+    pub accent_pressed: Color,
+    pub accent_tint: Color,
+    pub success: Color,
+    pub warning: Color,
+    pub danger: Color,
+    pub focus: Color,
+}
+
+/// The colour role `r` has in `t`.
+pub fn Theme.role(t: Theme, r: Role) -> Color {
+    match r {
+        .Canvas => t.canvas,
+        .Surface => t.surface,
+        .SurfaceRaised => t.surface_raised,
+        .Border => t.border,
+        .BorderStrong => t.border_strong,
+        .TextPrimary => t.text_primary,
+        .TextSecondary => t.text_secondary,
+        .TextTertiary => t.text_tertiary,
+        .Accent => t.accent,
+        .AccentText => t.accent_text,
+        .AccentHover => t.accent_hover,
+        .AccentPressed => t.accent_pressed,
+        .AccentTint => t.accent_tint,
+        .Success => t.success,
+        .Warning => t.warning,
+        .Danger => t.danger,
+        .Focus => t.focus,
+    }
+}
+
+/// How many thousandths of brightness a text role must differ from the surface it sits on.
+///
+/// 120/1000 is not a WCAG number and is not presented as one: it is this design's own floor, chosen
+/// so that tertiary text stays legible without a contrast ratio being claimed. It is checked, which
+/// is the point.
+pub const TEXT_SEPARATION_FLOOR: u64 = 120u64;
+
+/// The floor for the border roles, which are meant to be seen and not to shout: 25/1000.
+pub const BORDER_SEPARATION_FLOOR: u64 = 25u64;
+
+/// The contrast a text role must reach against the surface it is drawn on: 4.5:1, in thousandths.
+///
+/// Separation and contrast are different questions and both are asked. Separation says two colours are
+/// not the same brightness; contrast says text is readable on what is behind it. A palette can pass the
+/// first and fail the second — mid grey on mid grey — which is exactly the mistake this pair of floors
+/// is here to catch.
+pub const TEXT_CONTRAST_FLOOR: u64 = 4500u64;
+
+/// The contrast a non-text mark must reach — a focus ring, a progress bar, a status dot: 3:1.
+pub const MARK_CONTRAST_FLOOR: u64 = 3000u64;
+
+/// The light theme: warm white canvas, white panels, and the Blood red as the one accent.
+///
+/// Every value here was chosen against a number, not a mood: the phase report tabulates the WCAG ratio
+/// of each text role against each surface, and `theme_tests.blood` refuses a palette that drops below
+/// the floors above. Three tokens are deliberately **not** the values a brand sheet would hand over —
+/// secondary text, success and warning — because the sheet's versions measure below 4.5:1 on white and
+/// a download manager draws small text in all three.
+pub fn Theme.light() -> Theme {
+    Theme {
+        appearance: Appearance.Light,
+        canvas: Color.rgb(248u8, 248u8, 250u8),
+        surface: Color.rgb(255u8, 255u8, 255u8),
+        surface_raised: Color.rgb(244u8, 244u8, 248u8),
+        border: Color.rgb(230u8, 230u8, 238u8),
+        border_strong: Color.rgb(211u8, 211u8, 222u8),
+        text_primary: Color.rgb(25u8, 25u8, 31u8),
+        text_secondary: Color.rgb(92u8, 92u8, 104u8),
+        text_tertiary: Color.rgb(133u8, 133u8, 143u8),
+        accent: Color.rgb(217u8, 45u8, 62u8),
+        accent_text: Color.rgb(255u8, 255u8, 255u8),
+        accent_hover: Color.rgb(193u8, 32u8, 47u8),
+        accent_pressed: Color.rgb(169u8, 31u8, 53u8),
+        accent_tint: Color.rgb(252u8, 235u8, 237u8),
+        success: Color.rgb(19u8, 116u8, 72u8),
+        warning: Color.rgb(156u8, 92u8, 19u8),
+        danger: Color.rgb(168u8, 14u8, 40u8),
+        focus: Color.rgb(217u8, 45u8, 62u8),
+    }
+}
+
+/// The dark theme: near-black canvas, charcoal panels, the same Blood red, and a deeper wash under a
+/// selected row.
+///
+/// The accent is the same value as the light theme's on purpose: a brand red that changes with the
+/// appearance is two brands. What changes is everything around it — the surfaces it sits on, the text
+/// that sits on it, and the tint behind a selection.
+pub fn Theme.dark() -> Theme {
+    Theme {
+        appearance: Appearance.Dark,
+        canvas: Color.rgb(16u8, 16u8, 20u8),
+        surface: Color.rgb(25u8, 25u8, 31u8),
+        surface_raised: Color.rgb(34u8, 34u8, 41u8),
+        border: Color.rgb(44u8, 44u8, 53u8),
+        border_strong: Color.rgb(62u8, 62u8, 74u8),
+        text_primary: Color.rgb(245u8, 245u8, 247u8),
+        text_secondary: Color.rgb(163u8, 163u8, 176u8),
+        text_tertiary: Color.rgb(133u8, 133u8, 143u8),
+        accent: Color.rgb(217u8, 45u8, 62u8),
+        accent_text: Color.rgb(255u8, 255u8, 255u8),
+        accent_hover: Color.rgb(193u8, 32u8, 47u8),
+        accent_pressed: Color.rgb(169u8, 31u8, 53u8),
+        accent_tint: Color.rgb(42u8, 26u8, 30u8),
+        success: Color.rgb(61u8, 214u8, 154u8),
+        warning: Color.rgb(245u8, 180u8, 76u8),
+        danger: Color.rgb(255u8, 139u8, 147u8),
+        focus: Color.rgb(240u8, 68u8, 82u8),
+    }
+}
+
+/// The theme `appearance` names.
+pub fn Theme.of(appearance: Appearance) -> Theme {
+    match appearance {
+        .Light => Theme.light(),
+        .Dark => Theme.dark(),
+    }
+}
+
+/// The theme for a preference and a desktop, which is the whole of theme management: one read of the
+/// host, one rule, one palette.
+pub fn Theme.resolve(preference: Preference, system_is_dark: bool) -> Theme {
+    Theme.of(Preference.resolve(preference, system_is_dark))
+}
+
+/// Whether `t` is the light theme.
+pub fn Theme.is_light(t: Theme) -> bool {
+    t.appearance is .Light
+}
+
+/// How far the text role `text` is from the surface `surface` in `t`, in thousandths.
+pub fn Theme.separation(t: Theme, text: Role, surface: Role) -> u64 {
+    Color.separation(Theme.role(t, text), Theme.role(t, surface))
+}

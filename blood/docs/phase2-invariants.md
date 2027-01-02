@@ -1,7 +1,7 @@
 # Phase 2.17 — the central domain invariant check
 
 Phase 2.17 adds one place where the domain's cross-field agreement is asked for: `invariants.blood`,
-in `nexus.http`.
+in `bloodflow.http`.
 
 **It validates and nothing else.** It repairs nothing, executes no command, schedules no download,
 publishes no event, writes no file, opens no socket, reads no clock and touches no database. It is a
@@ -98,7 +98,7 @@ short measurement passes `add` (which runs the field rules) and is caught here.
 
 ## 6. Tests
 
-`nexus/http/src/invariants_tests.blood`, 23 cases:
+`bloodflow/http/src/invariants_tests.blood`, 23 cases:
 
 - a valid **queued**, **downloading**, **paused**, **completed** and **failed** record each report
   nothing, and `validate_invariants` accepts them;

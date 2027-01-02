@@ -3,7 +3,7 @@
 Phase 2.33 was asked for real TLS over the verified TCP layer: a client connection, a handshake,
 encrypted bytes, certificate verification, structured errors and a local server here. What it found
 is that **Blood 0.0.30 cannot supply a TLS implementation this project may safely integrate**, and so
-it shipped none: no `nexus.tls` member, no HTTPS transport, no certificate check, no test, and — the
+it shipped none: no `bloodflow.tls` member, no HTTPS transport, no certificate check, no test, and — the
 part that matters — no placeholder that could later be mistaken for one. The workspace is byte-for-byte
 what Phase 2.32 left behind: twelve members, 615 tests, the same green verdict on Linux, Windows and
 macOS.
@@ -24,7 +24,7 @@ pipeline supports (§3).
   `8f14815` (PR #58 merged). `blood/workspace.blood` pins `toolchain: "0.0.30"`; every runner reported
   `blood 0.0.30` (`#b47e811c` linux, `#29ac5249` windows, `#76630ce8` macos), store vintage
   `#0a10e4f8`. No 0.0.28 or 0.0.29 assumption survives anywhere in this phase.
-- **The layer TLS would sit on.** `nexus.net` (Phase 2.32) — `Endpoint`, the ten-variant `NetError` and
+- **The layer TLS would sit on.** `bloodflow.net` (Phase 2.32) — `Endpoint`, the ten-variant `NetError` and
   the `linear struct Connection` with `open/open_with_timeout/send_all/recv_some/shutdown_write/
   address/close`. It was read, not modified: this phase added no byte to it, and its 23 tests are among
   the 615 that still pass.
@@ -66,7 +66,7 @@ package can be reached. All five ran on `ubuntu-latest`, `windows-latest` and `m
 
 | # | What the probe declared | Result on all three runners |
 | --- | --- | --- |
-| 1 | `Dep { name: "tls", source: .Blood, caps: [.Fs] }` | **refused** — `package.lock: external dependency 'tls' in package 'nexus.tls' needs blood pkg lock`; test verdict `listed=0 picked=0 executed=0 granted=0 refused=1` |
+| 1 | `Dep { name: "tls", source: .Blood, caps: [.Fs] }` | **refused** — `package.lock: external dependency 'tls' in package 'bloodflow.tls' needs blood pkg lock`; test verdict `listed=0 picked=0 executed=0 granted=0 refused=1` |
 | 2 | `Dep { name: "tls", source: .Path { path: "../../vendor/probe-tls" } }` | **refused** — `dependency 'tls' at '../../vendor/probe-tls' does not resolve to a workspace member; declare both packages in a workspace at their common ancestor` |
 | 3 | the same `.Path` edge, plus that directory listed in `workspace.blood` | **green** — `picked=616 executed=616 passed=616 failed=0 refused=0`, i.e. the 615 existing tests plus the probe's one |
 | 4 | all 64 files of `pkg/tls` (2.4 MB) vendored as a member | **refused at `load`** — `vendor/blood-tls/package.blood: dependency 'verify' is not a workspace member; add it to workspace.blood or specify a source (.Blood, .Git, .Path)` |
@@ -92,7 +92,7 @@ debt into our gates.** Probe 4 shows the tree does not even load alone: `tls` de
 member too. Probe 5 shows what membership then costs: `blood test` reports 1,448 tests, of which 832
 belong to the vendored pair, and `blood lint` goes **red** on the vendored sources
 (`advice lint[reverse_pop_drain]`, `lint[manual_for_else]`, `lint[swappable_str_params]` in
-`vendor/blood-verify/{linear,liveness,run,space,model_judge}.blood`) while `nexus/*` stays clean. The
+`vendor/blood-verify/{linear,liveness,run,space,model_judge}.blood`) while `bloodflow/*` stays clean. The
 only ways to green that gate are to fork the vendored code or to weaken the gate — both barred. And a
 green verdict that includes 832 tests of somebody else's crypto no longer means what this project's
 verdicts have meant for thirty-two phases: *our* code passes.
@@ -176,7 +176,7 @@ be unblocked by revisiting it.
 
 ## 7. What this phase deliberately did not do
 
-- **No `nexus.tls` member, no TLS code, no HTTPS transport, no test.** Nothing was written that could
+- **No `bloodflow.tls` member, no TLS code, no HTTPS transport, no test.** Nothing was written that could
   be read as a working TLS layer. There is no `Connection.open_tls`, no `Handshake` wrapper, no
   certificate check, no `Transport` over TLS, and no `tests/` file claiming any of it.
 - **No mock, stub, `Unaudited` wiring or "TODO" layer** — the phase's own rule, and the reason its
@@ -232,7 +232,7 @@ them so they cannot be softened later:
 | `53092251799` | 4 — `pkg/tls` vendored as a member | failure on all three at `load`: `dependency 'verify' is not a workspace member` |
 | `53092606939` | 5 — plus `pkg/verify` as a member | `load`/`check` green, `test` **1,448 passed** on all three, `lint` red on the vendored tree |
 
-Every probe was scaffolding: `blood/vendor/`, `blood/nexus/tls/` and the `workspace.blood` edits that
+Every probe was scaffolding: `blood/vendor/`, `blood/bloodflow/tls/` and the `workspace.blood` edits that
 referenced them were removed before this report was written, and `git diff origin/blood` is empty apart
 from this document and its index entry. The delivered tree is Phase 2.32's, unchanged: twelve members,
 615 tests, green on Linux, Windows and macOS.

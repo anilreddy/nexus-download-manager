@@ -1,0 +1,16 @@
+/// `bloodflow.session`: the application session and everything both programs share.
+///
+/// It is a library member on purpose. A workspace's program roots are the members nothing else
+/// depends on, and only a root may wire host layers, so two programs need two members that depend
+/// on neither; everything they both use — the session, environment configuration, the shared exit
+/// codes and diagnostics, and the deterministic walkthrough — lives here instead.
+Package {
+    name: "bloodflow.session"
+    caps: [.Clock, .Env, .Stdio]
+    test_caps: [.Clock, .Env, .Stdio]
+    deps: [
+        Dep { name: "bloodflow.core", caps: [] }
+        Dep { name: "bloodflow.engine", caps: [] }
+        Dep { name: "bloodflow.runtime", caps: [.Clock, .Stdio] }
+    ]
+}

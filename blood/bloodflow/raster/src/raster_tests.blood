@@ -1,0 +1,234 @@
+/// The reference backend, asserted in pixels.
+///
+/// These are the only claims in this workspace about what a frame *looks like*, and they are claims about
+/// four things only: that the canvas is where a frame starts, that a command covers exactly the pixels it
+/// says it covers, that compositing is the arithmetic it claims to be, and that the file the encoder
+/// writes is structurally a PNG a reader can parse. Nothing here claims a window appeared.
+namespace bloodflow.raster;
+
+/// A four-by-four frame filled edge to edge with one role, for tests that only need a base.
+priv fn swatch(theme: bloodflow.ui.Theme, role: bloodflow.ui.Role) -> Image {
+    let paints: Vec<bloodflow.render.Paint> = Vec.new()
+    bloodflow.render.fill(mut paints, bloodflow.render.Area.of(0u64, 0u64, 4u64, 4u64), 0u64, role)
+    Image.of(paints, theme, 4u64, 4u64)
+}
+
+/// The byte at `index` of a `Bytes`, which is how a test reads the encoder's own output.
+priv fn byte_at(bytes: std.bytes.Bytes, index: u64) -> u64 {
+    bytes.view_of()[index].to_u64()
+}
+
+test "a frame with no commands is exactly the canvas" {
+    let theme: bloodflow.ui.Theme = bloodflow.ui.Theme.light()
+    let paints: Vec<bloodflow.render.Paint> = Vec.new()
+    let img: Image = Image.of(paints, theme, 8u64, 6u64)
+    assert img.width == 8u64
+    assert img.height == 6u64
+    assert stride(8u64) == 25u64
+    assert pixels(8u64, 6u64) == 48u64
+    assert img.scanlines.len() == 6u64 * 25u64
+    assert at(img.scanlines, img.width, 0u64, 0u64) == theme.canvas
+    assert at(img.scanlines, img.width, 7u64, 5u64) == theme.canvas
+}
+
+test "a fill covers every pixel it names and no pixel it does not" {
+    let theme: bloodflow.ui.Theme = bloodflow.ui.Theme.dark()
+    let paints: Vec<bloodflow.render.Paint> = Vec.new()
+    bloodflow.render.fill(mut paints, bloodflow.render.Area.of(2u64, 1u64, 3u64, 2u64), 0u64,
+        bloodflow.ui.Role.Accent)
+    let img: Image = Image.of(paints, theme, 6u64, 4u64)
+    assert at(img.scanlines, img.width, 2u64, 1u64) == theme.accent
+    assert at(img.scanlines, img.width, 4u64, 2u64) == theme.accent
+    assert at(img.scanlines, img.width, 1u64, 1u64) == theme.canvas
+    assert at(img.scanlines, img.width, 2u64, 0u64) == theme.canvas
+    assert at(img.scanlines, img.width, 5u64, 1u64) == theme.canvas
+    assert at(img.scanlines, img.width, 2u64, 3u64) == theme.canvas
+}
+
+test "a rounded corner is a blend of the fill and what is behind it" {
+    let theme: bloodflow.ui.Theme = bloodflow.ui.Theme.light()
+    let paints: Vec<bloodflow.render.Paint> = Vec.new()
+    bloodflow.render.fill(mut paints, bloodflow.render.Area.of(0u64, 0u64, 8u64, 8u64), 6u64,
+        bloodflow.ui.Role.Accent)
+    let img: Image = Image.of(paints, theme, 8u64, 8u64)
+    // The middle is pure accent; the very corner pixel is outside the disc altogether.
+    assert at(img.scanlines, img.width, 4u64, 4u64) == theme.accent
+    assert at(img.scanlines, img.width, 0u64, 0u64) == theme.canvas
+    let blended: u64 = 0u64
+    let x: u64 = 0u64
+    while x < 8u64 {
+        let c: bloodflow.ui.Color = at(img.scanlines, img.width, x, 0u64)
+        if c != theme.accent && c != theme.canvas {
+            blended = blended + 1u64
+        }
+        x = x + 1u64
+    }
+    assert blended > 0u64
+}
+
+test "compositing is integer source-over, rounded once" {
+    let black: bloodflow.ui.Color = bloodflow.ui.Color.rgb(0u8, 0u8, 0u8)
+    let white: bloodflow.ui.Color = bloodflow.ui.Color.rgb(255u8, 255u8, 255u8)
+    assert blend(black, white, 0u64) == black
+    assert blend(black, white, 1000u64) == white
+    assert blend(black, white, 500u64) == bloodflow.ui.Color.rgb(128u8, 128u8, 128u8)
+    assert blend(white, black, 250u64) == bloodflow.ui.Color.rgb(191u8, 191u8, 191u8)
+    assert blend(black, white, 1u64) == bloodflow.ui.Color.rgb(0u8, 0u8, 0u8)
+}
+
+test "a translucent command mixes with what the frame already holds" {
+    let theme: bloodflow.ui.Theme = bloodflow.ui.Theme.light()
+    let paints: Vec<bloodflow.render.Paint> = Vec.new()
+    bloodflow.render.fill(mut paints, bloodflow.render.Area.of(0u64, 0u64, 4u64, 4u64), 0u64,
+        bloodflow.ui.Role.Accent)
+    bloodflow.render.fill_alpha(mut paints, bloodflow.render.Area.of(0u64, 0u64, 4u64, 4u64), 0u64,
+        bloodflow.ui.Role.AccentText, 500u64)
+    let img: Image = Image.of(paints, theme, 4u64, 4u64)
+    let mixed: bloodflow.ui.Color = at(img.scanlines, img.width, 1u64, 1u64)
+    assert mixed != theme.accent
+    assert mixed != theme.accent_text
+    assert mixed == blend(theme.accent, theme.accent_text, 500u64)
+}
+
+test "a clip hides what is drawn after it, and the frame's own clip restores the whole window" {
+    let theme: bloodflow.ui.Theme = bloodflow.ui.Theme.light()
+    let paints: Vec<bloodflow.render.Paint> = Vec.new()
+    bloodflow.render.clip(mut paints, bloodflow.render.Area.of(0u64, 0u64, 2u64, 4u64))
+    bloodflow.render.fill(mut paints, bloodflow.render.Area.of(0u64, 0u64, 4u64, 4u64), 0u64,
+        bloodflow.ui.Role.Success)
+    bloodflow.render.clip(mut paints, bloodflow.render.Area.of(0u64, 0u64, 4u64, 4u64))
+    bloodflow.render.fill(mut paints, bloodflow.render.Area.of(0u64, 0u64, 4u64, 4u64), 0u64,
+        bloodflow.ui.Role.Danger)
+    let img: Image = Image.of(paints, theme, 4u64, 4u64)
+    // The danger fill is drawn last and covers everything, so the clip's effect is checked by colour:
+    // every pixel is danger because the restored clip covers the window.
+    assert at(img.scanlines, img.width, 0u64, 0u64) == theme.danger
+    assert at(img.scanlines, img.width, 3u64, 3u64) == theme.danger
+}
+
+test "a clipped command stops at the clip's edge" {
+    let theme: bloodflow.ui.Theme = bloodflow.ui.Theme.light()
+    let paints: Vec<bloodflow.render.Paint> = Vec.new()
+    bloodflow.render.clip(mut paints, bloodflow.render.Area.of(0u64, 0u64, 2u64, 2u64))
+    bloodflow.render.fill(mut paints, bloodflow.render.Area.of(0u64, 0u64, 4u64, 4u64), 0u64,
+        bloodflow.ui.Role.Success)
+    let img: Image = Image.of(paints, theme, 4u64, 4u64)
+    assert at(img.scanlines, img.width, 1u64, 1u64) == theme.success
+    assert at(img.scanlines, img.width, 3u64, 3u64) == theme.canvas
+}
+
+test "greeked text is a bar in the middle of its run, in the text's colour" {
+    let theme: bloodflow.ui.Theme = bloodflow.ui.Theme.dark()
+    let paints: Vec<bloodflow.render.Paint> = Vec.new()
+    bloodflow.render.text(mut paints, bloodflow.render.Area.of(0u64, 0u64, 60u64, 18u64), .Caption,
+        bloodflow.ui.Role.TextPrimary)
+    let img: Image = Image.of(paints, theme, 60u64, 18u64)
+    assert at(img.scanlines, img.width, 30u64, 9u64) == theme.text_primary
+    assert at(img.scanlines, img.width, 30u64, 0u64) == theme.canvas
+    assert at(img.scanlines, img.width, 30u64, 17u64) == theme.canvas
+}
+
+test "the reference backend renders depth the way the design's flat fallback does" {
+    let theme: bloodflow.ui.Theme = bloodflow.ui.Theme.light()
+    let paints: Vec<bloodflow.render.Paint> = Vec.new()
+    bloodflow.render.shadow(mut paints, bloodflow.render.Area.of(4u64, 4u64, 8u64, 8u64), 6u64,
+        bloodflow.ui.Elevation.Overlay)
+    bloodflow.render.blur(mut paints, bloodflow.render.Area.of(4u64, 4u64, 8u64, 8u64), 16u64)
+    let img: Image = Image.of(paints, theme, 24u64, 24u64)
+    assert at(img.scanlines, img.width, 8u64, 20u64) == theme.canvas
+    assert at(img.scanlines, img.width, 8u64, 8u64) == theme.canvas
+    let layered: Vec<bloodflow.render.Paint> = Vec.new()
+    bloodflow.render.glass(mut layered, bloodflow.render.Area.of(0u64, 0u64, 40u64, 40u64), .Raised,
+        bloodflow.render.Effects.full())
+    let panel: Image = Image.of(layered, theme, 40u64, 40u64)
+    // The border is drawn, so the panel has an edge even with no blur and no shadow behind it: the top
+    // of the panel is the border role, and the face inside it is not the canvas.
+    assert at(panel.scanlines, panel.width, 20u64, 0u64) == theme.border
+    assert at(panel.scanlines, panel.width, 20u64, 20u64) != theme.canvas
+}
+
+test "the same model renders the same bytes twice" {
+    let theme: bloodflow.ui.Theme = bloodflow.ui.Theme.light()
+    let first: Image = swatch(theme, bloodflow.ui.Role.Accent)
+    let second: Image = swatch(theme, bloodflow.ui.Role.Accent)
+    assert at(first.scanlines, first.width, 0u64, 0u64) == at(second.scanlines, second.width, 0u64, 0u64)
+    assert at(first.scanlines, first.width, 3u64, 3u64) == at(second.scanlines, second.width, 3u64, 3u64)
+    assert first.scanlines.len() == second.scanlines.len()
+}
+
+test "the encoder writes the PNG signature, a header matching the image, and IEND" {
+    let theme: bloodflow.ui.Theme = bloodflow.ui.Theme.light()
+    let img: Image = swatch(theme, bloodflow.ui.Role.Surface)
+    let png: std.bytes.Bytes = encode(img)
+    assert byte_at(png, 0u64) == 137u64
+    assert byte_at(png, 1u64) == 80u64
+    assert byte_at(png, 2u64) == 78u64
+    assert byte_at(png, 3u64) == 71u64
+    assert byte_at(png, 4u64) == 13u64
+    assert byte_at(png, 5u64) == 10u64
+    assert byte_at(png, 6u64) == 26u64
+    assert byte_at(png, 7u64) == 10u64
+    // The first chunk is IHDR, thirteen bytes of data, before it: its length, then its name.
+    assert byte_at(png, 8u64) == 0u64
+    assert byte_at(png, 9u64) == 0u64
+    assert byte_at(png, 10u64) == 0u64
+    assert byte_at(png, 11u64) == 13u64
+    assert byte_at(png, 12u64) == 73u64
+    assert byte_at(png, 13u64) == 72u64
+    assert byte_at(png, 14u64) == 68u64
+    assert byte_at(png, 15u64) == 82u64
+    // Width, height, bit depth 8, colour type 2 (truecolour), then three zero bytes.
+    assert byte_at(png, 16u64) == 0u64
+    assert byte_at(png, 17u64) == 0u64
+    assert byte_at(png, 18u64) == 0u64
+    assert byte_at(png, 19u64) == 4u64
+    assert byte_at(png, 20u64) == 0u64
+    assert byte_at(png, 21u64) == 0u64
+    assert byte_at(png, 22u64) == 0u64
+    assert byte_at(png, 23u64) == 4u64
+    assert byte_at(png, 24u64) == 8u64
+    assert byte_at(png, 25u64) == 2u64
+    assert byte_at(png, 26u64) == 0u64
+    assert byte_at(png, 27u64) == 0u64
+    assert byte_at(png, 28u64) == 0u64
+    // The last four bytes are IEND's CRC, and the twelve before them are the chunk itself.
+    let end: u64 = png.len() - 12u64
+    assert byte_at(png, end) == 0u64
+    assert byte_at(png, end + 1u64) == 0u64
+    assert byte_at(png, end + 2u64) == 0u64
+    assert byte_at(png, end + 3u64) == 0u64
+    assert byte_at(png, end + 4u64) == 73u64
+    assert byte_at(png, end + 5u64) == 69u64
+    assert byte_at(png, end + 6u64) == 78u64
+    assert byte_at(png, end + 7u64) == 68u64
+}
+
+test "the deflate stream is a valid zlib header around stored blocks" {
+    let theme: bloodflow.ui.Theme = bloodflow.ui.Theme.light()
+    let paints: Vec<bloodflow.render.Paint> = Vec.new()
+    let img: Image = Image.of(paints, theme, 2u64, 1u64)
+    let stream: std.bytes.Bytes = deflate(img)
+    assert byte_at(stream, 0u64) == 0x78u64
+    assert byte_at(stream, 1u64) == 0x01u64
+    // One stored block: the final bit set, length 1 + 2 * 3 = 7, and its complement.
+    assert byte_at(stream, 2u64) == 1u64
+    assert byte_at(stream, 3u64) == 7u64
+    assert byte_at(stream, 4u64) == 0u64
+    assert byte_at(stream, 5u64) == 248u64
+    assert byte_at(stream, 6u64) == 255u64
+    // The header's own check: the two bytes form a multiple of 31.
+    assert (0x78u64 * 256u64 + 0x01u64) % 31u64 == 0u64
+}
+
+test "the CRC of a known chunk type is the documented value" {
+    // "IEND" with no data is a constant every PNG reader knows: CRC 0xAE426082.
+    assert crc_text("IEND") == 0xAE426082u64
+    assert crc_text("IHDR") != crc_text("IEND")
+}
+
+test "a write reports what it expected against what landed" {
+    assert Written.matches(Written { expected: 9u64, actual: 9u64 })
+    assert !Written.matches(Written { expected: 9u64, actual: 8u64 })
+    assert !Written.matches(Written { expected: 0u64, actual: 0u64 })
+    assert Written.line(Written { expected: 9u64, actual: 9u64 }) == "png bytes=9 expected=9"
+}

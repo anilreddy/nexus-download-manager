@@ -1,0 +1,39 @@
+/// `bloodflow.wire`: real HTTP/1.1 responses — the head parsed, the body streamed.
+///
+/// Phase 2.34. This package is the workspace's second host-capability member, and the first one to
+/// speak a protocol: it sits directly on the Phase 2.32 TCP connection (`bloodflow.net`) and turns the
+/// bytes a server sends into a response head and a body it delivers in bounded pieces. It writes no
+/// request, resolves nothing itself, opens no file, starts no thread and knows nothing about
+/// downloads, storage or the UI.
+///
+/// What is here:
+///
+/// - `Version`, `Status`, `Header`, `Headers` and `Head` — the response head as values: the protocol
+///   version, the status code with its advisory reason phrase, the fields in the order they arrived,
+///   and case-insensitive lookup over them;
+/// - `Framing` — how the bytes after the head end: an empty body, a `Content-Length` body, a chunked
+///   body, or a body that ends when the peer closes. It is decided once, when the head is parsed, so
+///   nothing downstream has to re-read the headers to find out;
+/// - `Limits` — the four bounds a caller sets: head bytes, header count, chunk-size line and total
+///   body bytes, so an oversized head is refused instead of buffered;
+/// - `WireError` — one structured failure per thing the protocol forbids, each keeping the phase it
+///   was found in and the values that made it wrong;
+/// - `Pull` and `ResponseStream` — the streaming body: one call delivers the next piece, the end, or
+///   a failure, always handing the stream back, so a consumer cannot consume it twice or drop it;
+/// - `BodySink` — the service a downstream component implements to receive the head, the chunks in
+///   order, the running total and the end (with an `Absent` default and a `Collect` reference layer).
+///
+/// What is deliberately **not** here: no request serialization, no HTTP/2, no TLS, no redirect, no
+/// range request, no retry, no decompression, no cookie, no proxy, no file, no directory, no thread,
+/// no pool and no download. A response body is never accumulated here: the caller supplies the buffer,
+/// each piece is delivered once, and the only bytes this package holds are the bounded leftovers of
+/// one read.
+///
+/// The package declares one capability — `.Net` — so the compiler, not a code review, guarantees that
+/// this layer cannot touch the filesystem, the clock, the environment or a thread.
+Package {
+    name: "bloodflow.wire"
+    caps: [.Net]
+    test_caps: [.Net]
+    deps: [Dep { name: "bloodflow.net", caps: [.Net] }]
+}

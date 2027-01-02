@@ -37,10 +37,10 @@ Every job, without exception:
 5. `blood check`
 6. `blood lint`
 7. `blood test`
-8. `blood run nexus.app.main`, then asserts `provider=none` and `nexus: stopped` in its output;
-9. `blood run nexus.conformance.main` twice, `diff`ed for byte-identical output, then asserts the event
+8. `blood run bloodflow.app.main`, then asserts `provider=none` and `bloodflow: stopped` in its output;
+9. `blood run bloodflow.conformance.main` twice, `diff`ed for byte-identical output, then asserts the event
    counters and the completed fixture download;
-10. `blood build nexus.app.main`.
+10. `blood build bloodflow.app.main`.
 
 A failing command is captured, annotated with its own diagnostics and tail, and counted; the job fails at
 the end with the number of failed checks. Nothing is skipped, softened or made conditional per platform.
@@ -68,25 +68,25 @@ The `blood/` tree was checked for the failure modes a second and third operating
 | Check | Finding |
 | --- | --- |
 | hardcoded Linux paths | none in code. `"/tmp/nexus"` appears only as a *value* in test fixtures for `Destination.directory` — a string the request contract validates as text; nothing resolves or creates it. |
-| Unix-only commands | none in Blood. The workspace declares no `.Fs`, `.Process` or `.Os` capability; `nexus.http`, `nexus.core` and `nexus.engine` hold no capability at all. |
+| Unix-only commands | none in Blood. The workspace declares no `.Fs`, `.Process` or `.Os` capability; `bloodflow.http`, `bloodflow.core` and `bloodflow.engine` hold no capability at all. |
 | executable assumptions | none; no program shells out, and every entry point is a Blood program root. |
 | case-sensitive file names | no two members differ only by case, and the workspace declares all seven members explicitly. |
 | filesystem operations | none. The packages that hold `.Clock`, `.Env` and `.Stdio` use them for time, environment and console only. |
-| environment variables | `NEXUS_*` are read through the `.Env` capability with documented defaults; CI sets none, so every platform takes the same defaults. |
+| environment variables | `BLOODFLOW_*` are read through the `.Env` capability with documented defaults; CI sets none, so every platform takes the same defaults. |
 | platform-dependent output | the conformance program prints counters and states, not paths, timings or locale-formatted numbers, so its output is comparable across runners. |
 
 No repository code needed changing to make the matrix run.
 
 ## 5. Results
 
-Run [`52911949653`](https://github.com/anilreddy/nexus-download-manager/actions/runs/52911949653) — the
+Run [`52911949653`](https://github.com/anilreddy/BloodFlow/actions/runs/52911949653) — the
 matrix on the commit this phase merged — is green in all three jobs:
 
 | Platform | Job | Verdict |
 | --- | --- | --- |
-| ubuntu-latest | [`163811263330`](https://github.com/anilreddy/nexus-download-manager/actions/runs/52911949653/job/163811263330) | success |
-| windows-latest | [`163811263323`](https://github.com/anilreddy/nexus-download-manager/actions/runs/52911949653/job/163811263323) | success |
-| macos-latest | [`163811262911`](https://github.com/anilreddy/nexus-download-manager/actions/runs/52911949653/job/163811262911) | success |
+| ubuntu-latest | [`163811263330`](https://github.com/anilreddy/BloodFlow/actions/runs/52911949653/job/163811263330) | success |
+| windows-latest | [`163811263323`](https://github.com/anilreddy/BloodFlow/actions/runs/52911949653/job/163811263323) | success |
+| macos-latest | [`163811262911`](https://github.com/anilreddy/BloodFlow/actions/runs/52911949653/job/163811262911) | success |
 
 What the three jobs reported, read from their own annotations rather than from a local machine:
 
@@ -133,7 +133,7 @@ What the release asked to watch for, and why it did not touch this workspace:
 - **AArch64 Clang floor (0.0.30).** Non-Windows AArch64 targets now need upstream Clang 18+ or Apple
   Clang 17+. `macos-latest` satisfies it; Linux runs x86_64, which keeps the Clang 16+ floor.
 
-The bump's own run: [`53078928333`](https://github.com/anilreddy/nexus-download-manager/actions/runs/53078928333),
+The bump's own run: [`53078928333`](https://github.com/anilreddy/BloodFlow/actions/runs/53078928333),
 green on all three jobs, with each job reporting its own compiler banner and test verdict:
 
 | Platform | Compiler | Standard library | Tests |
@@ -142,8 +142,8 @@ green on all three jobs, with each job reporting its own compiler banner and tes
 | windows-latest | `blood 0.0.30 (#29ac5249)` | store vintage `#0a10e4f8` | `picked=582 executed=582 passed=582 failed=0 skipped=0 refused=0` |
 | macos-latest | `blood 0.0.30 (#76630ce8)` | store vintage `#0a10e4f8` | `picked=582 executed=582 passed=582 failed=0 skipped=0 refused=0` |
 
-`load`, `check`, `lint`, `test`, the bootstrap (`provider=none`, `nexus: stopped`), the two
-byte-identical conformance runs and `build nexus.app.main` all passed on every runner, exactly as the
+`load`, `check`, `lint`, `test`, the bootstrap (`provider=none`, `bloodflow: stopped`), the two
+byte-identical conformance runs and `build bloodflow.app.main` all passed on every runner, exactly as the
 matrix did on 0.0.28. No source file, no test and no other workflow changed to obtain it.
 
 ## 5a. Platform-specific issues found and fixed

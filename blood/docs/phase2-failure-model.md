@@ -15,7 +15,7 @@ what Phase 2.10 actually shipped.
 
 | Concern | Where |
 | --- | --- |
-| Categories | `nexus.http.FailureCategory` — seven variants, closed, `Copy`, comparable, `Show` |
+| Categories | `bloodflow.http.FailureCategory` — seven variants, closed, `Copy`, comparable, `Show` |
 | Codes | `FailureCategory.as_str(c)` — the stable snake_case code per category |
 | Context | `DownloadFailure { category, code, description, retryable }` |
 | Canonical constructor | `DownloadFailure.of(category, description)` — code taken from the category |
@@ -23,7 +23,7 @@ what Phase 2.10 actually shipped.
 | Field | `DownloadRecord.failure: Option<DownloadFailure> = .None` |
 | State change | `DownloadCollection.fail(c, id, failure)` |
 
-The failure model is its own type rather than a reuse of `nexus.core.EngineError`. `EngineError` says
+The failure model is its own type rather than a reuse of `bloodflow.core.EngineError`. `EngineError` says
 what a *call* could not do — it carries an `ErrorCode`, which this package already uses for refusals —
 and it answers "why was I refused?". A failure context answers a different question: "why is this
 download dead?", it outlives the call that produced it, and it must be comparable and printable as
@@ -107,7 +107,7 @@ is dead; nothing reads that context to decide anything.
 
 ## 7. Tests
 
-`nexus/http/src/failure_tests.blood`, 14 cases:
+`bloodflow/http/src/failure_tests.blood`, 14 cases:
 
 - all seven categories and all seven codes, checked through both `as_str` and `of`;
 - a valid context: category, code, description, `retryable is .None`, no issues;

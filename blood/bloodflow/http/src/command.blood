@@ -1,0 +1,246 @@
+/// What a caller may ask of a download, as typed data: no handler, no executor, no side effect.
+namespace bloodflow.http;
+
+/// One request to change a download record.
+///
+/// | Brief | Variant | Fields |
+/// | --- | --- | --- |
+/// | `AddDownload` | `Add` | `record` |
+/// | `RemoveDownload` | `Remove` | `id` |
+/// | `PauseDownload` | `Pause` | `id` |
+/// | `ResumeDownload` | `Resume` | `id` |
+/// | `CancelDownload` | `Cancel` | `id` |
+/// | `ChangeDownloadPriority` | `ChangePriority` | `id`, `priority` |
+/// | `MoveDownloadInQueue` | `MoveInQueue` | `id`, `position` |
+/// | `RequestDownloadRetry` | `RequestRetry` | `id`, `policy` |
+///
+/// A command is **data**. Nothing here handles, executes, dispatches or applies one: there is no
+/// handler, no executor, no dispatcher, no queue, no worker and no side effect, and validating a
+/// command cannot touch the collection it is checked against. A caller decides what to do with a
+/// coherent command, and this model's job ends at saying whether it is coherent.
+///
+/// `Add` carries the whole [[DownloadRecord]] because that is what the collection appends, and because
+/// a caller may want to add a record with a non-default priority or in-flight progress. Every other
+/// command carries only the identifier plus the one parameter it needs.
+@derive(std.Eq, Show)
+pub enum DownloadCommand {
+    Add {
+        record: DownloadRecord,
+    },
+    Remove {
+        id: bloodflow.core.TaskId,
+    },
+    Pause {
+        id: bloodflow.core.TaskId,
+    },
+    Resume {
+        id: bloodflow.core.TaskId,
+    },
+    Cancel {
+        id: bloodflow.core.TaskId,
+    },
+    ChangePriority {
+        id: bloodflow.core.TaskId,
+        priority: Priority,
+    },
+    MoveInQueue {
+        id: bloodflow.core.TaskId,
+        position: u64,
+    },
+    RequestRetry {
+        id: bloodflow.core.TaskId,
+        policy: RetryPolicy,
+    },
+}
+
+/// The download this command names, whichever variant it is.
+pub fn DownloadCommand.target(cmd: DownloadCommand) -> bloodflow.core.TaskId {
+    match cmd {
+        DownloadCommand.Add { record } => record.id(),
+        DownloadCommand.Remove { id } => id,
+        DownloadCommand.Pause { id } => id,
+        DownloadCommand.Resume { id } => id,
+        DownloadCommand.Cancel { id } => id,
+        DownloadCommand.ChangePriority { id, .. } => id,
+        DownloadCommand.MoveInQueue { id, .. } => id,
+        DownloadCommand.RequestRetry { id, .. } => id,
+    }
+}
+
+/// `issue` as a list: empty when there is nothing to report.
+priv fn DownloadCommand.reported(
+    move issue: Option<bloodflow.core.EngineError>,
+) -> Vec<bloodflow.core.EngineError> {
+    match issue {
+        .None => {
+            let none: Vec<bloodflow.core.EngineError> = Vec.new()
+            none
+        }
+        .Some(found) => {
+            let one: Vec<bloodflow.core.EngineError> = Vec.new()
+            one.push(found)
+            one
+        }
+    }
+}
+
+/// The refusal for naming a download the collection does not hold, or `None`.
+priv fn DownloadCommand.held_issue(
+    c: DownloadCollection,
+    id: bloodflow.core.TaskId,
+) -> Option<bloodflow.core.EngineError> {
+    if c.contains(id) {
+        return .None
+    }
+    .Some(DownloadCollection.missing_refusal())
+}
+
+/// The refusal for moving `id` to `next`, or `None` when the collection holds it and the lifecycle
+/// table declares the move.
+///
+/// The table is not consulted second-hand: `bloodflow.core.DownloadState.validate_transition` decides, so a
+/// paused download is refused a pause with the same `invalid_state` message a direct call produces, and
+/// eligibility for pause and resume is one rule rather than two.
+priv fn DownloadCommand.move_issue(
+    c: DownloadCollection,
+    id: bloodflow.core.TaskId,
+    next: bloodflow.core.DownloadState,
+) -> Option<bloodflow.core.EngineError> {
+    if !c.contains(id) {
+        return .Some(DownloadCollection.missing_refusal())
+    }
+    let .Some(held) = c.find(id) else { return .Some(DownloadCollection.missing_refusal()) }
+    try {
+        let _ = bloodflow.core.DownloadState.validate_transition(held.state, next)?
+        .None
+    } catch {
+        err => .Some(err),
+    }
+}
+
+/// Every reason an `Add` of `record` is refused: the record's own issues, then a duplicate identifier.
+priv fn DownloadCommand.add_issues(
+    c: DownloadCollection,
+    record: DownloadRecord,
+) -> Vec<bloodflow.core.EngineError> {
+    let issues: Vec<bloodflow.core.EngineError> = Vec.new()
+    for issue in record.issues() {
+        issues.push(issue.clone())
+    }
+    if c.contains(record.id()) {
+        issues.push(DownloadCollection.duplicate_refusal())
+    }
+    issues
+}
+
+/// Every reason a queue move is refused: a missing download, then a position that addresses none.
+///
+/// Both refusals are the collection's own values, and the position rule is the same comparison a move
+/// already makes, so a command and a move cannot disagree about which positions exist.
+priv fn DownloadCommand.move_queue_issues(
+    c: DownloadCollection,
+    id: bloodflow.core.TaskId,
+    position: u64,
+) -> Vec<bloodflow.core.EngineError> {
+    let issues: Vec<bloodflow.core.EngineError> = Vec.new()
+    if !c.contains(id) {
+        issues.push(DownloadCollection.missing_refusal())
+    }
+    if position >= c.count() {
+        issues.push(DownloadCollection.position_refusal())
+    }
+    issues
+}
+
+/// The refusal for a retry request, or `None` when Phase 2.11 would allow one.
+///
+/// The decision is Phase 2.11's, not a second opinion: an invalid policy reports its own
+/// `invalid_argument`, and every other denial reports the decision's stable reason code as an
+/// `invalid_state`, so "the budget is spent" and "this failure will not improve" stay distinguishable.
+priv fn DownloadCommand.retry_issue(
+    c: DownloadCollection,
+    id: bloodflow.core.TaskId,
+    policy: RetryPolicy,
+) -> Option<bloodflow.core.EngineError> {
+    if !c.contains(id) {
+        return .Some(DownloadCollection.missing_refusal())
+    }
+    let unusable = policy.issues()
+    if !unusable.is_empty() {
+        return .Some(unusable[0u64].clone())
+    }
+    let .Some(held) = c.find(id) else { return .Some(DownloadCollection.missing_refusal()) }
+    let decision = RetryPolicy.decide(policy, held)
+    if decision is .Allowed {
+        return .None
+    }
+    .Some(bloodflow.core.EngineError.invalid_state(
+        "a retry is not permitted: ${decision.reason()}",
+    ))
+}
+
+/// The variant-specific reasons `cmd` is refused, in a stable order.
+priv fn DownloadCommand.command_issues(
+    c: DownloadCollection,
+    cmd: DownloadCommand,
+) -> Vec<bloodflow.core.EngineError> {
+    match cmd {
+        DownloadCommand.Add { record } => DownloadCommand.add_issues(c, record),
+        DownloadCommand.Remove { id } => DownloadCommand.reported(DownloadCommand.held_issue(c, id)),
+        DownloadCommand.Pause { id } => {
+            DownloadCommand.reported(DownloadCommand.move_issue(c, id, .Paused))
+        }
+        DownloadCommand.Resume { id } => {
+            DownloadCommand.reported(DownloadCommand.move_issue(c, id, .Downloading))
+        }
+        DownloadCommand.Cancel { id } => {
+            DownloadCommand.reported(DownloadCommand.move_issue(c, id, .Cancelled))
+        }
+        DownloadCommand.ChangePriority { id, .. } => {
+            DownloadCommand.reported(DownloadCommand.held_issue(c, id))
+        }
+        DownloadCommand.MoveInQueue { id, position } => {
+            DownloadCommand.move_queue_issues(c, id, position)
+        }
+        DownloadCommand.RequestRetry { id, policy } => {
+            DownloadCommand.reported(DownloadCommand.retry_issue(c, id, policy))
+        }
+    }
+}
+
+/// Every reason `cmd` may not be applied to `c`, in a stable order: the identifier first, then the
+/// variant's own rules.
+///
+/// The identifier rule is `bloodflow.core.TaskId.is_nil`, the promise the identifier type already makes. A
+/// priority change has no priority rule because [[Priority]] is a closed enum, so an invalid priority
+/// cannot be written down. Nothing here applies the command, and `c` is only read: validation returns a
+/// list, not a collection, so a refused command leaves everything exactly as it was.
+pub fn DownloadCommand.issues(
+    cmd: DownloadCommand,
+    c: DownloadCollection,
+) -> Vec<bloodflow.core.EngineError> {
+    let issues: Vec<bloodflow.core.EngineError> = Vec.new()
+    let id = DownloadCommand.target(cmd)
+    if bloodflow.core.TaskId.is_nil(id) {
+        issues.push(bloodflow.core.EngineError.invalid_argument(
+            "a download command needs a task identifier that is not nil",
+        ))
+    }
+    for issue in DownloadCommand.command_issues(c, cmd) {
+        issues.push(issue.clone())
+    }
+    issues
+}
+
+/// Refuses `cmd` with its first issue.
+pub fn DownloadCommand.validate(
+    cmd: DownloadCommand,
+    c: DownloadCollection,
+) fails { bloodflow.core.EngineError } {
+    let issues = DownloadCommand.issues(cmd, c)
+    if issues.is_empty() {
+        return
+    }
+    let first: bloodflow.core.EngineError = issues[0u64].clone()
+    fail first
+}

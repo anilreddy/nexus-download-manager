@@ -1,6 +1,6 @@
 # Phase 2.13 — the immutable download record snapshot
 
-Phase 2.13 adds `nexus.http.DownloadSnapshot`: a value that holds what one download looked like at the
+Phase 2.13 adds `bloodflow.http.DownloadSnapshot`: a value that holds what one download looked like at the
 moment it was taken — its identifier, metadata, state, measurement, priority, queue position, failure,
 integrity and, when a caller supplies one, its retry budget.
 
@@ -15,11 +15,11 @@ Phase 2.13 actually shipped.
 
 | Field | Type | Source |
 | --- | --- | --- |
-| `id` | `nexus.core.TaskId` | `metadata.task_id` |
+| `id` | `bloodflow.core.TaskId` | `metadata.task_id` |
 | `display_name` | `str` | `metadata.display_name` |
 | `source_uri` | `str` | `metadata.request.source_uri` |
 | `destination` | `Destination` | `metadata.request.destination` — reused, not restated |
-| `state` | `nexus.core.DownloadState` | the record's state |
+| `state` | `bloodflow.core.DownloadState` | the record's state |
 | `received` | `u64` | `progress.received` |
 | `expected_length` | `Option<u64>` | `progress.expected` |
 | `priority` | `Priority` | the record's priority |
@@ -87,7 +87,7 @@ networking, no filesystem operation, no download execution, no external dependen
 
 ## 6. Tests
 
-`nexus/http/src/snapshot_tests.blood`, 12 cases:
+`bloodflow/http/src/snapshot_tests.blood`, 12 cases:
 
 - a queued record: identifier, display name, source URI, destination, `queued` state, zero received,
   stated expected length, `Normal` priority, position `0`, no failure, `not_available` integrity, no

@@ -1,0 +1,153 @@
+/// The product this interface belongs to, in one place.
+///
+/// Every user-visible string that names the product, and every identifier that carries the product's
+/// name into an installer, a desktop entry or a release archive, comes from here. The two lists at the
+/// end of this file are the other half of the point: the names a rename deliberately left readable, and
+/// the reason each one is still read.
+///
+/// The repositories were once called NEXUS. The product-facing names, the packages and the executable
+/// are BloodFlow now. The names that address something already written down — a data directory, a
+/// database file, a variable in someone's shell profile — are still read under their old spelling,
+/// because a data directory that changes its name is a data directory that has lost its contents.
+namespace bloodflow.ui;
+
+/// The full product name, as an installer, a window title and a release page print it.
+pub fn product_name() -> str {
+    "BloodFlow Download Manager"
+}
+
+/// The short name: a window title bar, a tray label, a sidebar header.
+pub fn product_short() -> str {
+    "BloodFlow"
+}
+
+/// The technology identity: who makes this, in three words.
+pub fn product_tagline() -> str {
+    "Powered by Blood"
+}
+
+/// The one-line identity a window's About section shows, given the version the build reported.
+pub fn product_about(version: str) -> str {
+    let out: str = std.text.with_capacity(96u64 + version.len)
+    out.push(product_name())
+    out.push(" ")
+    out.push(version)
+    out.push(" — ")
+    out.push(product_tagline())
+    out
+}
+
+/// The window title: the product name, and nothing else.
+pub fn product_window_title() -> str {
+    product_name()
+}
+
+/// The executable name: what a desktop entry, an archive or a shortcut invokes.
+///
+/// Lowercase, because it is a file name on three filesystems at once, and one word, because a download
+/// manager started from a terminal is typed far more often than it is clicked.
+pub fn product_executable() -> str {
+    "bloodflow"
+}
+
+/// The application identifier a bundle, an installer and a notification use.
+///
+/// Reverse-domain of the repository the build comes from — `io.github.<owner>.<product>` — rather than a
+/// domain nobody bought: an identifier has to be unique and stable, and claiming a domain the project
+/// does not own would be a lie in the one place the operating system trusts it.
+pub fn product_app_id() -> str {
+    "io.github.anilreddy.bloodflow"
+}
+
+/// The prefix of every configuration override, as a person writes it in a shell profile.
+pub fn product_env_prefix() -> str {
+    "BLOODFLOW_"
+}
+
+/// The old prefix, still read when the new one is unset; see [`legacy_identifiers`].
+pub fn product_legacy_env_prefix() -> str {
+    "NEXUS_"
+}
+
+/// The directory name under the platform's application-data location.
+pub fn product_data_dir_name() -> str {
+    "BloodFlow"
+}
+
+/// The database file name inside that directory.
+pub fn product_database_name() -> str {
+    "bloodflow.db"
+}
+
+/// The name of a release archive: `BloodFlow-<version>-<platform>-<arch>.<extension>`.
+///
+/// One spelling for all three platforms, so a download page, a checksum file and an update manifest agree
+/// without a table. The version comes from the build, never from this file.
+pub fn product_artifact_name(
+    version: str,
+    platform: str,
+    arch: str,
+    extension: str,
+) -> str {
+    let out: str = std.text.with_capacity(128u64 + version.len + platform.len + arch.len)
+    out.push(product_short())
+    out.push("-")
+    out.push(version)
+    out.push("-")
+    out.push(platform)
+    out.push("-")
+    out.push(arch)
+    out.push(".")
+    out.push(extension)
+    out
+}
+
+/// One identifier that must keep its old name, and the reason it must.
+///
+/// `identifier` is the name as it is written in the code, the environment or the filesystem;
+/// `reason` says what it addresses and what would break if it were renamed.
+pub struct LegacyIdentifier {
+    pub identifier: str,
+    pub reason: str,
+}
+
+/// Every identifier the rename deliberately left readable.
+///
+/// This list is the compatibility contract of the migration. Each entry is *read* before the new name is
+/// tried and never *written* by this tree; a future release that retires one must ship a migration that
+/// moves the data first — and that is a change to this list, made on purpose, not a side effect of a
+/// find-and-replace.
+pub fn legacy_identifiers() -> Vec<LegacyIdentifier> {
+    let kept: Vec<LegacyIdentifier> = Vec.new()
+    kept.push(LegacyIdentifier {
+        identifier: "NEXUS_DATA_DIR",
+        reason: "points at a person's existing data directory; the first Blood store must read it",
+    })
+    kept.push(LegacyIdentifier {
+        identifier: "NEXUS_DATABASE_PATH",
+        reason: "the environment variable that points at an existing database file",
+    })
+    kept.push(LegacyIdentifier {
+        identifier: "NEXUS_MAX_CONCURRENT_DOWNLOADS and the eight other NEXUS_ overrides",
+        reason: "the settings a shell profile or a service unit already exports",
+    })
+    kept.push(LegacyIdentifier {
+        identifier: "<data dir>/NEXUS and <data dir>/NEXUS/nexus.db",
+        // Written down before anything reads it: the first Blood store must open this path instead
+        // of creating a second, empty data directory beside it.
+        reason: "where the archived application keeps tasks, settings and history",
+    })
+    kept.push(LegacyIdentifier {
+        identifier: "application.name = \"NEXUS\" in an existing configuration file",
+        reason: "a value already written to disk; only the default changes",
+    })
+    kept.push(LegacyIdentifier {
+        identifier: "the archived Rust nexus-* crates and the nexus binary",
+        reason: "the withdrawn implementation's own build graph, kept under the legacy archive",
+    })
+    kept.push(LegacyIdentifier {
+        identifier: "NEXUS-<version>-<platform>.<ext> archived release assets",
+        reason: "the assets the withdrawn Rust releases were published under",
+    })
+    kept
+}

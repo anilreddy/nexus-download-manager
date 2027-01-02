@@ -14,15 +14,15 @@ Phase 2.12 actually shipped.
 
 | Concern | Where |
 | --- | --- |
-| One checksum | `nexus.http.Checksum { algorithm, value }` — both opaque text |
-| Verdict | `nexus.http.IntegrityStatus` — `NotAvailable`, `Pending`, `Verified`, `Mismatch`, `Failed` |
+| One checksum | `bloodflow.http.Checksum { algorithm, value }` — both opaque text |
+| Verdict | `bloodflow.http.IntegrityStatus` — `NotAvailable`, `Pending`, `Verified`, `Mismatch`, `Failed` |
 | The model | `IntegrityMetadata { expected, calculated, status }` |
 | Constructors | `IntegrityMetadata.none()`, `IntegrityMetadata.expecting(checksum)` |
 | Implied verdict | `IntegrityMetadata.decided_status(m)` |
 | Validation | `Checksum.issues` / `.validate`, `IntegrityMetadata.issues` / `.validate` |
 | Field | `DownloadRecord.integrity: IntegrityMetadata = IntegrityMetadata.none()` |
 
-Integrity is a field of the record, not of `nexus.core.Progress`. How far a download has got and
+Integrity is a field of the record, not of `bloodflow.core.Progress`. How far a download has got and
 whether its bytes are what they should be are different questions with different answers, and folding
 them together would let one hide the other.
 
@@ -93,7 +93,7 @@ external dependency. `Verified` means two strings matched; what produced them is
 
 ## 6. Tests
 
-`nexus/http/src/integrity_tests.blood`, 14 cases:
+`bloodflow/http/src/integrity_tests.blood`, 14 cases:
 
 - no checksum at all: `not_available`, no issues, implied `not_available`;
 - an expected checksum alone: `pending`, no issues, implied `pending`, with both the constructor and a

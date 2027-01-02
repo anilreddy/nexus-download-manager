@@ -1,0 +1,160 @@
+/// Environment overrides: defaults, replacement, and a named failure per bad value.
+namespace bloodflow.session;
+
+/// An environment map with one override.
+fn with_override(name: str, value: str) -> std.sys.EnvMap fails { std.Malformed } {
+    let empty = std.sys.EnvMap.empty()
+    empty.set(name, value)?
+}
+
+test "parsing accepts whole decimals and refuses everything else" {
+    assert parse_u64("0") is .Some(0u64)
+    assert parse_u64("1024") is .Some(1_024u64)
+    assert parse_u64("18446744073709551615") == .Some(std.u64.MAX)
+    assert parse_u64("") == .None
+    assert parse_u64("12a") is .None
+    assert parse_u64(" 12") is .None
+    assert parse_u64("-1") is .None
+    // One past `u64.MAX`: the overflow check refuses it instead of wrapping.
+    assert parse_u64("18446744073709551616") is .None
+}
+
+test "a log level is read by its lowercase name" {
+    assert parse_level("trace") == .Some(std.log.Level.Trace)
+    assert parse_level("warn") == .Some(std.log.Level.Warn)
+    assert parse_level("error") == .Some(std.log.Level.Error)
+    assert parse_level("Warn") is .None
+    assert parse_level("verbose") is .None
+}
+
+test "an empty environment keeps every default" {
+    provide { std.sys.Env.Empty } {
+        let config = from_env(bloodflow.core.Config.default())?
+        assert config.downloads.max_concurrent_downloads == 5u64
+        assert config.downloads.max_segments_per_download == 4u64
+        assert config.logging.min_level is .Info
+        assert bloodflow.core.Config.issues(config).is_empty()
+    }
+}
+
+test "an override replaces the value it names and leaves the rest alone" {
+    let environment = with_override(MAX_CONCURRENT_ENV, "9")?
+    provide { std.sys.Env.Fixed(move environment) } {
+        let config = from_env(bloodflow.core.Config.default())?
+        assert config.downloads.max_concurrent_downloads == 9u64
+        assert config.downloads.max_segments_per_download == 4u64
+        assert config.downloads.connect_timeout_ms == 10_000u64
+    }
+}
+
+test "a variable still set under its retired NEXUS name is read" {
+    let environment = with_override(LEGACY_MAX_CONCURRENT_ENV, "7")?
+    provide { std.sys.Env.Fixed(move environment) } {
+        let config = from_env(bloodflow.core.Config.default())?
+        assert config.downloads.max_concurrent_downloads == 7u64
+        assert config.downloads.max_segments_per_download == 4u64
+    }
+}
+
+test "the BloodFlow name wins when both spellings are set" {
+    let environment = std.sys.EnvMap.empty()
+    environment.set(LEGACY_MAX_CONCURRENT_ENV, "7")?
+    environment.set(MAX_CONCURRENT_ENV, "3")?
+    provide { std.sys.Env.Fixed(move environment) } {
+        let config = from_env(bloodflow.core.Config.default())?
+        assert config.downloads.max_concurrent_downloads == 3u64
+    }
+}
+
+test "a bad value under the retired name fails against the name that answered" {
+    let environment = with_override(LEGACY_MAX_SEGMENTS_ENV, "four")?
+    provide { std.sys.Env.Fixed(move environment) } {
+        try {
+            let _ = from_env(bloodflow.core.Config.default())?
+            assert false
+        } catch {
+            e => {
+                assert e.field == LEGACY_MAX_SEGMENTS_ENV
+                assert e.message == "expected a decimal integer"
+                assert e.describe() == "NEXUS_MAX_SEGMENTS_PER_DOWNLOAD: expected a decimal integer"
+            }
+        }
+    }
+}
+
+test "every variable has a BloodFlow spelling and a retired one, and they never collide" {
+    let current: Vec<str> = Vec.new()
+    current.push(MAX_CONCURRENT_ENV)
+    current.push(MAX_SEGMENTS_ENV)
+    current.push(GLOBAL_CONNECTIONS_ENV)
+    current.push(CONNECT_TIMEOUT_ENV)
+    current.push(REQUEST_TIMEOUT_ENV)
+    current.push(MAX_RETRIES_ENV)
+    current.push(LOG_LEVEL_ENV)
+    current.push(DEFAULT_DIRECTORY_ENV)
+    current.push(DATABASE_PATH_ENV)
+
+    let retired: Vec<str> = Vec.new()
+    retired.push(LEGACY_MAX_CONCURRENT_ENV)
+    retired.push(LEGACY_MAX_SEGMENTS_ENV)
+    retired.push(LEGACY_GLOBAL_CONNECTIONS_ENV)
+    retired.push(LEGACY_CONNECT_TIMEOUT_ENV)
+    retired.push(LEGACY_REQUEST_TIMEOUT_ENV)
+    retired.push(LEGACY_MAX_RETRIES_ENV)
+    retired.push(LEGACY_LOG_LEVEL_ENV)
+    retired.push(LEGACY_DEFAULT_DIRECTORY_ENV)
+    retired.push(LEGACY_DATABASE_PATH_ENV)
+
+    assert current.len() == 9u64
+    assert retired.len() == 9u64
+    for i in 0..current.len() {
+        let now: str = current[i].clone()
+        let then: str = retired[i].clone()
+        assert now.starts_with("BLOODFLOW_")
+        assert then.starts_with("NEXUS_")
+        // Same suffix, different prefix: the alias answers the same question, not a different one.
+        assert now.len == then.len + 4u64
+        assert now != then
+    }
+}
+
+test "an override that cannot be parsed is a named failure" {
+    let environment = with_override(MAX_SEGMENTS_ENV, "four")?
+    provide { std.sys.Env.Fixed(move environment) } {
+        try {
+            let _ = from_env(bloodflow.core.Config.default())?
+            assert false
+        } catch {
+            e => {
+                assert e.field == MAX_SEGMENTS_ENV
+                assert e.message == "expected a decimal integer"
+                assert e.describe() == "BLOODFLOW_MAX_SEGMENTS_PER_DOWNLOAD: expected a decimal integer"
+            }
+        }
+    }
+}
+
+test "an override is validated by the same rule as a default" {
+    let environment = with_override(LOG_LEVEL_ENV, "noisy")?
+    provide { std.sys.Env.Fixed(move environment) } {
+        try {
+            let _ = from_env(bloodflow.core.Config.default())?
+            assert false
+        } catch {
+            e => {
+                assert e.field == LOG_LEVEL_ENV
+                assert e.message.contains("trace, debug, info, warn or error")
+            }
+        }
+    }
+}
+
+test "an override that parses is still refused by range validation" {
+    let environment = with_override(MAX_CONCURRENT_ENV, "0")?
+    provide { std.sys.Env.Fixed(move environment) } {
+        let config = from_env(bloodflow.core.Config.default())?
+        let issues = bloodflow.core.Config.issues(config)
+        assert issues.len() == 1u64
+        assert issues[0u64].field == "downloads.max_concurrent_downloads"
+    }
+}

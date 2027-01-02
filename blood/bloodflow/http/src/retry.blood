@@ -1,0 +1,159 @@
+/// Whether a failed download may be retried: a budget, and a decision with a stated reason.
+namespace bloodflow.http;
+
+/// How many retries a caller is willing to spend, and how many it has already spent.
+///
+/// The policy is a value, not a scheduler: it holds a budget and answers questions about it. Nothing
+/// here starts a download, waits, backs off or counts on its own — an attempt is recorded by whoever
+/// made one, and this type only says whether another is allowed.
+///
+/// `max_attempts: 0` is a valid policy that permits nothing, which is the default, so a caller that
+/// states no policy gets no retries. `enabled = false` denies regardless of budget, so a switch does
+/// not have to be expressed by zeroing a number someone might later raise.
+///
+/// `attempts` is never clamped or reset: a policy whose count exceeds its maximum is **invalid**,
+/// because silently repairing it would hide the bug that produced it.
+@derive(std.Eq, Show)
+pub struct RetryPolicy {
+    pub enabled: bool = true,
+    pub max_attempts: u64 = 0,
+    pub attempts: u64 = 0,
+}
+
+/// The policy that permits nothing: enabled, with no budget.
+pub fn RetryPolicy.none() -> RetryPolicy {
+    RetryPolicy { enabled: true, max_attempts: 0u64, attempts: 0u64 }
+}
+
+/// An enabled policy with `max_attempts` and no attempts spent.
+pub fn RetryPolicy.at_most(max_attempts: u64) -> RetryPolicy {
+    RetryPolicy { enabled: true, max_attempts: max_attempts, attempts: 0u64 }
+}
+
+/// Whether the policy alone — ignoring any download — still has budget left.
+///
+/// This is the budget half of the answer, for callers that hold no record. It says nothing about
+/// whether the failure deserves a retry; [[RetryPolicy.decide]] does that.
+pub fn RetryPolicy.permits(p: RetryPolicy) -> bool {
+    p.enabled && p.attempts < p.max_attempts
+}
+
+/// Every reason `p` is not a usable policy, in a stable order.
+///
+/// One rule: the attempt count may not exceed the maximum. Negative counts are unrepresentable, so
+/// `u64` already carries that half of the contract.
+pub fn RetryPolicy.issues(p: RetryPolicy) -> Vec<bloodflow.core.EngineError> {
+    let issues: Vec<bloodflow.core.EngineError> = Vec.new()
+    if p.attempts > p.max_attempts {
+        let over = bloodflow.core.EngineError.invalid_argument(
+            "the retry attempt count ${p.attempts} exceeds the maximum of ${p.max_attempts}",
+        )
+        issues.push(over)
+    }
+    issues
+}
+
+/// Refuses `p` with its first issue.
+pub fn RetryPolicy.validate(p: RetryPolicy) fails { bloodflow.core.EngineError } {
+    let issues = RetryPolicy.issues(p)
+    if issues.is_empty() {
+        return
+    }
+    let first: bloodflow.core.EngineError = issues[0u64].clone()
+    fail first
+}
+
+/// Why a retry is or is not permitted, as a closed set of outcomes.
+///
+/// Every denial names its own cause, so a caller can tell "the policy is switched off" from "the budget
+/// is spent" from "this failure will not improve". The set is closed, so a caller that matches on it
+/// cannot silently miss a new reason.
+@derive(std.Eq, std.Ord, Copy, Show)
+pub enum RetryDecision {
+    Allowed,
+    Disabled,
+    InvalidPolicy,
+    Terminal,
+    NotFailed,
+    NoContext,
+    NotRetryable,
+    Unclassified,
+    Exhausted,
+}
+
+/// The stable reason code a decision reports.
+///
+/// Snake_case and part of the contract, like the failure codes: a log line or a test matches on these,
+/// so they do not move when a sentence is reworded.
+pub fn RetryDecision.reason(d: RetryDecision) -> str {
+    match d {
+        .Allowed => "retry_allowed",
+        .Disabled => "retry_disabled",
+        .InvalidPolicy => "retry_policy_invalid",
+        .Terminal => "retry_state_terminal",
+        .NotFailed => "retry_state_not_failed",
+        .NoContext => "retry_failure_missing",
+        .NotRetryable => "retry_failure_not_retryable",
+        .Unclassified => "retry_failure_unclassified",
+        .Exhausted => "retry_budget_exhausted",
+    }
+}
+
+/// Whether `d` permits a retry.
+pub fn RetryDecision.is_allowed(d: RetryDecision) -> bool {
+    d is .Allowed
+}
+
+/// Whether `r` may be retried under `p`, with the reason for the answer.
+///
+/// The checks run in one fixed order, so two callers with the same inputs always get the same answer:
+///
+/// | Order | Question | Denial |
+/// | --- | --- | --- |
+/// | 1 | is the policy usable? | `InvalidPolicy` — `attempts` above `max_attempts` |
+/// | 2 | is it switched on? | `Disabled` |
+/// | 3 | is the record finished for good? | `Terminal` — `completed` or `cancelled` |
+/// | 4 | is it failed at all? | `NotFailed` — `queued`, `preparing`, `downloading`, `paused` |
+/// | 5 | does it carry a failure context? | `NoContext` |
+/// | 6 | does the failure permit a retry? | `NotRetryable` / `Unclassified` |
+/// | 7 | is budget left? | `Exhausted` |
+/// | 8 | — | `Allowed` |
+///
+/// Step 6 **reuses Phase 2.10's classification and adds no rule**: `Some(true)` permits,
+/// `Some(false)` denies, and `None` — "this failure has no opinion" — denies too, because only an
+/// explicit permission is a permission. Step 7 is where a zero budget lands, and where a policy whose
+/// count has reached its maximum stops.
+///
+/// The record only goes `Failed → Failed` in practice, and it is checked before the budget on purpose:
+/// a failure that will not improve is not worth spending an attempt on, so the more informative reason
+/// wins. Nothing here mutates `p`, `r` or any attempt count — the answer is the whole side effect.
+pub fn RetryPolicy.decide(p: RetryPolicy, r: DownloadRecord) -> RetryDecision {
+    if p.attempts > p.max_attempts {
+        return .InvalidPolicy
+    }
+    if !p.enabled {
+        return .Disabled
+    }
+    if r.state is .Completed || r.state is .Cancelled {
+        return .Terminal
+    }
+    if r.state != .Failed {
+        return .NotFailed
+    }
+    match r.failure {
+        .None => .NoContext,
+        .Some(context) => {
+            match context.retryable {
+                .None => .Unclassified,
+                .Some(false) => .NotRetryable,
+                .Some(true) => {
+                    if p.attempts < p.max_attempts {
+                        .Allowed
+                    } else {
+                        .Exhausted
+                    }
+                }
+            }
+        }
+    }
+}

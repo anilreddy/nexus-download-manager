@@ -13,9 +13,9 @@ transferred.
 
 | File | Change |
 | --- | --- |
-| `blood/nexus/transport/src/fetch.blood` | new: `FetchConfig`, `FetchOutcome`, `FetchResult` (constructors, `issues`, `is_coherent`, `validate`), `FetchConfig.policy_issue`, `HttpFetch.run` |
-| `blood/nexus/transport/src/fetch_tests.blood` | new: 15 tests |
-| `blood/nexus/transport/package.blood` | documentation only: `HttpFetch` named in the module list |
+| `blood/bloodflow/transport/src/fetch.blood` | new: `FetchConfig`, `FetchOutcome`, `FetchResult` (constructors, `issues`, `is_coherent`, `validate`), `FetchConfig.policy_issue`, `HttpFetch.run` |
+| `blood/bloodflow/transport/src/fetch_tests.blood` | new: 15 tests |
+| `blood/bloodflow/transport/package.blood` | documentation only: `HttpFetch` named in the module list |
 
 Nothing else changed: the transport contract, the mock, the response-validation layer, the domain and
 every earlier suite are untouched. No workflow was added or edited.
@@ -24,7 +24,7 @@ every earlier suite are untouched. No workflow was added or edited.
 
 ```blood
 pub fn HttpFetch.run(
-    record: nexus.http.DownloadRecord,
+    record: bloodflow.http.DownloadRecord,
     config: FetchConfig,
 ) -> FetchResult needs { HttpTransport }
 ```
@@ -41,7 +41,7 @@ provide { HttpTransport.Mock } {
 
 The flow, in order, and it is the whole of it:
 
-1. **validate the request.** `nexus.http.DownloadMetadata.issues(record.metadata)` — one call that runs
+1. **validate the request.** `bloodflow.http.DownloadMetadata.issues(record.metadata)` — one call that runs
    Phase 2.1's request rules, Phase 2.4's metadata rules and the file-name rule. A refusal returns
    `InvalidRequest` and the transport is **never called**.
 2. **submit.** One `GET` — `TransportRequest.of(.Get, protocol, source_uri)` from the record's own
@@ -87,13 +87,13 @@ pub struct FetchResult {
     pub outcome: FetchOutcome,
     pub code: str,      // FetchOutcome.as_str(): stable snake_case
     pub message: str,
-    pub id: nexus.core.TaskId,
+    pub id: bloodflow.core.TaskId,
     pub check: Option<ResponseCheck> = .None,
-    pub error: Option<nexus.core.EngineError> = .None,
+    pub error: Option<bloodflow.core.EngineError> = .None,
 }
 ```
 
-The shape is Phase 2.16's `nexus.http.CommandResult`: a category beside the code it reports, a message
+The shape is Phase 2.16's `bloodflow.http.CommandResult`: a category beside the code it reports, a message
 that cannot disagree with the error it carries, and the payload each category produces. The five
 categories are the five answers this phase owes:
 
@@ -189,11 +189,11 @@ Compiler: Blood **0.0.28** (`#de7e0ab5` linux, `#43475fb3` macOS, `#905363dd` wi
   domain failure a `403` becomes is product policy a later phase owns.
 - **One operation, one method.** `GET` only; a `HEAD` probe, a ranged `GET` and a resumed `GET` are
   different operations and none is modelled.
-- **The engine lives beside the transport contract.** `nexus.transport` is the only package that may
-  depend on both `nexus.http` and the transport service, so `fetch.blood` sits there rather than in a
+- **The engine lives beside the transport contract.** `bloodflow.transport` is the only package that may
+  depend on both `bloodflow.http` and the transport service, so `fetch.blood` sits there rather than in a
   member of its own; it is a separate module that names only the service, never a layer.
-- **Nothing consumes it yet.** `nexus.engine` and the application still do not drive `HttpFetch`;
-  `nexus.session` and the two program roots are unchanged.
+- **Nothing consumes it yet.** `bloodflow.engine` and the application still do not drive `HttpFetch`;
+  `bloodflow.session` and the two program roots are unchanged.
 
 ## 9. Scope confirmation
 

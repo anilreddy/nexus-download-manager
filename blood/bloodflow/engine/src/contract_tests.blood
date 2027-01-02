@@ -1,0 +1,325 @@
+/// The engine contract conformance suite, run against the deterministic fixture.
+///
+/// Every test states one contract rule as an executable check. There is no network, no
+/// filesystem, no clock and no randomness: the fixture's identifiers come from explicit
+/// arguments and its progress is driven by the test itself.
+namespace bloodflow.engine;
+
+/// The `n`th task identifier of a fixture run.
+priv fn task_number(n: u64) -> bloodflow.core.TaskId {
+    bloodflow.core.TaskId.from_uuid(std.Uuid.v7_from(n, 0u64, n))
+}
+
+/// The `n`th request identifier of a fixture run, distinct from [[task_number]] for the same `n`.
+priv fn request_number(n: u64) -> bloodflow.core.RequestId {
+    bloodflow.core.RequestId.from_uuid(std.Uuid.v7_from(n, 1u64, n + 1u64))
+}
+
+/// A valid HTTP registration for task `n` with a stated total size.
+priv fn registration(n: u64, total: u64) -> bloodflow.core.CreateRequest {
+    bloodflow.core.CreateRequest {
+        task_id: task_number(n),
+        request_id: request_number(n),
+        protocol: .Http,
+        source_uri: "http://fixture.invalid/file-${n}.bin",
+        destination: "fixtures/downloads",
+        expected_size: .Some(total),
+    }
+}
+
+test "create registers a task without transferring anything" {
+    provide { DownloadEngine.Memory } {
+        let _ = DownloadEngine.initialize()?
+        let request = registration(1u64, 4_096u64)
+        let id = request.task_id
+        let created = DownloadEngine.create_download(request)
+        assert created.is_fresh()
+        assert created.state is .Created
+        let snapshot = DownloadEngine.status(id)?
+        assert snapshot.state is .Created
+        assert snapshot.downloaded_bytes == 0u64
+        assert snapshot.total_bytes is .Some(4_096u64)
+        assert MemoryControl.worker_count(id) == 0u64
+        let stats = DownloadEngine.statistics(id)?
+        assert stats.active_connections == 0u64
+        assert !stats.has_swarm_metrics()
+    }
+}
+
+test "creating before initializing is refused, and nothing is registered" {
+    provide { DownloadEngine.Memory } {
+        let request = registration(2u64, 1_024u64)
+        let id = request.task_id
+        let answer = DownloadEngine.create_download(request)
+        assert answer.outcome is .Rejected
+        match answer.error {
+            .Some(e) => assert e.code is .ProviderUnavailable,
+            .None => assert false,
+        }
+        try {
+            let _ = DownloadEngine.status(id)?
+            assert false
+        } catch {
+            bloodflow.core.EngineError { code, .. } => assert code is .NotFound,
+        }
+    }
+}
+
+test "a repeated create is idempotent and a conflicting one is refused" {
+    provide { DownloadEngine.Memory } {
+        let _ = DownloadEngine.initialize()?
+        let first = registration(3u64, 2_048u64)
+        let id = first.task_id
+        assert DownloadEngine.create_download(first).is_fresh()
+        let replay = DownloadEngine.create_download(registration(3u64, 2_048u64))
+        assert replay.outcome is .AlreadyApplied
+        assert replay.revision == 1u64
+        let base = registration(3u64, 2_048u64)
+        let conflicting = bloodflow.core.CreateRequest {
+            source_uri: "http://fixture.invalid/other.bin",
+            ..base
+        }
+        let refused = DownloadEngine.create_download(conflicting)
+        assert refused.outcome is .Rejected
+        match refused.error {
+            .Some(e) => assert e.code is .Conflict,
+            .None => assert false,
+        }
+        assert DownloadEngine.status(id)?.revision == 1u64
+    }
+}
+
+test "start is single-worker and idempotent" {
+    provide { DownloadEngine.Memory } {
+        let _ = DownloadEngine.initialize()?
+        let request = registration(4u64, 4_096u64)
+        let id = request.task_id
+        let _ = DownloadEngine.create_download(request)
+        let started = DownloadEngine.start(id, request_number(40u64))
+        assert started.is_fresh()
+        assert started.state is .Running
+        assert MemoryControl.worker_count(id) == 1u64
+        let again = DownloadEngine.start(id, request_number(41u64))
+        assert again.outcome is .AlreadyApplied
+        assert MemoryControl.worker_count(id) == 1u64
+        let replay = DownloadEngine.start(id, request_number(40u64))
+        assert replay.outcome is .AlreadyApplied
+        assert replay.revision == started.revision
+    }
+}
+
+test "pause settles the task and stops progress" {
+    provide { DownloadEngine.Memory } {
+        let _ = DownloadEngine.initialize()?
+        let request = registration(5u64, 1_000u64)
+        let id = request.task_id
+        let _ = DownloadEngine.create_download(request)
+        let _ = DownloadEngine.start(id, request_number(50u64))
+        let progressed = MemoryControl.advance(id, 250u64)
+        assert progressed.state is .Running
+        let paused = DownloadEngine.pause(id, request_number(51u64), 5_000u64)
+        assert paused.is_fresh()
+        assert paused.state is .Paused
+        assert MemoryControl.worker_count(id) == 0u64
+        let after = MemoryControl.advance(id, 10u64)
+        assert after.outcome is .Rejected
+        assert DownloadEngine.status(id)?.downloaded_bytes == 250u64
+    }
+}
+
+test "resume keeps validated bytes and runs again" {
+    provide { DownloadEngine.Memory } {
+        let _ = DownloadEngine.initialize()?
+        let request = registration(6u64, 1_000u64)
+        let id = request.task_id
+        let _ = DownloadEngine.create_download(request)
+        let _ = DownloadEngine.start(id, request_number(60u64))
+        let _ = MemoryControl.advance(id, 400u64)
+        let paused_revision = DownloadEngine.pause(id, request_number(61u64), 5_000u64).revision
+        let resumed = DownloadEngine.resume(id, request_number(62u64))
+        assert resumed.is_fresh()
+        assert resumed.state is .Running
+        assert resumed.revision == paused_revision + 1u64
+        let snapshot = DownloadEngine.status(id)?
+        assert snapshot.downloaded_bytes == 400u64
+        assert MemoryControl.worker_count(id) == 1u64
+    }
+}
+
+test "a progress report that reaches the total completes the task" {
+    provide { DownloadEngine.Memory } {
+        let _ = DownloadEngine.initialize()?
+        let request = registration(7u64, 1_000u64)
+        let id = request.task_id
+        let _ = DownloadEngine.create_download(request)
+        let _ = DownloadEngine.start(id, request_number(70u64))
+        let _ = MemoryControl.advance(id, 600u64)
+        let done = MemoryControl.advance(id, 400u64)
+        assert done.state is .Completed
+        assert MemoryControl.worker_count(id) == 0u64
+        let snapshot = DownloadEngine.status(id)?
+        assert snapshot.is_terminal()
+        assert snapshot.downloaded_bytes == 1_000u64
+        assert !snapshot.is_retryable()
+    }
+}
+
+test "a retryable failure is retried and a final failure is not" {
+    provide { DownloadEngine.Memory } {
+        let _ = DownloadEngine.initialize()?
+        let request = registration(8u64, 1_000u64)
+        let id = request.task_id
+        let _ = DownloadEngine.create_download(request)
+        let _ = DownloadEngine.start(id, request_number(80u64))
+        let failed = MemoryControl.fail_task(id, bloodflow.core.EngineError.new(.Network, "reset"))
+        assert failed.state is .Failed
+        assert MemoryControl.worker_count(id) == 0u64
+        assert DownloadEngine.status(id)?.is_retryable()
+        let retried = DownloadEngine.resume(id, request_number(81u64))
+        assert retried.is_fresh()
+        assert retried.state is .Running
+        let snapshot = DownloadEngine.status(id)?
+        assert snapshot.retry_count == 1u64
+        assert snapshot.last_error is .None
+
+        let fatal = MemoryControl.fail_task(
+            id,
+            bloodflow.core.EngineError.new(.IntegrityMismatch, "digest differs"),
+        )
+        assert fatal.state is .Failed
+        let refused = DownloadEngine.resume(id, request_number(82u64))
+        assert refused.outcome is .Rejected
+        match refused.error {
+            .Some(e) => assert e.code is .InvalidState,
+            .None => assert false,
+        }
+    }
+}
+
+test "cancel applies the partial-output policy and never touches a finished task" {
+    provide { DownloadEngine.Memory } {
+        let _ = DownloadEngine.initialize()?
+        let request = registration(9u64, 1_000u64)
+        let id = request.task_id
+        let _ = DownloadEngine.create_download(request)
+        let _ = DownloadEngine.start(id, request_number(90u64))
+        let cancelled = DownloadEngine.cancel(id, request_number(91u64), true)
+        assert cancelled.is_fresh()
+        assert cancelled.state is .Cancelled
+        assert MemoryControl.partial_deletes() == 1u64
+        assert MemoryControl.worker_count(id) == 0u64
+        let replay = DownloadEngine.cancel(id, request_number(92u64), true)
+        assert replay.outcome is .AlreadyApplied
+        assert MemoryControl.partial_deletes() == 1u64
+    }
+}
+
+test "a completed output is not cancellable" {
+    provide { DownloadEngine.Memory } {
+        let _ = DownloadEngine.initialize()?
+        MemoryControl.set_start_mode(.AutoComplete)
+        let request = registration(10u64, 512u64)
+        let id = request.task_id
+        let _ = DownloadEngine.create_download(request)
+        let started = DownloadEngine.start(id, request_number(100u64))
+        assert started.state is .Completed
+        assert DownloadEngine.status(id)?.downloaded_bytes == 512u64
+        let refused = DownloadEngine.cancel(id, request_number(101u64), true)
+        assert refused.outcome is .Rejected
+        match refused.error {
+            .Some(e) => assert e.code is .InvalidState,
+            .None => assert false,
+        }
+        assert MemoryControl.partial_deletes() == 0u64
+    }
+}
+
+test "an unknown task is reported as not found without inventing state" {
+    provide { DownloadEngine.Memory } {
+        let _ = DownloadEngine.initialize()?
+        let ghost = task_number(500u64)
+        let answer = DownloadEngine.start(ghost, request_number(500u64))
+        assert answer.outcome is .Rejected
+        assert answer.revision == 0u64
+        match answer.error {
+            .Some(e) => assert e.code is .NotFound,
+            .None => assert false,
+        }
+    }
+}
+
+test "initialize is idempotent and reports its identity" {
+    provide { DownloadEngine.Memory } {
+        let first = DownloadEngine.initialize()?
+        let second = DownloadEngine.initialize()?
+        assert MemoryControl.initialize_calls() == 2u64
+        assert first.provider_id == second.provider_id
+        assert first.is_compatible()
+        assert first.capabilities.supports(.Http)
+        assert first.capabilities.is_production_ready()
+        assert !first.capabilities.supports(.BitTorrent)
+    }
+}
+
+test "graceful shutdown settles every task and refuses new work" {
+    provide { DownloadEngine.Memory } {
+        let _ = DownloadEngine.initialize()?
+        let dormant = registration(11u64, 1_000u64)
+        let dormant_id = dormant.task_id
+        let _ = DownloadEngine.create_download(dormant)
+        let running = registration(12u64, 1_000u64)
+        let running_id = running.task_id
+        let _ = DownloadEngine.create_download(running)
+        let _ = DownloadEngine.start(running_id, request_number(120u64))
+        let finished = registration(13u64, 100u64)
+        let finished_id = finished.task_id
+        let _ = DownloadEngine.create_download(finished)
+        let _ = DownloadEngine.start(finished_id, request_number(130u64))
+        let _ = MemoryControl.advance(finished_id, 100u64)
+
+        let report = DownloadEngine.shutdown(.Graceful, 5_000u64)
+        assert report.is_complete()
+        assert report.len() == 3u64
+        assert report.settlement_for(dormant_id) is .Some(.Checkpointed)
+        assert report.settlement_for(running_id) is .Some(.Checkpointed)
+        assert report.settlement_for(finished_id) is .Some(.Completed)
+        assert MemoryControl.worker_count(running_id) == 0u64
+        assert DownloadEngine.status(running_id)?.state is .Paused
+        assert DownloadEngine.status(finished_id)?.state is .Completed
+        assert !MemoryControl.is_accepting()
+
+        let refused = DownloadEngine.create_download(registration(14u64, 10u64))
+        assert refused.outcome is .Rejected
+        match refused.error {
+            .Some(e) => assert e.code is .Shutdown,
+            .None => assert false,
+        }
+
+        let second = DownloadEngine.shutdown(.Graceful, 5_000u64)
+        assert second.len() == 3u64
+        assert second.settlement_for(finished_id) is .Some(.Completed)
+    }
+}
+
+test "abort cancels unfinished work instead of checkpointing it" {
+    provide { DownloadEngine.Memory } {
+        let _ = DownloadEngine.initialize()?
+        let request = registration(15u64, 1_000u64)
+        let id = request.task_id
+        let _ = DownloadEngine.create_download(request)
+        let _ = DownloadEngine.start(id, request_number(150u64))
+        let report = DownloadEngine.shutdown(.Abort, 0u64)
+        assert report.settlement_for(id) is .Some(.Cancelled)
+        assert DownloadEngine.status(id)?.state is .Cancelled
+    }
+}
+
+test "a rejected command describes the state it kept" {
+    provide { DownloadEngine.Memory } {
+        let _ = DownloadEngine.initialize()?
+        let answer = DownloadEngine.start(task_number(77u64), request_number(77u64))
+        let described = answer.describe()
+        assert described.contains("state=created")
+        assert described.contains("revision=0")
+    }
+}

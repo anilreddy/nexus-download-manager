@@ -13,8 +13,8 @@ what Phase 2.9 actually shipped.
 | Concern | Where |
 | --- | --- |
 | Operation | `DownloadCollection.cancel(c, id) -> DownloadCollection fails { EngineError }` |
-| Target state | `nexus.core.DownloadState.Cancelled` — Phase 2.2's state, not a new one |
-| Permission | `nexus.core.DownloadState.validate_transition(from, .Cancelled)` — Phase 2.2's table, reused verbatim |
+| Target state | `bloodflow.core.DownloadState.Cancelled` — Phase 2.2's state, not a new one |
+| Permission | `bloodflow.core.DownloadState.validate_transition(from, .Cancelled)` — Phase 2.2's table, reused verbatim |
 | Missing identifier | `not_found: no download with this identifier is in the collection` |
 
 There is no cancellation state, no cancellation flag, no cancel token, no registry of cancelled ids and
@@ -60,7 +60,7 @@ cancellation, no external dependency. A record that says `cancelled` is a record
 
 ## 5. Tests
 
-`nexus/http/src/cancellation_tests.blood`, 12 cases:
+`bloodflow/http/src/cancellation_tests.blood`, 12 cases:
 
 - `queued`, `preparing`, `downloading` and `paused` records each accepted, ending in `cancelled`;
 - `completed` refused with the exact code, message and `describe()` text, record untouched;

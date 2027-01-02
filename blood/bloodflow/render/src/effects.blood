@@ -1,0 +1,103 @@
+/// What a backend is allowed to spend on depth.
+///
+/// Liquid Glass is not one picture: it is a design with a budget. The layered surfaces, the hairlines and
+/// the type are the same everywhere; what changes between a GPU-composited window and a reference
+/// backend with no blur is how much work the device is asked to do to *show* them. Stating the budget as
+/// a value — rather than as a `if windows` scattered through the interface — is what makes the fallback
+/// testable and the design honest: the same paint list, at three levels of cost.
+namespace bloodflow.render;
+
+/// Which of the four depth effects a backend can actually perform.
+@derive(std.Eq, Copy, Show)
+pub struct Effects {
+    /// A backdrop blur behind a translucent surface.
+    pub blur: bool,
+    /// Surfaces that let what is behind them through.
+    pub translucency: bool,
+    /// Shadows under lifted surfaces.
+    pub shadows: bool,
+    /// Rounded corners.
+    pub radius: bool,
+}
+
+/// Every effect: what a compositing GPU backend is given.
+pub fn Effects.full() -> Effects {
+    Effects { blur: true, translucency: true, shadows: true, radius: true }
+}
+
+/// Every effect a device without a compositor can perform: translucency and rounded corners, no blur and
+/// no shadow. This is the level the CPU reference backend in `bloodflow.raster` is given, and therefore the
+/// level the plates in `docs/phase2-rendering-foundation.md` were rendered at.
+///
+/// A shadow is not a small blur: it is a *soft-edged* darkening, and an edge that is not soft is not a
+/// shadow but a stain. So the level that cannot blur is also the level that cannot shadow, and the
+/// surfaces fall back to the border they already draw — the design's own stated order.
+pub fn Effects.reduced() -> Effects {
+    Effects { blur: false, translucency: true, shadows: false, radius: true }
+}
+
+/// No effect at all: flat, opaque, square. What a backend that cannot composite is given, and the only
+/// level at which the paint list is guaranteed to look identical on three platforms.
+pub fn Effects.flat() -> Effects {
+    Effects { blur: false, translucency: false, shadows: false, radius: false }
+}
+
+/// The name a level is reported under.
+pub fn Effects.key(e: Effects) -> str {
+    if e.blur && e.translucency && e.shadows && e.radius {
+        return "full"
+    }
+    if !e.blur && e.translucency && !e.shadows && e.radius {
+        return "reduced"
+    }
+    if !e.blur && !e.translucency && !e.shadows && !e.radius {
+        return "flat"
+    }
+    "custom"
+}
+
+/// Whether `e` performs every effect `other` does.
+pub fn Effects.covers(e: Effects, other: Effects) -> bool {
+    if other.blur && !e.blur {
+        return false
+    }
+    if other.translucency && !e.translucency {
+        return false
+    }
+    if other.shadows && !e.shadows {
+        return false
+    }
+    if other.radius && !e.radius {
+        return false
+    }
+    true
+}
+
+/// A kind of backend, which is the only thing the interface is allowed to know about the device.
+@derive(std.Eq, Copy, Show)
+pub enum Backend {
+    /// A compositing device: a GPU surface from the toolkit, when one is adopted.
+    Gpu,
+    /// The CPU reference backend in `bloodflow.raster`.
+    Reference,
+    /// A host with no compositing at all.
+    Flat,
+}
+
+/// The name a backend is reported under.
+pub fn Backend.key(b: Backend) -> str {
+    match b {
+        .Gpu => "gpu",
+        .Reference => "reference",
+        .Flat => "flat",
+    }
+}
+
+/// The effects `b` is given.
+pub fn Effects.of(b: Backend) -> Effects {
+    match b {
+        .Gpu => Effects.full(),
+        .Reference => Effects.reduced(),
+        .Flat => Effects.flat(),
+    }
+}

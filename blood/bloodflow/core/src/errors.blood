@@ -1,0 +1,156 @@
+/// Structured, provider-neutral failures shared by models, engines and the application.
+namespace bloodflow.core;
+
+/// Stable failure category of an engine command.
+///
+/// Categories are the contract: a provider maps its own errors into exactly one of them, so the
+/// application can decide about retry and reporting without knowing which engine answered.
+@derive(std.Eq, std.Ord, Copy, Show)
+pub enum ErrorCode {
+    NotFound,
+    InvalidArgument,
+    InvalidState,
+    UnsupportedProtocol,
+    UnsupportedCapability,
+    Conflict,
+    Busy,
+    Network,
+    Tls,
+    SourceChanged,
+    IntegrityMismatch,
+    Filesystem,
+    CheckpointCorrupt,
+    ProviderUnavailable,
+    ProviderFault,
+    Shutdown,
+    Internal,
+}
+
+/// Stable snake_case text used in diagnostics and in the future text binding.
+pub fn ErrorCode.as_str(code: ErrorCode) -> str {
+    match code {
+        .NotFound => "not_found",
+        .InvalidArgument => "invalid_argument",
+        .InvalidState => "invalid_state",
+        .UnsupportedProtocol => "unsupported_protocol",
+        .UnsupportedCapability => "unsupported_capability",
+        .Conflict => "conflict",
+        .Busy => "busy",
+        .Network => "network",
+        .Tls => "tls",
+        .SourceChanged => "source_changed",
+        .IntegrityMismatch => "integrity_mismatch",
+        .Filesystem => "filesystem",
+        .CheckpointCorrupt => "checkpoint_corrupt",
+        .ProviderUnavailable => "provider_unavailable",
+        .ProviderFault => "provider_fault",
+        .Shutdown => "shutdown",
+        .Internal => "internal",
+    }
+}
+
+/// Whether a fresh failure of this category is worth retrying without asking the user.
+///
+/// `source_changed` and `integrity_mismatch` are deliberately not retryable: repeating the same
+/// request against a changed source would produce a different file, which is a policy decision
+/// rather than a retry.
+pub fn ErrorCode.is_retryable(code: ErrorCode) -> bool {
+    match code {
+        .NotFound => false,
+        .InvalidArgument => false,
+        .InvalidState => false,
+        .UnsupportedProtocol => false,
+        .UnsupportedCapability => false,
+        .Conflict => false,
+        .Busy => true,
+        .Network => true,
+        .Tls => false,
+        .SourceChanged => false,
+        .IntegrityMismatch => false,
+        .Filesystem => false,
+        .CheckpointCorrupt => false,
+        .ProviderUnavailable => true,
+        .ProviderFault => false,
+        .Shutdown => true,
+        .Internal => false,
+    }
+}
+
+/// A structured engine failure: a category, a message that is safe to log, and whether a retry
+/// could succeed.
+///
+/// The message must never carry a URL credential, an authorization header, a browser token or a
+/// session cookie. [[bloodflow.core.sensitive_key]] guards the log fields an engine passes; the
+/// message itself is the caller's responsibility and is reviewed as part of every provider.
+@derive(std.Eq, Show)
+pub struct EngineError {
+    pub code: ErrorCode,
+    pub message: str,
+    pub retryable: bool = false,
+}
+
+/// A failure whose retryability comes from its category.
+pub fn EngineError.new(code: ErrorCode, message: str) -> EngineError {
+    EngineError { code, message: message.clone(), retryable: ErrorCode.is_retryable(code) }
+}
+
+/// The task named by the command is not registered with the provider.
+pub fn EngineError.not_found(message: str) -> EngineError {
+    EngineError.new(.NotFound, message)
+}
+
+/// The command carried a value the contract rejects, such as an unusable source URI.
+pub fn EngineError.invalid_argument(message: str) -> EngineError {
+    EngineError.new(.InvalidArgument, message)
+}
+
+/// The task exists but its lifecycle state forbids this command.
+pub fn EngineError.invalid_state(message: str) -> EngineError {
+    EngineError.new(.InvalidState, message)
+}
+
+/// No engine in this build implements the requested protocol.
+pub fn EngineError.unsupported_protocol(message: str) -> EngineError {
+    EngineError.new(.UnsupportedProtocol, message)
+}
+
+/// The provider refuses a capability the command depends on.
+pub fn EngineError.unsupported_capability(message: str) -> EngineError {
+    EngineError.new(.UnsupportedCapability, message)
+}
+
+/// The task identifier is already registered with different immutable input.
+pub fn EngineError.conflict(message: str) -> EngineError {
+    EngineError.new(.Conflict, message)
+}
+
+/// The provider is not available in this build, so nothing was created.
+pub fn EngineError.provider_unavailable(message: str) -> EngineError {
+    EngineError.new(.ProviderUnavailable, message)
+}
+
+/// The provider failed unexpectedly; the task state stays authoritative.
+pub fn EngineError.provider_fault(message: str) -> EngineError {
+    EngineError.new(.ProviderFault, message)
+}
+
+/// The provider is shutting down and no longer accepts creates or starts.
+pub fn EngineError.shutdown(message: str) -> EngineError {
+    EngineError.new(.Shutdown, message)
+}
+
+/// A last-resort failure for a condition the provider cannot classify.
+pub fn EngineError.internal(message: str) -> EngineError {
+    EngineError.new(.Internal, message)
+}
+
+/// Whether a retry could succeed without new user input.
+pub fn EngineError.is_retryable(e: EngineError) -> bool {
+    e.retryable
+}
+
+/// One diagnostic line: `category: message`. Kept as a function so every reporter prints a
+/// failure the same way.
+pub fn EngineError.describe(e: EngineError) -> str {
+    "${e.code.as_str()}: ${e.message}"
+}

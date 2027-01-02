@@ -1,0 +1,349 @@
+/// The application's preferences: what they are, what makes one invalid, and how they survive a restart.
+///
+/// Settings are a value, not a bag of strings: a preference is parsed into a typed field, validated
+/// before it is applied, and rendered back through one writer. The file is written the way this
+/// project writes every file — a staging name, a flush, then a rename — so a half-written settings file
+/// is not a state the application can start in.
+namespace bloodflow.desktop;
+
+/// What to do when the destination file already exists.
+@derive(std.Eq, Copy, Show)
+pub enum Conflict {
+    /// Refuse the download and say so.
+    Refuse,
+    /// Replace the file.
+    Replace,
+}
+
+/// The name a conflict behaviour is stored under.
+pub fn Conflict.key(c: Conflict) -> str {
+    match c {
+        .Refuse => "refuse",
+        .Replace => "replace",
+    }
+}
+
+/// The conflict behaviour a stored name means, or `None` when the name is not one.
+pub fn Conflict.of(text: str) -> Option<Conflict> {
+    if std.text.eq_ignore_ascii_case(text.clone(), "refuse") {
+        return .Some(Conflict.Refuse)
+    }
+    if std.text.eq_ignore_ascii_case(text.clone(), "replace") {
+        return .Some(Conflict.Replace)
+    }
+    .None
+}
+
+/// What the application does with the downloads that are still running when it closes.
+@derive(std.Eq, Copy, Show)
+pub enum ShutdownPolicy {
+    /// Stop every running transfer, keeping what it stored and its recovery record.
+    KeepPartials,
+    /// Stop every running transfer and remove what it stored.
+    DiscardPartials,
+}
+
+/// The name a shutdown policy is stored under.
+pub fn ShutdownPolicy.key(p: ShutdownPolicy) -> str {
+    match p {
+        .KeepPartials => "keep",
+        .DiscardPartials => "discard",
+    }
+}
+
+/// The lowest number of concurrent downloads the application will accept.
+pub const MIN_CONCURRENT: u64 = 1u64;
+
+/// The highest: more than this and a home connection is shared by transfers that all get slower.
+pub const MAX_CONCURRENT: u64 = 5u64;
+
+/// Every preference the application holds.
+pub struct Settings {
+    /// Where downloads are stored when a request does not say.
+    pub directory: str,
+    /// How many transfers may run at once.
+    pub max_concurrent: u64,
+    /// The theme preference: light, dark, or whatever the desktop is doing.
+    pub theme: bloodflow.ui.Preference,
+    /// Whether events become notifications.
+    pub notifications: bool,
+    /// What to do when the file already exists.
+    pub conflict: Conflict,
+    /// What to do with transfers that are still running when the application closes.
+    pub shutdown: ShutdownPolicy,
+}
+
+/// The settings a first launch has: the home directory is the caller's, so the default directory is
+/// stated by the caller rather than guessed here.
+pub fn Settings.defaults(directory: str) -> Settings {
+    Settings {
+        directory: directory.clone(),
+        max_concurrent: 3u64,
+        theme: bloodflow.ui.Preference.System,
+        notifications: true,
+        conflict: Conflict.Refuse,
+        shutdown: ShutdownPolicy.KeepPartials,
+    }
+}
+
+/// One thing wrong with a settings value, as a sentence a settings pane can show.
+pub struct SettingIssue {
+    /// The settings key the issue is about.
+    pub key: str,
+    /// What is wrong, in one sentence.
+    pub detail: str,
+}
+
+/// Everything wrong with `s`, in the order the settings pane lists it.
+pub fn Settings.issues(s: Settings) -> Vec<SettingIssue> {
+    let problems: Vec<SettingIssue> = Vec.new()
+    if s.directory.len == 0u64 {
+        problems = add_issue(move problems, "directory", "Choose a folder to download into.")
+    }
+    if s.max_concurrent < MIN_CONCURRENT {
+        problems = add_issue(
+            move problems, "max_concurrent", "At least one download must be allowed to run.",
+        )
+    }
+    if s.max_concurrent > MAX_CONCURRENT {
+        problems = add_issue(
+            move problems, "max_concurrent", "At most five downloads may run at once.",
+        )
+    }
+    problems
+}
+
+/// Whether `s` may be applied.
+pub fn Settings.is_valid(s: Settings) -> bool {
+    Settings.issues(s).len() == 0u64
+}
+
+/// `problems` with one more issue in it.
+priv fn add_issue(
+    move problems: Vec<SettingIssue>,
+    key: str,
+    detail: str,
+) -> Vec<SettingIssue> {
+    problems.push(SettingIssue { key: key.clone(), detail: detail.clone() })
+    problems
+}
+
+/// The settings as the text the file holds: one `key=value` per line, no keys the reader does not know.
+pub fn Settings.render(s: Settings) -> str {
+    let out: str = std.text.with_capacity(160u64 + s.directory.len)
+    out.push("version=1\n")
+    out.push("directory=")
+    out.push(s.directory.clone())
+    out.push("\nmax_concurrent=")
+    std.text.push_u64(mut out, s.max_concurrent)
+    out.push("\ntheme=")
+    out.push(theme_key(s.theme))
+    out.push("\nnotifications=")
+    out.push(if s.notifications { "on" } else { "off" })
+    out.push("\nconflict=")
+    out.push(Conflict.key(s.conflict))
+    out.push("\nshutdown=")
+    out.push(ShutdownPolicy.key(s.shutdown))
+    out.push("\n")
+    out
+}
+
+/// The name a theme preference is stored under.
+pub fn theme_key(p: bloodflow.ui.Preference) -> str {
+    match p {
+        .Light => "light",
+        .Dark => "dark",
+        .System => "system",
+    }
+}
+
+/// The theme preference a stored name means, or `System` when the name is not one.
+pub fn theme_of(text: str) -> bloodflow.ui.Preference {
+    if std.text.eq_ignore_ascii_case(text.clone(), "light") {
+        return bloodflow.ui.Preference.Light
+    }
+    if std.text.eq_ignore_ascii_case(text.clone(), "dark") {
+        return bloodflow.ui.Preference.Dark
+    }
+    bloodflow.ui.Preference.System
+}
+
+/// One `key=value` line, split.
+pub struct Line {
+    pub key: str,
+    pub value: str,
+}
+
+/// The `key=value` pairs of `text`, in the order they appear.
+///
+/// A line without a separator, an empty line and a key nobody recognises are all skipped rather than
+/// refused: a settings file written by a newer version of the application must not stop this one from
+/// starting, and the values it does understand are validated on their own.
+pub fn lines_of(text: str) -> Vec<Line> {
+    let out: Vec<Line> = Vec.new()
+    let start: u64 = 0u64
+    let i: u64 = 0u64
+    while i <= text.len {
+        let at_end: bool = i == text.len
+        if at_end || text.byte(i) == 10u8 {
+            let length: u64 = if at_end { 0u64 } else { i - start }
+            if i > start {
+                out = add_line(move out, text, start, length)
+            }
+            start = i + 1u64
+        }
+        i = i + 1u64
+    }
+    out
+}
+
+/// `out` with the line at `start` of `length` bytes appended, when it has a key and a value.
+priv fn add_line(move out: Vec<Line>, text: str, start: u64, length: u64) -> Vec<Line> {
+    let separator: u64 = index_of_equals(text, start, length)
+    if separator == length {
+        return out
+    }
+    if separator == 0u64 {
+        return out
+    }
+    let key: str = text[start..start + separator].clone()
+    let value_start: u64 = start + separator + 1u64
+    let value: str = text[value_start..start + length].clone()
+    out.push(Line { key: key, value: value })
+    out
+}
+
+/// Where the first `=` sits in the line at `start` of `length`, or `length` when it has none.
+priv fn index_of_equals(text: str, start: u64, length: u64) -> u64 {
+    let i: u64 = 0u64
+    while i < length {
+        if text.byte(start + i) == 61u8 {
+            return i
+        }
+        i = i + 1u64
+    }
+    length
+}
+
+/// The settings `text` describes, on top of `fallback` for every key it does not mention.
+pub fn Settings.parse(text: str, fallback: Settings) -> Settings {
+    let found: Vec<Line> = lines_of(text)
+    let directory: str = value_of(found, "directory", fallback.directory.clone())
+    let concurrency: u64 = number_of(found, "max_concurrent", fallback.max_concurrent)
+    let theme: bloodflow.ui.Preference =
+        theme_of(value_of(found, "theme", theme_key(fallback.theme)))
+    let notifications: bool = flag_of(found, "notifications", fallback.notifications)
+    let conflict: Conflict =
+        match Conflict.of(value_of(found, "conflict", Conflict.key(fallback.conflict))) {
+        .None => fallback.conflict,
+        .Some(stated) => stated,
+    }
+    let shutdown: ShutdownPolicy = shutdown_of(
+        value_of(found, "shutdown", ShutdownPolicy.key(fallback.shutdown)), fallback.shutdown,
+    )
+    Settings {
+        directory: directory,
+        max_concurrent: concurrency,
+        theme: theme,
+        notifications: notifications,
+        conflict: conflict,
+        shutdown: shutdown,
+    }
+}
+
+/// The value `key` has in `found`, or `fallback` when it is absent.
+pub fn value_of(found: Vec<Line>, key: str, fallback: str) -> str {
+    for i in 0..found.len() {
+        if found[i].key == key {
+            return value_at(found, i)
+        }
+    }
+    fallback.clone()
+}
+
+/// The value of the line at `i`, as an owned copy.
+///
+/// A separate function so the copy is inside a call rather than inside the caller's loop.
+priv fn value_at(found: Vec<Line>, i: u64) -> str {
+    found[i].value.clone()
+}
+
+/// The number `key` has in `found`, or `fallback` when it is absent or not a number.
+pub fn number_of(found: Vec<Line>, key: str, fallback: u64) -> u64 {
+    let text: str = value_of(found, key, "")
+    if text.len == 0u64 {
+        return fallback
+    }
+    let parsed: std.Result<u64, str> = try {
+        let value: u64 = std.num.parse_u64(text.clone())?
+        std.Result.Ok { value: value }
+    } catch {
+        std.Malformed { .. } => std.Result.Err { error: "malformed" },
+        std.Overflow { .. } => std.Result.Err { error: "overflow" },
+    }
+    match parsed {
+        .Ok { value } => value,
+        .Err { .. } => fallback,
+    }
+}
+
+/// Whether `key` is `on` in `found`, defaulting to `fallback`.
+pub fn flag_of(found: Vec<Line>, key: str, fallback: bool) -> bool {
+    let text: str = value_of(found, key, "")
+    if std.text.eq_ignore_ascii_case(text.clone(), "on") {
+        return true
+    }
+    if std.text.eq_ignore_ascii_case(text.clone(), "off") {
+        return false
+    }
+    fallback
+}
+
+/// The shutdown policy a stored name means, or `fallback` when the name is not one.
+pub fn shutdown_of(text: str, fallback: ShutdownPolicy) -> ShutdownPolicy {
+    if std.text.eq_ignore_ascii_case(text.clone(), "discard") {
+        return ShutdownPolicy.DiscardPartials
+    }
+    if std.text.eq_ignore_ascii_case(text.clone(), "keep") {
+        return ShutdownPolicy.KeepPartials
+    }
+    fallback
+}
+
+/// `Settings.save`'s staging name beside `path`.
+pub fn staging_of(path: str) -> str {
+    let out: str = std.text.with_capacity(path.len + 8u64)
+    out.push(path.clone())
+    out.push(".staging")
+    out
+}
+
+/// Writes `s` to `path`, staging beside it and publishing by rename.
+///
+/// A settings file that was half written is worse than one that was never written: the application
+/// would start with a directory of "" and no way to know it was not the person's choice.
+pub fn Settings.save(s: Settings, path: str)
+    -> () needs { std.sys.Fs } fails { bloodflow.disk.DiskError } {
+    let part: str = staging_of(path.clone())
+    bloodflow.disk.remove_quiet(part.clone())
+    bloodflow.disk.create_empty(part.clone())?
+    let payload: [u8] = Settings.render(s)
+    bloodflow.disk.append_bytes(part.clone(), payload)?
+    bloodflow.disk.flush_file(part.clone())?
+    bloodflow.disk.publish(part.clone(), path.clone())?
+}
+
+/// The settings stored at `path`, on top of `fallback`.
+///
+/// An empty file produces `fallback` — there is nothing in it to override anything with. A file that
+/// cannot be read at all is an error the caller decides about: a settings pane can offer the defaults, a
+/// test can fail, and neither is guessed at here.
+pub fn Settings.load(path: str, fallback: Settings) -> Settings
+    needs { std.sys.Fs } fails { bloodflow.disk.DiskError } {
+    let bytes: std.bytes.Bytes = bloodflow.disk.read_bytes(path.clone(), 16384u64)?
+    let text: str = std.text.from_utf8_lossy(bytes.view_of())
+    if text.len == 0u64 {
+        return fallback.clone()
+    }
+    Settings.parse(text, fallback)
+}

@@ -1,6 +1,6 @@
 # Phase 2.16 — the typed command result model
 
-Phase 2.16 adds `nexus.http.CommandResult`: the answer a command will one day get, defined now so the
+Phase 2.16 adds `bloodflow.http.CommandResult`: the answer a command will one day get, defined now so the
 contract exists before anything can answer.
 
 **It defines outcomes and nothing else.** No command executor, handler or dispatcher, no event
@@ -82,7 +82,7 @@ constructs when it has something to report.
 
 ## 6. Tests
 
-`nexus/http/src/result_tests.blood`, 11 cases:
+`bloodflow/http/src/result_tests.blood`, 11 cases:
 
 - all seven categories and their exact codes, plus `is_success` for both answers;
 - a success carrying the snapshot it produced: code, message, id, snapshot, no error, validation clean,

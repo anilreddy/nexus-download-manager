@@ -38,11 +38,11 @@ limitation is fixable inside this workspace or waits on the language and its sta
 ## 3. Limits of the queue, pipeline and scheduling
 
 - The queue, priority, retry and lifecycle **models** are complete and tested, and the **pipeline**
-  drives them through `nexus.transport.HttpFetch`, which is a mock transport.
-- The **real** engine (`nexus.download`) is not wired to those models: no task id, no progress
+  drives them through `bloodflow.transport.HttpFetch`, which is a mock transport.
+- The **real** engine (`bloodflow.download`) is not wired to those models: no task id, no progress
   event, no state transition is produced by a real transfer. Two well-tested halves,
   an unimplemented join.
-- `nexus.app` is a bootstrap program. It prints what it is and shuts down; it has no download verb.
+- `bloodflow.app` is a bootstrap program. It prints what it is and shuts down; it has no download verb.
 
 ## 4. Behaviour that is refused rather than supported
 
@@ -84,7 +84,7 @@ The code is written against these, and the three OS jobs of `blood-ci.yml` run t
 
 - **No window.** Blood 0.0.30's native toolkit is a fetched `[ffi]` package (`ui`), and this workspace
   has no fetched dependency, no `package.lock`, no FFI grant and no fetch step in CI; the hosted
-  runners have neither a GPU nor a display. `nexus.ui` therefore holds the design system and the state
+  runners have neither a GPU nor a display. `bloodflow.ui` therefore holds the design system and the state
   model, and draws nothing (Phase 2.41, `phase2-desktop-ui.md`).
 - **No WCAG claim.** Legibility is checked as Rec. 601 luma separation, not as a contrast ratio: the
   ratio needs the sRGB curve raised to 2.4, and this workspace has no floating point. The floors are
@@ -98,7 +98,7 @@ The code is written against these, and the three OS jobs of `blood-ci.yml` run t
   rows, and the program prints that caption every time it runs. Three things they do not contain: any
   blur, any shadow, and any glyph — a text run is a solid bar at the run's x-height. A plate therefore
   proves layout, colour and composition, and proves nothing about type.
-- **No GPU, no window, no animation, no partial repaint.** `nexus.render` computes the damage between two
+- **No GPU, no window, no animation, no partial repaint.** `bloodflow.render` computes the damage between two
   frames and tests it; the reference backend redraws whole frames, because applying damage is a backend
   capability that has no backend. `Effects.full()` exists as a level a future device could be given, and
   nothing here can perform it.

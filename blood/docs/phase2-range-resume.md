@@ -9,27 +9,27 @@ This phase closes that hole with the mechanism HTTP already defines for it, and 
 top: a `Range` request for the bytes that are missing, a `Content-Range` response validated against the
 offset that was asked for, an `If-Range` guard that makes the server itself refuse to splice two versions
 of a resource, and a small text record beside the partial file that says which resource those bytes came
-from. Three files are added to `nexus.download` — `range.blood`, `recovery.blood` and `resume.blood` —
+from. Three files are added to `bloodflow.download` — `range.blood`, `recovery.blood` and `resume.blood` —
 and three test files, for 33 tests of which 7 interrupt a real loopback download and continue it.
 
 ## 1. What was already there, and what it could not do
 
 Checked before a line was written, against the merged workspace and the pinned toolchain (Blood 0.0.30):
 
-- `nexus.net.Connection`, `nexus.net.Endpoint` — a real TCP connection, dialled by host and port;
-- `nexus.wire.ResponseStream` — the response head plus the body in bounded pieces, content-length,
+- `bloodflow.net.Connection`, `bloodflow.net.Endpoint` — a real TCP connection, dialled by host and port;
+- `bloodflow.wire.ResponseStream` — the response head plus the body in bounded pieces, content-length,
   chunked and close-delimited framing, `WireError` with its own categories;
-- `nexus.wire.Head.get` — header lookup that is case-insensitive, which is what `Content-Range`,
+- `bloodflow.wire.Head.get` — header lookup that is case-insensitive, which is what `Content-Range`,
   `Accept-Ranges`, `ETag` and `Last-Modified` need;
-- `nexus.disk` — `create_empty`, `append_bytes` (answering the file's size after the write),
+- `bloodflow.disk` — `create_empty`, `append_bytes` (answering the file's size after the write),
   `flush_file` (`fsync`/`F_FULLFSYNC`/`FlushFileBuffers`), `publish` (one rename), `size_of`,
   `remove_quiet`, and `resolve`, which computes the final and staging paths without touching the disk;
-- `nexus.storage.StorageSink.File` — the staging-then-publish sink of Phase 2.35, whose `abort`
+- `bloodflow.storage.StorageSink.File` — the staging-then-publish sink of Phase 2.35, whose `abort`
   **deletes** the staging file.
 
 That last fact decided the shape of this phase. A resumable download cannot use a sink whose failure path
-erases the bytes it is trying to keep, and changing `nexus.storage`'s contract to add a "keep" verb would
-be replacing working code to serve a new caller. So `resume.blood` writes through `nexus.disk`'s own file
+erases the bytes it is trying to keep, and changing `bloodflow.storage`'s contract to add a "keep" verb would
+be replacing working code to serve a new caller. So `resume.blood` writes through `bloodflow.disk`'s own file
 primitives directly, and the two paths stay separated and honest about it: `begin`/`finish` remain the
 2.36 exchange with its staging sink, and `begin_resume`/`finish_resume` are the resumable one, which
 appends to the partial file and publishes only when it is whole. Both write the same bytes to the same
@@ -56,10 +56,10 @@ which is what the record and the report say.
 ## 3. The record beside the partial file
 
 A partial file knows how long it is; it does not know what it is. `recovery.blood` writes the rest beside
-it — `<filename>.nexus-resume` in the same directory, with the same leaf rule applied to the name:
+it — `<filename>.bloodflow-resume` in the same directory, with the same leaf rule applied to the name:
 
 ```
-nexus.download.resume v1
+bloodflow.download.resume v1
 url http://127.0.0.1:8080/files/payload.bin
 dir /tmp/nexus-downloads
 file payload.bin
@@ -72,7 +72,7 @@ modified Mon, 01 Jan 2024 00:00:00 GMT
 The format is versioned by its banner, line oriented, and read strictly: an unknown line, a missing
 required field, a wrong banner, a `stored` count that is not decimal digits — each is `Corrupt` with the
 reason, never a half-trusted record. `none` states an absent validator and `unknown` an unstated total, so
-absence is written down rather than implied. The write goes through `std.sys.Fs` and `nexus.disk`, and
+absence is written down rather than implied. The write goes through `std.sys.Fs` and `bloodflow.disk`, and
 the flush is the disk layer's own `fsync`, so what a later process reads is what reached the medium.
 
 ## 4. The decision, before a socket is opened
@@ -100,7 +100,7 @@ resource's bytes to the first one's:
 - **`206`** — the `Content-Range` must exist, must parse, and must answer the request that was sent
   (`answers`); the response's validators are then compared with the recorded ones and a `Changed`
   verdict refuses the continuation. Only then does the body get appended, one window at a time, through
-  `nexus.disk.append_bytes`, with the file's size after every append checked against the bytes accounted
+  `bloodflow.disk.append_bytes`, with the file's size after every append checked against the bytes accounted
   for. A short write, a size that disagrees, a body that ends at the wrong length: each stops the
   exchange with the partial kept and the record rewritten to the bytes that are really there.
 - **`200`** — the server ignored the range, or refused the `If-Range` guard and sent the whole resource.
