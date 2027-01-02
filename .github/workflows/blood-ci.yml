@@ -289,7 +289,7 @@ jobs:
           # Load the pinned workspace and the release's precompiled standard library store, then
           # run every check the phase documents.
           blood_step load load .
-          blood_step check check
+          blood_step check --all-errors check
           blood_step lint lint
           blood_step test test
           printf '::notice title=Blood test verdict (%s)::%s\n' "${{ matrix.os }}" "$(tail -n 4 test.log | tr '\n' ' ')"

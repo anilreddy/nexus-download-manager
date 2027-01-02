@@ -137,10 +137,10 @@ test "the reference backend renders depth the way the design's flat fallback doe
     let img: Image = Image.of(paints, theme, 24u64, 24u64)
     assert at(img.scanlines, img.width, 8u64, 20u64) == theme.canvas
     assert at(img.scanlines, img.width, 8u64, 8u64) == theme.canvas
-    let glass: Vec<nexus.render.Paint> = Vec.new()
-    nexus.render.Glass.surface(mut glass, nexus.render.Area.of(0u64, 0u64, 12u64, 12u64), .Raised,
+    let layered: Vec<nexus.render.Paint> = Vec.new()
+    nexus.render.glass(mut layered, nexus.render.Area.of(0u64, 0u64, 12u64, 12u64), .Raised,
         nexus.render.Effects.full())
-    let panel: Image = Image.of(glass, theme, 12u64, 12u64)
+    let panel: Image = Image.of(layered, theme, 12u64, 12u64)
     // The border is drawn, so the panel has an edge even with no blur and no shadow behind it.
     assert at(panel.scanlines, panel.width, 6u64, 0u64) == theme.border
     assert at(panel.scanlines, panel.width, 6u64, 6u64) != theme.canvas
