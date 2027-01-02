@@ -132,8 +132,7 @@ priv const X_WHOLE_DRAWABLE: u32 = 16384u32;
 ///
 /// Linux-only, so the compiler prunes every one of these declarations on Windows and macOS: those builds
 /// ask the linker for no X11 symbol at all and do not need the library installed.
-@target(os: "linux")
-priv shareable extern service Xlib {
+pub shareable extern service Xlib {
     fn open_display(name: XText) -> Option<XDisplay> = "XOpenDisplay";
     fn default_root_window(display: XDisplay) -> u64 = "XDefaultRootWindow";
     fn create_simple_window(
@@ -168,128 +167,104 @@ priv shareable extern service Xlib {
 
 /// Opens the display the caller named. `None` is Xlib's `NULL`, which on a machine with no server is an
 /// answer rather than a failure: the caller turns it into [[OpenOutcome.NoDisplay]].
-priv fn x11_display(name: str) -> Option<XDisplay> {
+priv fn x11_display(name: str) -> Option<XDisplay> needs { bloodflow.platform.Xlib } {
     if std.os.target_os() == 0u8 {
-        return provide { Xlib } {
-            Xlib.open_display(XText.of(name))
-        }
+                Xlib.open_display(XText.of(name))
     }
     Option.None
 }
 
 /// The root window of the default screen: the parent a top-level window is created under.
-priv fn x11_root(display: XDisplay) -> u64 {
+priv fn x11_root(display: XDisplay) -> u64 needs { bloodflow.platform.Xlib } {
     if std.os.target_os() == 0u8 {
-        return provide { Xlib } {
-            Xlib.default_root_window(display)
-        }
+                Xlib.default_root_window(display)
     }
     0u64
 }
 
 /// One top-level window at the requested size, with the theme's canvas as both border and background so a
 /// resize exposes the theme rather than the server's default grey.
-priv fn x11_create(display: XDisplay, parent: u64, spec: WindowSpec) -> u64 {
+priv fn x11_create(display: XDisplay, parent: u64, spec: WindowSpec) -> u64 needs { bloodflow.platform.Xlib } {
     let background: u64 = spec.background.to_u64()
     if std.os.target_os() == 0u8 {
-        return provide { Xlib } {
-            Xlib.create_simple_window(
-                display, parent, 0i32, 0i32, spec.width.to_u32(), spec.height.to_u32(), 0u32, background, background,
-            )
-        }
+                Xlib.create_simple_window(
+            display, parent, 0i32, 0i32, spec.width.to_u32(), spec.height.to_u32(), 0u32, background, background,
+        )
     }
     0u64
 }
 
 /// The title the window manager shows.
-priv fn x11_name(display: XDisplay, window: u64, title: str) -> i32 {
+priv fn x11_name(display: XDisplay, window: u64, title: str) -> i32 needs { bloodflow.platform.Xlib } {
     if std.os.target_os() == 0u8 {
-        return provide { Xlib } {
-            Xlib.store_name(display, window, XText.of(title))
-        }
+                Xlib.store_name(display, window, XText.of(title))
     }
     0i32
 }
 
 /// `WM_DELETE_WINDOW`: the atom a window manager sends instead of killing the connection.
-priv fn x11_wm_delete(display: XDisplay) -> u64 {
+priv fn x11_wm_delete(display: XDisplay) -> u64 needs { bloodflow.platform.Xlib } {
     if std.os.target_os() == 0u8 {
-        return provide { Xlib } {
-            Xlib.intern_atom(display, XText.of("WM_DELETE_WINDOW"), 0i32)
-        }
+                Xlib.intern_atom(display, XText.of("WM_DELETE_WINDOW"), 0i32)
     }
     0u64
 }
 
 /// Registers that atom as one this window accepts, which is what makes a close button a request rather
 /// than a disconnection.
-priv fn x11_wm_protocols(display: XDisplay, window: u64, atom: u64) -> i32 {
+priv fn x11_wm_protocols(display: XDisplay, window: u64, atom: u64) -> i32 needs { bloodflow.platform.Xlib } {
     if std.os.target_os() == 0u8 {
-        return provide { Xlib } {
-            Xlib.set_wm_protocols(display, window, XAtoms { first: atom }, 1i32)
-        }
+                Xlib.set_wm_protocols(display, window, XAtoms { first: atom }, 1i32)
     }
     0i32
 }
 
 /// Subscribes to the seven event masks in [[X_EVENT_MASK]].
-priv fn x11_select(display: XDisplay, window: u64) -> i32 {
+priv fn x11_select(display: XDisplay, window: u64) -> i32 needs { bloodflow.platform.Xlib } {
     if std.os.target_os() == 0u8 {
-        return provide { Xlib } {
-            Xlib.select_input(display, window, X_EVENT_MASK)
-        }
+                Xlib.select_input(display, window, X_EVENT_MASK)
     }
     0i32
 }
 
 /// The graphics context every paint goes through. A mask of zero asks for no values, so [[XGcValues]] is
 /// never read.
-priv fn x11_gc(display: XDisplay, window: u64) -> Option<XGc> {
+priv fn x11_gc(display: XDisplay, window: u64) -> Option<XGc> needs { bloodflow.platform.Xlib } {
     if std.os.target_os() == 0u8 {
-        return provide { Xlib } {
-            Xlib.create_gc(display, window, 0u64, XGcValues { words: [0u64; 12] })
-        }
+                Xlib.create_gc(display, window, 0u64, XGcValues { words: [0u64; 12] })
     }
     Option.None
 }
 
 /// Maps the window: until this call it exists and is not on screen.
-priv fn x11_map(display: XDisplay, window: u64) -> i32 {
+priv fn x11_map(display: XDisplay, window: u64) -> i32 needs { bloodflow.platform.Xlib } {
     if std.os.target_os() == 0u8 {
-        return provide { Xlib } {
-            Xlib.map_window(display, window)
-        }
+                Xlib.map_window(display, window)
     }
     0i32
 }
 
 /// Round-trips to the server, so "the window is open" means the server has it rather than that a request
 /// is sitting in a client-side buffer.
-priv fn x11_sync(display: XDisplay) -> i32 {
+priv fn x11_sync(display: XDisplay) -> i32 needs { bloodflow.platform.Xlib } {
     if std.os.target_os() == 0u8 {
-        return provide { Xlib } {
-            Xlib.sync(display, 0i32)
-        }
+                Xlib.sync(display, 0i32)
     }
     0i32
 }
 
 /// Sends whatever is buffered, so a frame is not held back.
-priv fn x11_flush(display: XDisplay) -> i32 {
+priv fn x11_flush(display: XDisplay) -> i32 needs { bloodflow.platform.Xlib } {
     if std.os.target_os() == 0u8 {
-        return provide { Xlib } {
-            Xlib.flush(display)
-        }
+                Xlib.flush(display)
     }
     0i32
 }
 
 /// The next event, blocking until there is one. This is the idle strategy: no timer, no polling interval.
-priv fn x11_wait(display: XDisplay, mut event: XEvent) -> i32 {
+priv fn x11_wait(display: XDisplay, mut event: XEvent) -> i32 needs { bloodflow.platform.Xlib } {
     if std.os.target_os() == 0u8 {
-        return provide { Xlib } {
-            Xlib.next_event(display, mut event)
-        }
+                Xlib.next_event(display, mut event)
     }
     0i32
 }
@@ -346,7 +321,7 @@ pub fn x11_next(w: Window) -> NativeEvent {
 /// `message_type` atom in word 5 and `data.l[0]` in word 7 and the window it is for in word 4; a
 /// `ButtonPress` puts x and y in word 8 and the button number in the low half of word 10; a `KeyPress`
 /// puts the keycode in the high half of word 10.
-priv fn x11_decode(event: XEvent, window: u64, wm_delete: u64) -> NativeEvent {
+priv fn x11_decode(event: XEvent, window: u64, wm_delete: u64) -> NativeEvent needs { bloodflow.platform.Xlib } {
     let kind: u64 = event.words[0] & 0xFFu64
     if kind == X_CLIENT_MESSAGE {
         let protocol: u64 = event.words[5]
@@ -407,21 +382,17 @@ pub fn x11_fill(w: Window, color: u32) -> bool {
 }
 
 /// Sets the graphics context's foreground pixel.
-priv fn x11_set_foreground(display: XDisplay, gc: XGc, pixel: u64) -> i32 {
+priv fn x11_set_foreground(display: XDisplay, gc: XGc, pixel: u64) -> i32 needs { bloodflow.platform.Xlib } {
     if std.os.target_os() == 0u8 {
-        return provide { Xlib } {
-            Xlib.set_foreground(display, gc, pixel)
-        }
+                Xlib.set_foreground(display, gc, pixel)
     }
     0i32
 }
 
 /// Fills the whole drawable; the server clips it to the window's current size.
-priv fn x11_fill_rect(display: XDisplay, window: u64, gc: XGc) -> i32 {
+priv fn x11_fill_rect(display: XDisplay, window: u64, gc: XGc) -> i32 needs { bloodflow.platform.Xlib } {
     if std.os.target_os() == 0u8 {
-        return provide { Xlib } {
-            Xlib.fill_rectangle(display, window, gc, 0i32, 0i32, X_WHOLE_DRAWABLE, X_WHOLE_DRAWABLE)
-        }
+                Xlib.fill_rectangle(display, window, gc, 0i32, 0i32, X_WHOLE_DRAWABLE, X_WHOLE_DRAWABLE)
     }
     0i32
 }
@@ -451,31 +422,25 @@ pub fn x11_close(mut w: Window) -> bool {
 }
 
 /// `XDestroyWindow`.
-priv fn x11_destroy(display: XDisplay, window: u64) -> i32 {
+priv fn x11_destroy(display: XDisplay, window: u64) -> i32 needs { bloodflow.platform.Xlib } {
     if std.os.target_os() == 0u8 {
-        return provide { Xlib } {
-            Xlib.destroy_window(display, window)
-        }
+                Xlib.destroy_window(display, window)
     }
     0i32
 }
 
 /// `XFreeGC`.
-priv fn x11_free_gc(display: XDisplay, gc: XGc) -> i32 {
+priv fn x11_free_gc(display: XDisplay, gc: XGc) -> i32 needs { bloodflow.platform.Xlib } {
     if std.os.target_os() == 0u8 {
-        return provide { Xlib } {
-            Xlib.free_gc(display, gc)
-        }
+                Xlib.free_gc(display, gc)
     }
     0i32
 }
 
 /// `XCloseDisplay`: the connection itself, last.
-priv fn x11_close_display(display: XDisplay) -> i32 {
+priv fn x11_close_display(display: XDisplay) -> i32 needs { bloodflow.platform.Xlib } {
     if std.os.target_os() == 0u8 {
-        return provide { Xlib } {
-            Xlib.close_display(display)
-        }
+                Xlib.close_display(display)
     }
     0i32
 }
@@ -531,41 +496,33 @@ pub fn x11_request_focus(display_name: str, target: u64) -> bool {
 }
 
 /// `XInternAtom` with `only_if_exists = False`.
-priv fn x11_atom(display: XDisplay, name: str) -> u64 {
+priv fn x11_atom(display: XDisplay, name: str) -> u64 needs { bloodflow.platform.Xlib } {
     if std.os.target_os() == 0u8 {
-        return provide { Xlib } {
-            Xlib.intern_atom(display, XText.of(name), 0i32)
-        }
+                Xlib.intern_atom(display, XText.of(name), 0i32)
     }
     0u64
 }
 
 /// `XSendEvent` with an empty mask: the event goes to the window named, and to nothing else.
-priv fn x11_send(display: XDisplay, window: u64, mut event: XEvent) -> i32 {
+priv fn x11_send(display: XDisplay, window: u64, mut event: XEvent) -> i32 needs { bloodflow.platform.Xlib } {
     if std.os.target_os() == 0u8 {
-        return provide { Xlib } {
-            Xlib.send_event(display, window, 0i32, 0i64, mut event)
-        }
+                Xlib.send_event(display, window, 0i32, 0i64, mut event)
     }
     0i32
 }
 
 /// `XResizeWindow`.
-priv fn x11_resize(display: XDisplay, window: u64, width: u64, height: u64) -> i32 {
+priv fn x11_resize(display: XDisplay, window: u64, width: u64, height: u64) -> i32 needs { bloodflow.platform.Xlib } {
     if std.os.target_os() == 0u8 {
-        return provide { Xlib } {
-            Xlib.resize_window(display, window, width.to_u32(), height.to_u32())
-        }
+                Xlib.resize_window(display, window, width.to_u32(), height.to_u32())
     }
     0i32
 }
 
 /// `XSetInputFocus`.
-priv fn x11_focus(display: XDisplay, window: u64) -> i32 {
+priv fn x11_focus(display: XDisplay, window: u64) -> i32 needs { bloodflow.platform.Xlib } {
     if std.os.target_os() == 0u8 {
-        return provide { Xlib } {
-            Xlib.set_input_focus(display, window, X_REVERT_TO_PARENT, 0u64)
-        }
+                Xlib.set_input_focus(display, window, X_REVERT_TO_PARENT, 0u64)
     }
     0i32
 }

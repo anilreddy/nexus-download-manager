@@ -50,13 +50,14 @@ pub const EXIT_RUNTIME: u8 = 5u8;
 /// The program root: the standard stream for the trace, the environment for the display name and the
 /// command line. Those two are the only host layers this program asks for.
 pub fn main() -> u8 {
-    provide { std.sys.SystemStdio, std.sys.SystemEnv } {
+    provide { std.sys.SystemStdio, std.sys.SystemEnv, bloodflow.platform.Xlib } {
         run()
     }
 }
 
 /// Reads the command line, opens the window on the display the caller named, and reports what happened.
-pub fn run() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+pub fn run() -> u8
+    needs { std.sys.Env, std.sys.Stdio, bloodflow.platform.Xlib } {
     let mode: str = argument(0u64, "smoke")
     let dark: bool = flag("--dark")
     let light: str = if dark { "dark" } else { "light" }
@@ -101,7 +102,8 @@ pub fn run() -> u8 needs { std.sys.Env, std.sys.Stdio } {
 ///
 /// The window id is the first argument after `drive`, exactly as `serve` printed it, so the two processes
 /// agree on the handle without a file, a socket or a shim between them.
-priv fn drive(display: str) -> u8 needs { std.sys.Env, std.sys.Stdio } {
+priv fn drive(display: str) -> u8
+    needs { std.sys.Env, std.sys.Stdio, bloodflow.platform.Xlib } {
     let handle_text: str = argument(1u64, "0")
     let handle: u64 = match bloodflow.config.parse_u64(handle_text) {
         .Some(value) => value,
@@ -122,7 +124,7 @@ priv fn drive(display: str) -> u8 needs { std.sys.Env, std.sys.Stdio } {
 /// Two numbers rather than one `WxH` string on purpose: the command line is parsed by `parse_u64`, which
 /// is the same function the configuration reads numbers with, so there is no second number syntax in this
 /// workspace and no string surgery here.
-priv fn request_resize_of(display: str, handle: u64) -> bool needs { std.sys.Env } {
+priv fn request_resize_of(display: str, handle: u64) -> bool needs { std.sys.Env, bloodflow.platform.Xlib } {
     let width: u64 = number_of("--resize-width", 0u64)
     let height: u64 = number_of("--resize-height", 0u64)
     if width == 0u64 || height == 0u64 {
@@ -149,7 +151,7 @@ priv fn number_of(name: str, fallback: u64) -> u64 needs { std.sys.Env } {
 
 /// Open, paint, report, close: the smallest path that proves a window exists and can be drawn into.
 priv fn smoke(mut window: bloodflow.platform.Window, adapter: str, display: str, background: u32) -> u8
-    needs { std.sys.Stdio } {
+    needs { std.sys.Stdio, bloodflow.platform.Xlib } {
     let size: bloodflow.platform.Extent = window.size()
     let handle: u64 = window.handle()
     std.sys.Stdio.eprintln("shell: adapter=${adapter} display=${display}")
@@ -164,7 +166,7 @@ priv fn smoke(mut window: bloodflow.platform.Window, adapter: str, display: str,
 /// Open, paint, stay: handle events until the window is asked to close or the budget is spent, and report
 /// every event as it is handled so a driver in another process can see its own messages arrive.
 priv fn serve(mut window: bloodflow.platform.Window, adapter: str, display: str, background: u32) -> u8
-    needs { std.sys.Env, std.sys.Stdio } {
+    needs { std.sys.Env, std.sys.Stdio, bloodflow.platform.Xlib } {
     let size: bloodflow.platform.Extent = window.size()
     let handle: u64 = window.handle()
     let budget: u64 = budget_of(DEFAULT_BUDGET)
@@ -208,7 +210,8 @@ priv fn serve(mut window: bloodflow.platform.Window, adapter: str, display: str,
 }
 
 /// Closes the window, reports what the close released, and answers the process exit code.
-priv fn report_closed(mut window: bloodflow.platform.Window, handled: u64) -> u8 needs { std.sys.Stdio } {
+priv fn report_closed(mut window: bloodflow.platform.Window, handled: u64) -> u8
+    needs { std.sys.Stdio, bloodflow.platform.Xlib } {
     let released: bool = window.close()
     std.sys.Stdio.eprintln("shell: closed released=${yes(released)} open=${yes(window.is_open())} events=${handled}")
     if released && !window.is_open() {
