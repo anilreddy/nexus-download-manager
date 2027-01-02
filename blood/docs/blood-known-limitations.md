@@ -94,6 +94,16 @@ The code is written against these, and the three OS jobs of `blood-ci.yml` run t
 - **No virtualised list.** The query answers with positions and is O(n²) in the number of matching
   rows, which is fine for a screen of rows and is not a plan for ten thousand. That needs a measured
   benchmark before it is claimed.
+- **The plates are not screenshots.** They are CPU renders of the real components over synthetic sample
+  rows, and the program prints that caption every time it runs. Three things they do not contain: any
+  blur, any shadow, and any glyph — a text run is a solid bar at the run's x-height. A plate therefore
+  proves layout, colour and composition, and proves nothing about type.
+- **No GPU, no window, no animation, no partial repaint.** `nexus.render` computes the damage between two
+  frames and tests it; the reference backend redraws whole frames, because applying damage is a backend
+  capability that has no backend. `Effects.full()` exists as a level a future device could be given, and
+  nothing here can perform it.
+- **No font, and no plan to invent one.** Greeked text is a stated substitute, not a first step: a
+  typeface is an asset with licensing and shaping problems, and `std` has no text API at all.
 - **No tray, no file drop, no Linux notifications.** Phase 1 found none of these in the toolkit, and
   no phase has closed them; a download manager without a tray is a beta decision.
 

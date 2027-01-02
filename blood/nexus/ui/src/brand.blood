@@ -1,0 +1,92 @@
+/// The BloodFlow identity: four named tokens over the palette, so a component never types a hex value
+/// and a brand change is one edit in one file.
+///
+/// The palette in `theme.blood` is the *system*: it names what a colour is for (canvas, surface, border,
+/// text, accent, status). This file is the *brand*: it names the four reds the identity is made of, and
+/// each one is anchored to the system role it must equal. The tests in `brand_tests.blood` assert that
+/// anchor, which is what stops the identity and the palette drifting apart — a brand token that stops
+/// matching its role is a build failure, not a review note.
+///
+/// One number matters here and it is measured, not asserted by taste: `#85858F`, the value a brand sheet
+/// hands over as *secondary text*, is **3.65:1 on white**. That clears the 3:1 floor for a mark and not
+/// the 4.5:1 floor for body text, so the palette uses it as the tertiary/quiet role in the light
+/// appearance and keeps a measured 6.59:1 value for body text. In the dark appearance the same value
+/// measures 4.79:1 on the surface and 4.33:1 on the raised surface, so it stays the quiet role there
+/// too. `docs/phase2-rendering-foundation.md` tabulates every pair with the real sRGB curve.
+namespace nexus.ui;
+
+/// The one accent: `#D92D3E`. The language's own red, and the same value in both appearances, because
+/// a brand colour that changes with the appearance is two brands.
+pub fn Brand.blood_red() -> Color {
+    Color.rgb(217u8, 45u8, 62u8)
+}
+
+/// The deepest crimson: `#A91F35`. The accent one step away from the surface, which is what a pressed
+/// control shows and what a filled control's own shadow leans towards.
+pub fn Brand.deep_crimson() -> Color {
+    Color.rgb(169u8, 31u8, 53u8)
+}
+
+/// The bright red: `#F04452`. Used where a red has to be seen *on dark*, which is why it is the dark
+/// appearance's focus ring and the highlight a glass surface picks up — and why the light appearance
+/// does not use it: `#F04452` on white is 3.35:1, under the floor for text.
+pub fn Brand.bright_red() -> Color {
+    Color.rgb(240u8, 68u8, 82u8)
+}
+
+/// The soft red: `#FCEBED`. The wash under a selected row in the light appearance — a tint, never a
+/// fill with text on it, except where the text is the primary ink at 15.2:1.
+pub fn Brand.soft_red() -> Color {
+    Color.rgb(252u8, 235u8, 237u8)
+}
+
+/// The four identity tokens for `t`, resolved through the palette rather than re-typed.
+///
+/// The two that exist as roles resolve to those roles — the accent and its pressed step are identical in
+/// both appearances, and the tint is the light appearance's `AccentTint`. The bright red resolves to the
+/// dark appearance's focus role when it has one, which is the only place the system uses that value.
+@derive(std.Eq, Copy, Show)
+pub struct Identity {
+    pub blood_red: Color,
+    pub deep_crimson: Color,
+    pub bright_red: Color,
+    pub soft_red: Color,
+}
+
+/// The identity as the palette implements it.
+pub fn Brand.identity(t: Theme) -> Identity {
+    Identity {
+        blood_red: Theme.role(t, Role.Accent),
+        deep_crimson: Theme.role(t, Role.AccentPressed),
+        bright_red: match t.appearance {
+            .Dark => Theme.role(t, Role.Focus),
+            .Light => Brand.bright_red(),
+        },
+        soft_red: match t.appearance {
+            .Light => Theme.role(t, Role.AccentTint),
+            .Dark => Brand.soft_red(),
+        },
+    }
+}
+
+/// One line per identity token: the name, the hex, and its contrast against the surface it is drawn on
+/// in thousandths, measured with the palette's own integer curve.
+///
+/// This is what a renderer's report prints, so the numbers in a document and the numbers in a test come
+/// from the same function.
+pub fn Brand.ledger(t: Theme) -> Vec<str> {
+    let identity: Identity = Brand.identity(t)
+    let lines: Vec<str> = Vec.new()
+    lines.push(token_line("blood_red", identity.blood_red, t.surface))
+    lines.push(token_line("deep_crimson", identity.deep_crimson, t.surface))
+    lines.push(token_line("bright_red", identity.bright_red, t.canvas))
+    lines.push(token_line("soft_red", identity.soft_red, t.canvas))
+    lines
+}
+
+/// `name #RRGGBB contrast` for one token over one surface.
+priv fn token_line(name: str, c: Color, behind: Color) -> str {
+    let hex: str = Color.hex_text(c)
+    let ratio: u64 = Color.contrast_permille(c, behind)
+    "${name} ${hex} ${ratio}"
+}

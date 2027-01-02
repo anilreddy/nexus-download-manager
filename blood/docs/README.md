@@ -215,6 +215,13 @@ error, or a database.
   executed on all three runners with its trace asserted; the per-platform adapter contract specified
   and **not** written, and the sentence this phase may not say: that a window was opened.
 
+- [`phase2-rendering-foundation.md`](phase2-rendering-foundation.md) — Phase 2.46: the renderer — the
+  capability answer (the standard library has no drawing surface, no image codec and no font), the paint
+  list and its five commands, the four glass layers with their alpha and fallback order, the eleven
+  components of the window, a CPU reference backend that evaluates a paint list into pixels with integer
+  source-over and 4×4 coverage, a PNG encoder written against `std.bytes`, and `nexus.plates`, which
+  renders the design's own screens into seven deterministic frames published from CI — with the three
+  things the backend does not do stated on every frame it writes: no blur, no shadow, no glyphs.
 - [`bloodflow-release-plan.md`](bloodflow-release-plan.md) — Phase 2.45: the first official release —
   the semver line BloodFlow starts on and why it is not NEXUS's `0.6.0`, the platform artifact matrix,
   the eight gates with their states (a native window and TLS are closed, the packaging pipeline does

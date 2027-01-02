@@ -181,7 +181,7 @@ Rust is the **legacy** implementation. It built the retired NEXUS betas, it is a
 
 ### How the pieces fit
 
-Nineteen Blood packages, each with one responsibility and an explicit capability list. Contracts
+Twenty-two Blood packages, each with one responsibility and an explicit capability list. Contracts
 declare nothing and are pure; only the packages that touch the outside world ask for a capability.
 
 | Layer | Packages | Responsibility |
@@ -194,6 +194,7 @@ declare nothing and are pure; only the packages that touch the outside world ask
 | Application | `nexus.desktop` | The queue in front of the real engine, settings, shortcuts, notifications, and interaction state. Its loopback code is a test listener, not a server. |
 | Interface | `nexus.ui` | Tokens, themes, metrics, navigation, the row model, search and order, responsive layout, and the loading/empty/error rule. |
 | Window foundation | `nexus.window`, `nexus.windowhost` | The window lifecycle as a state machine, the frame pump with its two budgets, input intents with the focus gate, display scaling, and the bounded draw list — plus the program that executes them on every runner. No window opens anywhere: the toolkit is a fetched `[ffi]` package this workspace cannot adopt. |
+| Rendering | `nexus.render`, `nexus.raster`, `nexus.plates` | The paint list, the glass layers and damage tracking as geometry; a CPU reference backend that evaluates a paint list into pixels and encodes a PNG; and the program that renders the design's screens to files. No GPU, no blur, no shadow, no font — the text is greeked and the plates say so. |
 | Programs and proofs | `nexus.app`, `nexus.conformance`, `nexus.session`, `nexus.runtime`, `nexus.audit` | The bootstrap program, the deterministic end-to-end program, configuration and the event bus, and the capability proofs. |
 
 ### The download path

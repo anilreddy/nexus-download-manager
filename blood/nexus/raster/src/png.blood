@@ -1,0 +1,179 @@
+/// A PNG encoder, written here because the standard library has none.
+///
+/// The toolchain ships no image format at all — when asked, `std` answered with no drawing, no raster,
+/// no font and no codec — so a renderer whose output cannot leave the process is a renderer nobody can
+/// check. This is the smallest encoder that produces a file other programs already open: one 8-bit
+/// truecolour image, deflate in *stored* blocks, and the two checksums the format requires.
+///
+/// The compression choice is deliberate. Stored blocks are still a valid zlib stream, so every PNG
+/// reader accepts the file, and the encoder needs no Huffman table, no match finder and no compressed
+/// size to be wrong about — about four megabytes per plate, on a build machine, written once. A real
+/// compressor is a later phase's problem and not a correctness risk this one needs to take.
+namespace nexus.raster;
+
+/// What a file write actually landed, so a caller can see a short write as a number rather than a hope.
+@derive(std.Eq, Copy, Show)
+pub struct Written {
+    pub expected: u64,
+    pub actual: u64,
+}
+
+/// Whether the file on disk is exactly the image that was encoded.
+pub fn Written.matches(w: Written) -> bool {
+    w.expected == w.actual && w.expected > 0u64
+}
+
+/// One chunk: its length, its type, its data, and the CRC of type-then-data, which is what PNG checks.
+pub fn Written.line(w: Written) -> str {
+    "png bytes=${w.actual} expected=${w.expected}"
+}
+
+/// Encodes an image as a PNG: the signature, IHDR, one IDAT, IEND.
+pub fn encode(img: Image) -> std.bytes.Bytes {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(img.scanlines.len() + 128u64)
+    byte(mut out, 137u64)
+    byte(mut out, 80u64)
+    byte(mut out, 78u64)
+    byte(mut out, 71u64)
+    byte(mut out, 13u64)
+    byte(mut out, 10u64)
+    byte(mut out, 26u64)
+    byte(mut out, 10u64)
+    let header: std.bytes.Bytes = std.bytes.Bytes.with_capacity(13u64)
+    u32be(mut header, img.width)
+    u32be(mut header, img.height)
+    byte(mut header, 8u64)
+    byte(mut header, 2u64)
+    byte(mut header, 0u64)
+    byte(mut header, 0u64)
+    byte(mut header, 0u64)
+    chunk(mut out, "IHDR", header)
+    chunk(mut out, "IDAT", deflate(img))
+    chunk(mut out, "IEND", std.bytes.Bytes.new())
+    out
+}
+
+/// The zlib stream around the scanlines: the two-byte header, stored deflate blocks, and the Adler-32 of
+/// the uncompressed data, which is what makes the stream check itself.
+pub fn deflate(img: Image) -> std.bytes.Bytes {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(img.scanlines.len() + 64u64)
+    byte(mut out, 0x78u64)
+    byte(mut out, 0x01u64)
+    let total: u64 = img.scanlines.len()
+    let blocks: u64 = if total == 0u64 { 1u64 } else { (total + 65534u64) / 65535u64 }
+    let b: u64 = 0u64
+    while b < blocks {
+        let start: u64 = b * 65535u64
+        let left: u64 = if total > start { total - start } else { 0u64 }
+        let take: u64 = if left > 65535u64 { 65535u64 } else { left }
+        // BFINAL tells the reader this is the last block; BTYPE 00 is stored, so the bytes follow
+        // verbatim behind their own little-endian length and its one's complement.
+        byte(mut out, if b + 1u64 == blocks { 1u64 } else { 0u64 })
+        u16le(mut out, take)
+        u16le(mut out, 65535u64 - take)
+        let i: u64 = 0u64
+        while i < take {
+            byte(mut out, img.scanlines[start + i].to_u64())
+            i = i + 1u64
+        }
+        b = b + 1u64
+    }
+    let a: u64 = 1u64
+    let sum: u64 = 0u64
+    let i: u64 = 0u64
+    while i < total {
+        a = (a + img.scanlines[i].to_u64()) % 65521u64
+        sum = (sum + a) % 65521u64
+        i = i + 1u64
+    }
+    u32be(mut out, (sum << 16u64) | a)
+    out
+}
+
+/// Writes one chunk. The CRC covers the type as well as the data, so a reader that disagrees about a
+/// chunk's kind rejects the chunk rather than misreading it.
+fn chunk(mut out: std.bytes.Bytes, kind: str, data: std.bytes.Bytes) {
+    let size: u64 = data.len()
+    u32be(mut out, size)
+    let tag: Vec<u8> = std.bytes.of_str(kind)
+    let i: u64 = 0u64
+    while i < tag.len() {
+        byte(mut out, tag[i].to_u64())
+        i = i + 1u64
+    }
+    let running: u64 = crc_vec(0xFFFFFFFFu64, tag)
+    let finished: u64 = (crc_slice(running, data.view_of()) ^ 0xFFFFFFFFu64) & 0xFFFFFFFFu64
+    let body: [u8] = data.view_of()
+    let j: u64 = 0u64
+    while j < size {
+        byte(mut out, body[j].to_u64())
+        j = j + 1u64
+    }
+    u32be(mut out, finished)
+}
+
+/// CRC-32 as PNG specifies it: the reflected polynomial, one bit at a time.
+///
+/// Two entry points, one body, because a chunk's type arrives as a `Vec<u8>` from `of_str` and its data
+/// arrives as a `[u8]` borrowed from the buffer: the language does not promise one converts to the other,
+/// and a conversion invented here would be a guess about the standard library rather than a fact.
+fn crc_vec(crc: u64, data: Vec<u8>) -> u64 {
+    let running: u64 = crc
+    let i: u64 = 0u64
+    while i < data.len() {
+        running = crc_step(running, data[i])
+        i = i + 1u64
+    }
+    running
+}
+
+/// CRC-32 over a borrowed run of bytes.
+fn crc_slice(crc: u64, data: [u8]) -> u64 {
+    let running: u64 = crc
+    let i: u64 = 0u64
+    while i < data.len() {
+        running = crc_step(running, data[i])
+        i = i + 1u64
+    }
+    running
+}
+
+/// One byte through the CRC register.
+fn crc_step(crc: u64, v: u8) -> u64 {
+    let c: u64 = (crc ^ v.to_u64()) & 0xFFFFFFFFu64
+    let i: u64 = 0u64
+    while i < 8u64 {
+        if (c & 1u64) == 1u64 {
+            c = ((c >> 1u64) ^ 0xEDB88320u64) & 0xFFFFFFFFu64
+        } else {
+            c = c >> 1u64
+        }
+        i = i + 1u64
+    }
+    c
+}
+
+/// The CRC of a chunk's type alone, which is four ASCII bytes: the value IEND carries, because a
+/// chunk with no data checksums only its own name.
+pub fn crc_text(kind: str) -> u64 {
+    (crc_vec(0xFFFFFFFFu64, std.bytes.of_str(kind)) ^ 0xFFFFFFFFu64) & 0xFFFFFFFFu64
+}
+
+/// Appends the low byte of `v`.
+fn byte(mut out: std.bytes.Bytes, v: u64) {
+    std.bytes.Bytes.push_byte(mut out, (v & 0xFFu64).to_u8())
+}
+
+/// Appends four bytes, most significant first.
+fn u32be(mut out: std.bytes.Bytes, v: u64) {
+    byte(mut out, (v >> 24u64) & 0xFFu64)
+    byte(mut out, (v >> 16u64) & 0xFFu64)
+    byte(mut out, (v >> 8u64) & 0xFFu64)
+    byte(mut out, v & 0xFFu64)
+}
+
+/// Appends two bytes, least significant first.
+fn u16le(mut out: std.bytes.Bytes, v: u64) {
+    byte(mut out, v & 0xFFu64)
+    byte(mut out, (v >> 8u64) & 0xFFu64)
+}

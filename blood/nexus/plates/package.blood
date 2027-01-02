@@ -1,0 +1,26 @@
+/// `nexus.plates`: the design's own screens, rendered as files.
+///
+/// Phase 2.46. A design system that has never produced a picture is a set of assertions about a picture.
+/// This program is the other half of the renderer: it builds the models `nexus.ui` already defines, turns
+/// them into paint lists with `nexus.render`, evaluates those lists on the CPU with `nexus.raster`, and
+/// writes the frames as PNGs into `dist/plates/` for a person to look at and for CI to publish.
+///
+/// It is a **program**, not a library, and deliberately so: writing files needs the file system, and the
+/// renderer itself is a pure function. Keeping the two apart is what lets `nexus.raster` stay capability
+/// free and testable without a temporary directory.
+///
+/// What the plates are, and are not: they are real output of the real code on synthetic sample rows, not
+/// screenshots of a running application. No window is opened, no GPU is involved, and the text in them is
+/// greeked because this workspace has no font. Every one of those limits is printed by the program itself
+/// before it writes anything, so a plate cannot travel without its caption.
+Package {
+    name: "nexus.plates"
+    entry: "nexus.plates.main"
+    caps: [.Fs, .Stdio]
+    test_caps: [.Fs, .Stdio]
+    deps: [
+        Dep { name: "nexus.raster", caps: [] }
+        Dep { name: "nexus.render", caps: [] }
+        Dep { name: "nexus.ui", caps: [] }
+    ]
+}

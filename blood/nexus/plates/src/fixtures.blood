@@ -1,0 +1,142 @@
+/// The sample library the plates are drawn from.
+///
+/// These nine rows are **sample content**, and every plate built from them says so. They are not a
+/// capture of a run, not a benchmark and not a claim about speed: they exist so a component can be shown
+/// holding rows of different heights and different states, which is exactly the case a design gets wrong.
+/// The sizes are plausible file sizes, the written counts are consistent with the sizes, and the speeds
+/// are `None` wherever a queued or finished download would not have one — because a row that invents a
+/// number is the failure `nexus.ui.Row` was written to prevent.
+namespace nexus.plates;
+
+/// Nine downloads, one per interesting state, in the order they were accepted.
+pub fn sample_rows() -> Vec<nexus.ui.Row> {
+    let rows: Vec<nexus.ui.Row> = Vec.new()
+    rows.push(nexus.ui.Row {
+        id: 1u64,
+        name: "ubuntu-24.04.1-desktop-amd64.iso",
+        source: "releases.ubuntu.com",
+        size: .Some(6214000000u64),
+        status: nexus.ui.Status.Downloading,
+        written: 3107000000u64,
+        speed: .Some(11800000u64),
+        order: 1u64,
+    })
+    rows.push(nexus.ui.Row {
+        id: 2u64,
+        name: "kernel-source-6.11.4.tar.xz",
+        source: "cdn.kernel.org",
+        size: .Some(148000000u64),
+        status: nexus.ui.Status.Downloading,
+        written: 104000000u64,
+        speed: .Some(8400000u64),
+        order: 2u64,
+    })
+    rows.push(nexus.ui.Row {
+        id: 3u64,
+        name: "godot-4.3-stable.tar.xz",
+        source: "github.com",
+        size: .Some(96000000u64),
+        status: nexus.ui.Status.Queued,
+        written: 0u64,
+        speed: .None,
+        order: 3u64,
+    })
+    rows.push(nexus.ui.Row {
+        id: 4u64,
+        name: "blender-4.2.3-linux-x64.tar.xz",
+        source: "download.blender.org",
+        size: .Some(312000000u64),
+        status: nexus.ui.Status.Queued,
+        written: 0u64,
+        speed: .None,
+        order: 4u64,
+    })
+    rows.push(nexus.ui.Row {
+        id: 5u64,
+        name: "rust-1.82.0-x86_64-unknown-linux-gnu.tar.xz",
+        source: "static.rust-lang.org",
+        size: .Some(210000000u64),
+        status: nexus.ui.Status.Completed,
+        written: 210000000u64,
+        speed: .None,
+        order: 5u64,
+    })
+    rows.push(nexus.ui.Row {
+        id: 6u64,
+        name: "ffmpeg-7.1.tar.xz",
+        source: "ffmpeg.org",
+        size: .Some(11000000u64),
+        status: nexus.ui.Status.Completed,
+        written: 11000000u64,
+        speed: .None,
+        order: 6u64,
+    })
+    rows.push(nexus.ui.Row {
+        id: 7u64,
+        name: "postgresql-17.0.tar.bz2",
+        source: "ftp.postgresql.org",
+        size: .Some(24000000u64),
+        status: nexus.ui.Status.Paused,
+        written: 9600000u64,
+        speed: .None,
+        order: 7u64,
+    })
+    rows.push(nexus.ui.Row {
+        id: 8u64,
+        name: "libreoffice-24.8.2.tar.gz",
+        source: "download.documentfoundation.org",
+        size: .Some(268000000u64),
+        status: nexus.ui.Status.Paused,
+        written: 67000000u64,
+        speed: .None,
+        order: 8u64,
+    })
+    rows.push(nexus.ui.Row {
+        id: 9u64,
+        name: "archlinux-2024.11.01-x86_64.iso",
+        source: "mirror.example.org",
+        size: .None,
+        status: nexus.ui.Status.Failed,
+        written: 0u64,
+        speed: .None,
+        order: 9u64,
+    })
+    rows
+}
+
+/// The counts that agree with those nine rows: nothing in the sidebar may contradict the list beside it.
+pub fn sample_counts() -> nexus.ui.Counts {
+    nexus.ui.Counts {
+        downloading: 2u64,
+        queued: 2u64,
+        completed: 2u64,
+        paused: 2u64,
+        failed: 1u64,
+    }
+}
+
+/// One window model, assembled from the sample library.
+pub fn compose(
+    width: u64,
+    height: u64,
+    section: nexus.ui.Section,
+    screen: nexus.ui.Screen,
+    selected: Option<u64>,
+    details: bool,
+    dialog: bool,
+    menu: bool,
+    effects: nexus.render.Effects,
+) -> nexus.render.View {
+    nexus.render.View {
+        layout: nexus.ui.Layout.of(width, height),
+        screen: screen,
+        section: section,
+        counts: sample_counts(),
+        rows: sample_rows(),
+        selected: selected,
+        details: details,
+        dialog: dialog,
+        menu: menu,
+        effects: effects,
+    }
+}

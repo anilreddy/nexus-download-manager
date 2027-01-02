@@ -1,0 +1,155 @@
+/// The Liquid Glass surface stack: four layers, each with an alpha, a radius, a border and a shadow.
+///
+/// The treatment is restrained on purpose, and the restraint is arithmetic rather than taste:
+///
+/// - **Translucency is small.** The most transparent layer is 840/1000, a sixteenth of the window's
+///   backdrop showing through. A download manager draws a dense list of file names; text over a busy
+///   backdrop is the way a glass interface becomes unreadable.
+/// - **A surface always has an edge.** Every layer except the canvas is drawn as a border fill with the
+///   surface inset one pixel inside it, so the edge follows the corner radius instead of being four
+///   square rules around a rounded card.
+/// - **A shadow is a hint.** The elevation table's own alphas (60/1000 raised, 180/1000 overlay) are the
+///   contract; this file chooses *when* to lift, never how dark to be.
+/// - **The fallback is a design, not a degradation.** With no blur the surface becomes more opaque; with
+///   no translucency it becomes solid and the border steps up to `BorderStrong`. The interface is
+///   supposed to look deliberate on a host with no compositor, because that host is one of the three.
+namespace nexus.render;
+
+/// Where a surface sits in the stack, back to front.
+@derive(std.Eq, Copy, Show)
+pub enum Layer {
+    /// The window's own background, behind everything: opaque, square, no edge.
+    Canvas,
+    /// A panel on the canvas: the sidebar, the list's own background.
+    Surface,
+    /// A surface lifted off another: the toolbar, a hovered row, a card, a button.
+    Raised,
+    /// A surface in front of the window: a dialog, a menu.
+    Overlay,
+}
+
+/// The name a layer is reported under.
+pub fn Layer.key(l: Layer) -> str {
+    match l {
+        .Canvas => "canvas",
+        .Surface => "surface",
+        .Raised => "raised",
+        .Overlay => "overlay",
+    }
+}
+
+/// The themed role a layer's surface is filled with.
+pub fn Layer.role(l: Layer) -> nexus.ui.Role {
+    match l {
+        .Canvas => nexus.ui.Role.Canvas,
+        .Surface => nexus.ui.Role.Surface,
+        .Raised => nexus.ui.Role.SurfaceRaised,
+        .Overlay => nexus.ui.Role.SurfaceRaised,
+    }
+}
+
+/// How opaque a layer is, in thousandths.
+///
+/// A backend without translucency gets `1000` for every layer, and the interface compensates with the
+/// border below rather than pretending the effect happened.
+pub fn Layer.alpha(l: Layer, e: Effects) -> u64 {
+    if !e.translucency {
+        return OPAQUE
+    }
+    match l {
+        .Canvas => OPAQUE,
+        .Surface => 960u64,
+        .Raised => 900u64,
+        .Overlay => 840u64,
+    }
+}
+
+/// The corner radius of a layer, which is zero when the backend cannot round one.
+pub fn Layer.radius(l: Layer, e: Effects) -> u64 {
+    if !e.radius {
+        return 0u64
+    }
+    match l {
+        .Canvas => 0u64,
+        .Surface => 0u64,
+        .Raised => nexus.ui.RADIUS_MD,
+        .Overlay => nexus.ui.RADIUS_LG,
+    }
+}
+
+/// How far a layer is lifted, which is `Flat` when the backend cannot draw a shadow.
+pub fn Layer.elevation(l: Layer, e: Effects) -> nexus.ui.Elevation {
+    if !e.shadows {
+        return nexus.ui.Elevation.Flat
+    }
+    match l {
+        .Canvas => nexus.ui.Elevation.Flat,
+        .Surface => nexus.ui.Elevation.Flat,
+        .Raised => nexus.ui.Elevation.Raised,
+        .Overlay => nexus.ui.Elevation.Overlay,
+    }
+}
+
+/// The role a layer's edge is drawn in.
+///
+/// The fallback matters here: with no translucency the edge is the only thing separating a raised
+/// surface from the one behind it, so it steps up to the stronger border instead of thinning away.
+pub fn Layer.border(l: Layer, e: Effects) -> nexus.ui.Role {
+    if !e.translucency {
+        return nexus.ui.Role.BorderStrong
+    }
+    match l {
+        .Canvas => nexus.ui.Role.Border,
+        .Surface => nexus.ui.Role.Border,
+        .Raised => nexus.ui.Role.Border,
+        .Overlay => nexus.ui.Role.BorderStrong,
+    }
+}
+
+/// How far behind the surface a backdrop blur samples, in logical pixels.
+///
+/// The values are the elevation table's own blur radii: a raised layer is blurred as far as a raised
+/// shadow is soft, and an overlay as far as an overlay's. A `Surface` gets the raised radius because it
+/// is sitting on a window, not on another surface.
+pub fn Layer.backdrop(l: Layer) -> u64 {
+    match l {
+        .Canvas => 0u64,
+        .Surface => nexus.ui.Elevation.blur(nexus.ui.Elevation.Raised),
+        .Raised => nexus.ui.Elevation.blur(nexus.ui.Elevation.Raised),
+        .Overlay => nexus.ui.Elevation.blur(nexus.ui.Elevation.Overlay),
+    }
+}
+
+/// Pushes one glass surface: the blur behind it, the shadow under it, its edge, and its face.
+///
+/// The edge is the full rectangle in the border role and the face is that rectangle inset by one pixel,
+/// which is how a one-pixel border follows a rounded corner without a line primitive. The canvas layer is
+/// the exception: nothing is behind it to blur, nothing is under it to cast a shadow, and it has no edge.
+pub fn Glass.surface(mut out: Vec<Paint>, area: Area, layer: Layer, e: Effects) {
+    if Area.is_empty(area) {
+        return
+    }
+    let radius: u64 = Layer.radius(layer, e)
+    if layer is .Canvas {
+        fill(mut out, area, radius, Layer.role(layer))
+        return
+    }
+    if e.blur {
+        let depth: u64 = Layer.backdrop(layer)
+        if depth > 0u64 {
+            blur(mut out, area, depth)
+        }
+    }
+    let lifted: nexus.ui.Elevation = Layer.elevation(layer, e)
+    if lifted != nexus.ui.Elevation.Flat {
+        shadow(mut out, area, radius, lifted)
+    }
+    fill(mut out, area, radius, Layer.border(layer, e))
+    let face: Area = Area.inset(area, nexus.ui.BORDER_HAIRLINE)
+    let inner: u64 = if radius > nexus.ui.BORDER_HAIRLINE {
+        radius - nexus.ui.BORDER_HAIRLINE
+    } else {
+        0u64
+    }
+    fill_alpha(mut out, face, inner, Layer.role(layer), Layer.alpha(layer, e))
+}

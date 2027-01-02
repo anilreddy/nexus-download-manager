@@ -1,0 +1,129 @@
+/// The plates program: seven frames, rendered on the CPU and written as PNG files.
+///
+/// Run it from the workspace root with `dist/plates/` already present — creating the directory is the
+/// workflow's job, not a capability this program asks for. Every frame is a pure function of a model, so
+/// two runs on any of the three hosts produce byte-identical files, which is the determinism claim CI
+/// checks by rendering twice and comparing.
+namespace nexus.plates;
+
+/// Where the frames go, relative to the workspace root.
+pub const OUT_DIR: str = "dist/plates";
+
+/// The program root: standard error for the log, the file system for the frames.
+pub fn main() -> u8 {
+    provide { std.sys.SystemStdio, std.sys.SystemFs } {
+        run()
+    }
+}
+
+/// Draws every plate, reporting each one as it lands, and answers non-zero if any of them did not.
+priv fn run() -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    // The caption travels with the program, so no plate can be published without it.
+    std.sys.Stdio.eprintln("plates: engine=cpu-reference effects=reduced blur=none shadow=none text=greeked rows=synthetic")
+
+    let light: nexus.ui.Theme = nexus.ui.Theme.light()
+    let dark: nexus.ui.Theme = nexus.ui.Theme.dark()
+    // What the reference backend is actually given: the effects a device without a compositor can do.
+    let full: nexus.render.Effects = nexus.render.Effects.full()
+    let plain: nexus.render.Effects = nexus.render.Effects.reduced()
+    let made: u64 = 0u64
+
+    made = made + shoot("01-library-light", plate(1180u64, 760u64, light, nexus.plates.compose(
+        1180u64, 760u64, nexus.ui.Section.All, nexus.ui.Screen.Content, .Some(1u64), false, false,
+        false, full,
+    )))
+    made = made + shoot("02-library-dark", plate(1180u64, 760u64, dark, nexus.plates.compose(
+        1180u64, 760u64, nexus.ui.Section.All, nexus.ui.Screen.Content, .Some(1u64), false, false,
+        false, full,
+    )))
+    made = made + shoot("03-details-light", plate(1180u64, 760u64, light, nexus.plates.compose(
+        1180u64, 760u64, nexus.ui.Section.Downloading, nexus.ui.Screen.Content, .Some(1u64), true,
+        false, false, full,
+    )))
+    made = made + shoot("04-compact-rail", plate(800u64, 560u64, light, nexus.plates.compose(
+        800u64, 560u64, nexus.ui.Section.All, nexus.ui.Screen.Content, .None, false, false, false, plain,
+    )))
+    made = made + shoot("05-dialog-light", plate(1180u64, 760u64, light, nexus.plates.compose(
+        1180u64, 760u64, nexus.ui.Section.Completed, nexus.ui.Screen.Content, .Some(5u64), true, true,
+        false, full,
+    )))
+    made = made + shoot("06-menu-dark", plate(1180u64, 760u64, dark, nexus.plates.compose(
+        1180u64, 760u64, nexus.ui.Section.All, nexus.ui.Screen.Content, .Some(3u64), false, false, true,
+        full,
+    )))
+    made = made + shoot("07-empty-light", plate(1180u64, 760u64, light, nexus.plates.compose(
+        1180u64, 760u64, nexus.ui.Section.Queued, nexus.ui.Screen.Empty, .None, false, false, false,
+        full,
+    )))
+
+    std.sys.Stdio.eprintln("plates: written=${made} of=7")
+    if made == 7u64 {
+        0u8
+    } else {
+        1u8
+    }
+}
+
+/// Turns a model into pixels: paint list first, then the CPU backend.
+priv fn plate(
+    width: u64,
+    height: u64,
+    theme: nexus.ui.Theme,
+    v: nexus.render.View,
+) -> nexus.raster.Image {
+    let paints: Vec<nexus.render.Paint> = Vec.new()
+    nexus.render.window(mut paints, v)
+    nexus.raster.Image.of(paints, theme, width, height)
+}
+
+/// Writes one plate, answering 1 when the file matches the encoded image and 0 when it does not.
+///
+/// A failure is reported rather than raised: the program's job is to write seven files, and one plate
+/// that did not land should not hide the six that did.
+priv fn shoot(name: str, img: nexus.raster.Image) -> u64 needs { std.sys.Fs, std.sys.Stdio } {
+    let path: str = "${OUT_DIR}/${name}.png"
+    let written: std.Result<nexus.raster.Written, std.sys.IoError> = try {
+        std.Result.Ok { value: nexus.plates.save(path, img) }
+    } catch {
+        err => std.Result.Err { error: err }
+    }
+    match written {
+        .Ok { value } => {
+            if nexus.raster.Written.matches(value) {
+                std.sys.Stdio.eprintln("plate: ${name} ${nexus.raster.Written.line(value)}")
+                1u64
+            } else {
+                std.sys.Stdio.eprintln("plate: ${name} short write actual=${value.actual}")
+                0u64
+            }
+        }
+        .Err { error } => {
+            let detail: str = std.text.with_capacity(64u64)
+            error.show(mut detail)
+            std.sys.Stdio.eprintln("plate: ${name} failed ${detail}")
+            0u64
+        }
+    }
+}
+
+/// Encodes the image and writes it, answering what the descriptor says landed.
+///
+/// The descriptor is opened for read and write with creation and written from position zero, so the
+/// answer is read back through the same descriptor that wrote: a short write is a number here, not a
+/// hope. A file that was longer from an earlier run is caught by the size comparison rather than
+/// silently keeping a tail, which is why the caller checks [[nexus.raster.Written.matches]].
+pub fn save(path: str, img: nexus.raster.Image) -> nexus.raster.Written
+    needs { std.sys.Fs }
+    fails { std.sys.IoError } {
+    let png: std.bytes.Bytes = nexus.raster.encode(img)
+    let expected: u64 = png.len()
+    let fd: std.os.Fd = std.sys.Fs.open(path.clone(), std.sys.OpenHow.ReadWriteCreate)?
+    let actual: u64 = {
+        errdefer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, png.view_of())?
+        std.sys.Fs.sync(fd, std.os.SyncMode.Stable)?
+        std.sys.Fs.size(fd)?
+    }
+    std.sys.Fs.close(move fd)?
+    nexus.raster.Written { expected: expected, actual: actual }
+}

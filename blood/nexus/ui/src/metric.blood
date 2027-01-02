@@ -84,6 +84,22 @@ pub const MIN_WINDOW_HEIGHT: u64 = 520u64;
 /// The narrowest a search field may be before the toolbar drops it rather than crushing it.
 pub const SEARCH_MIN_WIDTH: u64 = 180u64;
 
+/// The height of a control: a button, a badge, a segmented item.
+pub const CONTROL_HEIGHT: u64 = 32u64;
+
+/// The height of a sidebar navigation item, which is taller than a button because it is a target
+/// reached by the pointer rather than a decision made by it.
+pub const NAV_ITEM_HEIGHT: u64 = 40u64;
+
+/// The height of a search field, which is a control with text in it.
+pub const FIELD_HEIGHT: u64 = 34u64;
+
+/// The height of a progress track: thin enough to be a detail, thick enough to read at a glance.
+pub const PROGRESS_HEIGHT: u64 = 6u64;
+
+/// The diameter of a status dot.
+pub const STATUS_DOT: u64 = 8u64;
+
 /// A step on the type scale, from the largest heading to the smallest caption.
 @derive(std.Eq, Copy, Show)
 pub enum TextStyle {

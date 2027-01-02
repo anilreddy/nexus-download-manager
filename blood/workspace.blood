@@ -1,6 +1,6 @@
 /// The Blood-native foundation workspace for BloodFlow (migration Phase 1).
 ///
-/// Nineteen members, each with one responsibility:
+/// Twenty-two members, each with one responsibility:
 ///
 /// - `nexus.core`     provider-neutral models, validation and configuration; no capabilities.
 /// - `nexus.engine`   the `DownloadEngine` service contract and its deterministic fixture.
@@ -47,6 +47,14 @@
 ///                    capability, no renderer, no animation playback).
 /// - `nexus.windowhost`  the desktop host's scripted feed, run as a program on every runner: the same
 ///                    window layer executed, printed and checked, with no window opened.
+/// - `nexus.render`   the renderer's own vocabulary — the paint list, the glass layers, the effect
+///                    levels and damage tracking — as pure geometry with no capability
+///                    (Phase 2.46: paint list only, no GPU, no window, no font).
+/// - `nexus.raster`   the CPU reference backend: a paint list evaluated into pixels, a PNG encoder
+///                    written against `std.bytes`, and the compositing arithmetic a test can assert
+///                    (Phase 2.46: RGB only, no blur, no shadow, text greeked, no capability).
+/// - `nexus.plates`   the design's screens, rendered as PNG files by a program
+///                    (Phase 2.46: real output of the real renderer over synthetic sample rows).
 ///
 /// The Phase 1 reports explain why platform and UI are not members yet, and what a future database
 /// layer must satisfy: `blood/docs/phase1-storage-compatibility.md` and
@@ -78,6 +86,9 @@ Workspace {
         "nexus/desktop",
         "nexus/window",
         "nexus/windowhost",
+        "nexus/render",
+        "nexus/raster",
+        "nexus/plates",
     ]
     toolchain: "0.0.30"
 }

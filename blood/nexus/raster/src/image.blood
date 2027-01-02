@@ -1,0 +1,155 @@
+/// The reference backend: a paint list evaluated into an RGB image, one pixel at a time.
+///
+/// Every pixel is a pure function of the list — start from the theme's canvas, walk the commands in draw
+/// order, composite each one that covers the pixel. There is no framebuffer to corrupt, no ordering state
+/// to forget, and the same input produces the same bytes on Linux, Windows and macOS, which is the only
+/// cross-platform rendering claim this phase is entitled to make.
+///
+/// Three things the CPU path deliberately does not do, because a GPU path would and pretending otherwise
+/// would be the kind of claim this project refuses:
+///
+/// - **No depth.** A `Blur` or a `Shadow` command is skipped, which is exactly `Effects.reduced()`: the
+///   blur goes first, and the shadow with it, because a shadow is a soft edge and a hard one is a stain.
+///   A glass surface still draws its border and its face, so a panel keeps its edge and loses only its
+///   float.
+/// - **No glyphs.** A `Text` command becomes a *greeked* bar: a solid rectangle the width of the run and
+///   the x-height band of its type style. Layout, hierarchy and colour are therefore visible as a proof;
+///   the words are not, and no image pretends to show type.
+/// - **No subpixel antialiasing.** Coverage is 4x4 supersampled at the corners of a rounded rectangle and
+///   one for everything else, which is enough for a rounded edge to read as an edge.
+namespace nexus.raster;
+
+/// One rendered frame: `height` scanlines, each a filter byte followed by `width` RGB triples.
+///
+/// The layout is PNG's own, minus the compression: a consumer that wants pixels reads three bytes at
+/// `y * stride + 1 + x * 3`. Keeping the filter byte means the encoder never has to re-derive it.
+pub struct Image {
+    pub width: u64,
+    pub height: u64,
+    pub scanlines: Vec<u8>,
+}
+
+/// The number of bytes in one scanline, filter byte included.
+pub fn stride(width: u64) -> u64 {
+    1u64 + width * 3u64
+}
+
+/// The number of pixels an image of this size covers.
+pub fn pixels(width: u64, height: u64) -> u64 {
+    width * height
+}
+
+/// The colour at a pixel, for a test to assert against.
+///
+/// It takes the scanlines and the width rather than the image, so a test can read as many pixels as it
+/// likes out of one frame without ever handing the frame away.
+pub fn at(scanlines: Vec<u8>, width: u64, x: u64, y: u64) -> nexus.ui.Color {
+    let index: u64 = y * stride(width) + 1u64 + x * 3u64
+    nexus.ui.Color.rgb(scanlines[index], scanlines[index + 1u64], scanlines[index + 2u64])
+}
+
+/// Renders `paints` in `theme` at `width` by `height` logical pixels.
+///
+/// The image is RGB, not RGBA: every frame this backend produces is composited onto the canvas, so it is
+/// opaque by construction and a fourth channel would be three megabytes of `255` per image.
+pub fn Image.of(
+    paints: Vec<nexus.render.Paint>,
+    theme: nexus.ui.Theme,
+    width: u64,
+    height: u64,
+) -> Image {
+    let scanlines: Vec<u8> = Vec.new()
+    let y: u64 = 0u64
+    while y < height {
+        scanlines.push(0u8)
+        let x: u64 = 0u64
+        while x < width {
+            let c: nexus.ui.Color = pixel(paints, theme, x, y)
+            scanlines.push(c.r)
+            scanlines.push(c.g)
+            scanlines.push(c.b)
+            x = x + 1u64
+        }
+        y = y + 1u64
+    }
+    Image { width: width, height: height, scanlines: scanlines }
+}
+
+/// The colour of one pixel: the canvas, then every command that covers it, in order.
+pub fn pixel(paints: Vec<nexus.render.Paint>, t: nexus.ui.Theme, x: u64, y: u64) -> nexus.ui.Color {
+    let under: nexus.ui.Color = t.canvas
+    let clip: nexus.render.Area = nexus.render.Area.of(0u64, 0u64, 0u64, 0u64)
+    let i: u64 = 0u64
+    while i < paints.len() {
+        match paints[i] {
+            .Clip { area } => {
+                clip = area
+            }
+            .Fill { area, radius, role, alpha } => {
+                if nexus.render.Area.contains(area, x, y) && visible(clip, x, y) {
+                    let share: u64 = alpha * nexus.render.coverage(area, radius, x, y) / 1000u64
+                    if share > 0u64 {
+                        under = blend(under, nexus.ui.Theme.role(t, role), share)
+                    }
+                }
+            }
+            .Text { area, style, role, alpha } => {
+                let band: nexus.render.Area = greek(area, style)
+                if nexus.render.Area.contains(band, x, y) && visible(clip, x, y) {
+                    under = blend(under, nexus.ui.Theme.role(t, role), alpha)
+                }
+            }
+            .Shadow { .. } => {
+                // No shadows on the CPU path, for the same reason as the blur: a flat black rectangle
+                // under a panel is not a shadow, it is a stain, and the design's own fallback for depth
+                // is the border the surface already draws.
+            }
+            .Blur { .. } => {
+                // No backdrop blur on the CPU path: the surface's own alpha and border are the fallback.
+            }
+        }
+        i = i + 1u64
+    }
+    under
+}
+
+/// Whether a pixel is inside the clip in force. An empty clip is the whole frame.
+fn visible(clip: nexus.render.Area, x: u64, y: u64) -> bool {
+    if clip.width == 0u64 || clip.height == 0u64 {
+        return true
+    }
+    nexus.render.Area.contains(clip, x, y)
+}
+
+/// The bar a text run is greeked into: the x-height band of the run, inset from both ends.
+fn greek(area: nexus.render.Area, style: nexus.ui.TextStyle) -> nexus.render.Area {
+    let size: u64 = nexus.ui.TextStyle.size(style)
+    let height: u64 = if size * 55u64 / 100u64 > 0u64 { size * 55u64 / 100u64 } else { 1u64 }
+    let top: u64 = if area.height > height { area.y + (area.height - height) / 2u64 } else { area.y }
+    let inset: u64 = nexus.ui.SPACE_XS
+    let wide: bool = area.width > inset * 2u64
+    let width: u64 = if wide { area.width - inset * 2u64 } else { area.width }
+    nexus.render.Area.of(area.x + if wide { inset } else { 0u64 }, top, width, height)
+}
+
+/// `over` composited onto `base` at `alpha` thousandths, in integers.
+///
+/// Straight source-over: the result is the weighted average of the two colours, rounded once. Integer
+/// maths is not an approximation here, it is the specification — the same input must produce the same
+/// bytes on three hosts, and floating point is the one thing that cannot promise that.
+pub fn blend(base: nexus.ui.Color, over: nexus.ui.Color, alpha: u64) -> nexus.ui.Color {
+    if alpha == 0u64 {
+        return base
+    }
+    if alpha >= OPAQUE_ALPHA {
+        return over
+    }
+    let keep: u64 = OPAQUE_ALPHA - alpha
+    let r: u64 = (over.r.to_u64() * alpha + base.r.to_u64() * keep + 500u64) / OPAQUE_ALPHA
+    let g: u64 = (over.g.to_u64() * alpha + base.g.to_u64() * keep + 500u64) / OPAQUE_ALPHA
+    let b: u64 = (over.b.to_u64() * alpha + base.b.to_u64() * keep + 500u64) / OPAQUE_ALPHA
+    nexus.ui.Color.rgb(r.to_u8(), g.to_u8(), b.to_u8())
+}
+
+/// The alpha at which `blend` stops blending: 1000/1000.
+const OPAQUE_ALPHA: u64 = 1000u64;
