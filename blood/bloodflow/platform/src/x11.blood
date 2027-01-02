@@ -17,7 +17,8 @@
 namespace bloodflow.platform;
 
 /// Everything the X11 adapter owns for one window: the connection to the server, the window on it, the
-/// graphics context every paint goes through, and the atom the window agreed to be closed with.
+/// graphics context every paint goes through, and the two atoms a close is checked against: `WM_PROTOCOLS`,
+/// which names the message, and `WM_DELETE_WINDOW`, which names the request inside it.
 ///
 /// `Copy` because every field is a handle or an id: copying the *description* of a window must not copy
 /// the window, and only [[bloodflow.platform.Window.close]] releases one.
@@ -27,6 +28,7 @@ pub struct X11Surface {
     pub id: u64,
     pub gc: XGc,
     pub wm_delete: u64,
+    pub wm_protocols: u64,
 }
 
 /// X11's `Display *`, opaque: created by `XOpenDisplay`, released by `XCloseDisplay`, never read.
@@ -271,6 +273,7 @@ pub fn x11_open(move spec: WindowSpec, display_name: str) -> OpenOutcome needs {
     if wm_delete != 0u64 {
         let _ = x11_wm_protocols(display, id, wm_delete)
     }
+    let wm_protocols: u64 = x11_wm_protocols_atom(display)
     let _ = x11_select(display, id)
     let made_gc: Option<XGc> = x11_gc(display, id)
     let .Some(gc) = made_gc else {
@@ -281,7 +284,7 @@ pub fn x11_open(move spec: WindowSpec, display_name: str) -> OpenOutcome needs {
     let _ = x11_map(display, id)
     let _ = x11_sync(display)
     let window: Window = Window {
-        kind: WindowKind.X11(X11Surface { display: display, id: id, gc: gc, wm_delete: wm_delete }),
+        kind: WindowKind.X11(X11Surface { display: display, id: id, gc: gc, wm_delete: wm_delete, wm_protocols: wm_protocols }),
         open: true,
         spec: spec,
     }
@@ -294,7 +297,7 @@ pub fn x11_next(w: Window) -> NativeEvent needs { bloodflow.platform.Xlib } {
         .X11(surface) => {
             let event: XEvent = XEvent { words: [0u64; 24] }
             let _ = x11_wait(surface.display, mut event)
-            x11_decode(event, surface.id, surface.wm_delete)
+            x11_decode(event, surface.id, surface.wm_protocols, surface.wm_delete)
         },
     }
 }
@@ -306,13 +309,17 @@ pub fn x11_next(w: Window) -> NativeEvent needs { bloodflow.platform.Xlib } {
 /// `message_type` atom in word 5 and `data.l[0]` in word 7 and the window it is for in word 4; a
 /// `ButtonPress` puts x and y in word 8 and the button number in the low half of word 10; a `KeyPress`
 /// puts the keycode in the high half of word 10.
-priv fn x11_decode(event: XEvent, window: u64, wm_delete: u64) -> NativeEvent needs { bloodflow.platform.Xlib } {
+///
+/// A close is a `ClientMessage` whose message type is `WM_PROTOCOLS` and whose first data word is
+/// `WM_DELETE_WINDOW`: the two atoms are different values, so the type is checked against the protocols
+/// atom and the data word against the delete atom, never both against the same one.
+priv fn x11_decode(event: XEvent, window: u64, wm_protocols: u64, wm_delete: u64) -> NativeEvent needs { bloodflow.platform.Xlib } {
     let kind: u64 = event.words[0] & 0xFFu64
     if kind == X_CLIENT_MESSAGE {
         let protocol: u64 = event.words[5]
         let subject: u64 = event.words[7]
         let target: u64 = event.words[4]
-        if protocol == wm_delete && subject == wm_delete && target == window {
+        if protocol == wm_protocols && subject == wm_delete && target == window {
             return NativeEvent.CloseRequested
         }
         return NativeEvent.None
@@ -438,8 +445,8 @@ priv fn x11_close_display(display: XDisplay) -> i32 needs { bloodflow.platform.X
 pub fn x11_request_close(display_name: str, target: u64) -> bool needs { bloodflow.platform.Xlib } {
     let opened: Option<XDisplay> = x11_display(display_name)
     let .Some(display) = opened else { return false }
-    let protocols: u64 = x11_atom(display, "WM_PROTOCOLS")
-    let delete: u64 = x11_atom(display, "WM_DELETE_WINDOW")
+    let protocols: u64 = x11_wm_protocols_atom(display)
+    let delete: u64 = x11_wm_delete(display)
     if protocols == 0u64 || delete == 0u64 {
         let _ = x11_close_display(display)
         return false
@@ -480,8 +487,11 @@ pub fn x11_request_focus(display_name: str, target: u64) -> bool needs { bloodfl
     focused != 0i32
 }
 
-/// `XInternAtom` with `only_if_exists = False`.
-priv fn x11_atom(display: XDisplay, name: str) -> u64 needs { bloodflow.platform.Xlib } {
+/// `XInternAtom` for `WM_PROTOCOLS`, with `only_if_exists = False`. A `str` cannot cross the C ABI, so
+/// this is a literal like [[x11_wm_delete]] rather than a helper that takes a name: the earlier generic
+/// form took a name and ignored it, and every caller got `WM_PROTOCOLS` whatever it asked for —
+/// including the close sender, which asked for `WM_DELETE_WINDOW`.
+priv fn x11_wm_protocols_atom(display: XDisplay) -> u64 needs { bloodflow.platform.Xlib } {
     if std.os.target_os() == 0u8 {
         return Xlib.intern_atom(display, c"WM_PROTOCOLS", 0i32)
     }
