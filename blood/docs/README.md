@@ -65,8 +65,8 @@ screens to PNG files on the CPU.
 
 | Question | Answer |
 | --- | --- |
-| Does the code exist and is it complete? | Yes — twenty-two members, four program roots, `NAME_THE_SUITES` test suites |
-| Was it compiled and tested? | **Yes, on GitHub-hosted `ubuntu-latest`, `windows-latest` and `macos-latest` runners**: `load`, `check`, `lint`, `test` (`NAME_THE_COUNT` cases), the bootstrap run, the deterministic conformance pair, the window host run, `build`, and seven rendered frames reproduced byte for byte — run [`NAME_THE_RUN`](https://github.com/anilreddy/BloodFlow/actions/runs/NAME_THE_RUN) |
+| Does the code exist and is it complete? | Yes — twenty-two members, four program roots, 76 test suites |
+| Was it compiled and tested? | **Yes, on GitHub-hosted `ubuntu-latest`, `windows-latest` and `macos-latest` runners**: `load`, `check`, `lint`, `test` (991 cases), the bootstrap run, the deterministic conformance pair, the window host run, `build`, and seven rendered frames reproduced byte for byte — run [`53267479254`](https://github.com/anilreddy/BloodFlow/actions/runs/53267479254) at `4e463a1` |
 | What is not implemented? | A window, a renderer on the GPU, TLS, BitTorrent, segmented transfer, installers and auto-update — each one is a row with its state in [`blood-supported-features.md`](blood-supported-features.md) and [`blood-known-limitations.md`](blood-known-limitations.md) |
 | Does it change the archived product? | It cannot: no workflow compiles `crates/`, and the archive is read-only history |
 

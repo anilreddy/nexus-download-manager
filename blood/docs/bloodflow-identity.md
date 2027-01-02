@@ -167,7 +167,8 @@ Run on this branch:
 - The Blood workspace itself: `load`, `check`, `lint`, `test`, the bootstrap run, the deterministic
   conformance pair, the window host run, and the seven rendered frames — on `ubuntu-latest`,
   `windows-latest` and `macos-latest`, in run
-  [`NAME_THE_RUN`](https://github.com/anilreddy/BloodFlow/actions/runs/NAME_THE_RUN).
+  [`53267479254`](https://github.com/anilreddy/BloodFlow/actions/runs/53267479254) at `4e463a1`: 991 of 991 cases
+  passed on all three runners, in 76 suites.
 
 Not run, and therefore not claimed:
 

@@ -55,7 +55,7 @@ close a gate; the CI verdict does.
 | HTTPS | **CLOSED — refused on purpose** | A TLS stack that passes the audit in Phase 2.33, or an explicit product decision that `1.0.0` ships HTTP-only. Deciding *not* to ship TLS is a decision that must be written down, not a gap that a release notes section hides |
 | Windows / macOS / Linux builds produce artifacts | **CLOSED — no packaging pipeline** | §2, on three runners, with the artifacts attached to a workflow run |
 | Update metadata: signed `update.json` produced and verified against a public key | **CLOSED — no BloodFlow key or pipeline** | The `NEXUS_UPDATE_*` variables belong to the archived identity; a BloodFlow key, a signing job and a verifier test are needed before any build can update itself |
-| Test suite green on three platforms | **OPEN — currently green** | `blood test`: 891/891 on `ubuntu-latest`, `windows-latest`, `macos-latest` at `a68a113`. This gate must be re-read at the release commit, not assumed from this one |
+| Test suite green on three platforms | **OPEN — currently green** | `blood test`: 991/991 on `ubuntu-latest`, `windows-latest`, `macos-latest` at `4e463a1` (run `53267479254`). This gate must be re-read at the release commit, not assumed from this one |
 | No Rust in the active build | **OPEN — currently green** | `grep -rn cargo .github/workflows` empty; `blood/workspace.blood` declares no Rust dependency |
 
 Until the closed gates are open, **no release is created** — not a draft, not a pre-release, not

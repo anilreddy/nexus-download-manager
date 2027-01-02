@@ -260,7 +260,7 @@ and Control elsewhere, and the path rules are tested against both Windows and PO
 
 ### Testing
 
-`blood test` runs the whole workspace — 891 cases — on all three runners. The bias is towards tests
+`blood test` runs the whole workspace — 991 cases in 76 suites — on all three runners. The bias is towards tests
 that would fail if the behaviour were wrong: real sockets with a real server on the other end, real
 files with a real rename, refusals asserted by code and message, and deterministic programs whose
 output is diffed between two runs to catch non-determinism. Where a test cannot be honest — a window, a
@@ -358,7 +358,7 @@ does not exist.
 
 | | Windows | macOS | Linux |
 | --- | --- | --- | --- |
-| Load, check, lint, test (`891` cases) | **Tested**, `windows-latest` | **Tested**, `macos-latest` | **Tested**, `ubuntu-latest` |
+| Load, check, lint, test (`991` cases) | **Tested**, `windows-latest` | **Tested**, `macos-latest` | **Tested**, `ubuntu-latest` |
 | Build the program root (`blood build`) | **Tested** | **Tested** | **Tested** |
 | Real files: staging, `fsync`, rename | **Tested** (Windows flush) | **Tested** (`F_FULLFSYNC`) | **Tested** (POSIX rename) |
 | Shortcut conventions | **Tested** as a model | **Tested** as a model | **Tested** as a model |
