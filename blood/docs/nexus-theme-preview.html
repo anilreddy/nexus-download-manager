@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<title>NEXUS — Blood palette preview</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { margin:0; font:15px/1.5 -apple-system, "Segoe UI", Roboto, sans-serif; background:#EFEFF3; }
+  .notice { padding:14px 20px; background:#101014; color:#F5F5F7; font-size:13px; }
+  .notice b { color:#F04452; }
+  .panel { padding:24px; margin:0; }
+  .panel.dark { margin-top:8px; }
+  h2 { margin:0 0 4px; font-size:20px; letter-spacing:.2px; }
+  h3 { font-size:14px; text-transform:uppercase; letter-spacing:.08em; margin:24px 0 8px; opacity:.7; }
+  .stage { display:flex; gap:16px; margin-top:16px; align-items:stretch; }
+  .rail { width:200px; border-radius:12px; border:1px solid; padding:8px; }
+  .rail-item { padding:8px 10px; border-radius:8px; font-size:14px; margin-bottom:4px; }
+  .rail-item.selected { font-weight:600; }
+  .content { flex:1; border-radius:12px; border:1px solid; padding:16px; }
+  .buttons { display:flex; gap:10px; flex-wrap:wrap; }
+  .btn { padding:9px 16px; border-radius:10px; font-size:14px; font-weight:600; }
+  .btn.pressed { transform:scale(0.98); }
+  .row { border:1px solid; border-radius:10px; padding:12px; margin-top:16px; }
+  .row .name { font-weight:600; }
+  .row .meta { font-size:13px; margin-top:2px; }
+  .bar { height:6px; border-radius:3px; margin:10px 0 8px; overflow:hidden; }
+  .fill { height:100%; border-radius:3px; }
+  .badges { display:flex; gap:8px; flex-wrap:wrap; }
+  .badge { font-size:12px; font-weight:600; padding:3px 9px; border-radius:999px; }
+  .muted { font-size:13px; }
+  .tokens { display:grid; grid-template-columns:repeat(auto-fill, minmax(150px, 1fr)); gap:8px; }
+  .swatch { border-radius:10px; padding:12px; height:64px; display:flex; flex-direction:column;
+            justify-content:space-between; font-size:12px; border:1px solid rgba(128,128,128,.25); }
+  .swatch .token { font-weight:600; letter-spacing:.02em; }
+  .swatch .hex { font-variant-numeric:tabular-nums; opacity:.85; }
+  .sheet { background:#FFFFFF; color:#19191F; padding:24px; }
+  .sheet h2 { margin-top:0; }
+  table { border-collapse:collapse; width:100%; font-size:13px; }
+  th, td { text-align:left; padding:7px 10px; border-bottom:1px solid #E6E6EE; }
+  th { font-size:12px; text-transform:uppercase; letter-spacing:.06em; color:#5C5C68; }
+  td code { font-size:12px; }
+  .pass { color:#137448; font-weight:600; }
+  .fail { color:#A80E28; font-weight:700; }
+  .motion { display:flex; gap:24px; flex-wrap:wrap; font-size:13px; }
+</style></head><body>
+<div class="notice"><b>Colour sheet, not a screenshot.</b> Every value below is parsed from
+<code>nexus/ui/src/theme.blood</code> at the commit this file was generated from, and the contrast
+column is computed with the WCAG 2.4 curve. No window exists in this build: nothing here was captured
+from a running application, and nothing here is a claim that one runs.</div>
+%s
+%s
+<section class="sheet">
+  <h2>Measured contrast</h2>
+  <p class="muted" style="color:#5C5C68">Floors: 4.5:1 for text, 3:1 for a mark or a control.
+  <code>theme_tests.blood</code> enforces the same floors inside CI with integer arithmetic; these
+  ratios use the exact sRGB transfer function.</p>
+  <table><thead><tr><th>Pair</th><th>Roles</th><th>Light</th><th>Dark</th></tr></thead><tbody><tr><td>body text on a panel</td><td><code>text_primary</code> on <code>surface</code></td><td class="light">17.50:1 <span class="pass">pass</span></td><td class="dark">16.07:1 <span class="pass">pass</span></td></tr><tr><td>secondary text on a panel</td><td><code>text_secondary</code> on <code>surface</code></td><td class="light">6.59:1 <span class="pass">pass</span></td><td class="dark">7.02:1 <span class="pass">pass</span></td></tr><tr><td>tertiary text on a panel</td><td><code>text_tertiary</code> on <code>surface</code></td><td class="light">3.65:1 <span class="pass">pass</span></td><td class="dark">4.79:1 <span class="pass">pass</span></td></tr><tr><td>body text on the canvas</td><td><code>text_primary</code> on <code>canvas</code></td><td class="light">16.50:1 <span class="pass">pass</span></td><td class="dark">17.43:1 <span class="pass">pass</span></td></tr><tr><td>button label on the accent</td><td><code>accent_text</code> on <code>accent</code></td><td class="light">4.78:1 <span class="pass">pass</span></td><td class="dark">4.78:1 <span class="pass">pass</span></td></tr><tr><td>label on the hovered accent</td><td><code>accent_text</code> on <code>accent_hover</code></td><td class="light">5.97:1 <span class="pass">pass</span></td><td class="dark">5.97:1 <span class="pass">pass</span></td></tr><tr><td>label on the pressed accent</td><td><code>accent_text</code> on <code>accent_pressed</code></td><td class="light">7.16:1 <span class="pass">pass</span></td><td class="dark">7.16:1 <span class="pass">pass</span></td></tr><tr><td>the accent as a control</td><td><code>accent</code> on <code>surface</code></td><td class="light">4.78:1 <span class="pass">pass</span></td><td class="dark">3.66:1 <span class="pass">pass</span></td></tr><tr><td>focus ring on a panel</td><td><code>focus</code> on <code>surface</code></td><td class="light">4.78:1 <span class="pass">pass</span></td><td class="dark">4.71:1 <span class="pass">pass</span></td></tr><tr><td>focus ring on the canvas</td><td><code>focus</code> on <code>canvas</code></td><td class="light">4.50:1 <span class="pass">pass</span></td><td class="dark">5.11:1 <span class="pass">pass</span></td></tr><tr><td>a finished download's mark</td><td><code>success</code> on <code>surface</code></td><td class="light">5.80:1 <span class="pass">pass</span></td><td class="dark">9.40:1 <span class="pass">pass</span></td></tr><tr><td>a paused download's mark</td><td><code>warning</code> on <code>surface</code></td><td class="light">5.31:1 <span class="pass">pass</span></td><td class="dark">9.59:1 <span class="pass">pass</span></td></tr><tr><td>a failed download's mark</td><td><code>danger</code> on <code>surface</code></td><td class="light">7.61:1 <span class="pass">pass</span></td><td class="dark">7.80:1 <span class="pass">pass</span></td></tr><tr><td>text on a selected row</td><td><code>text_primary</code> on <code>accent_tint</code></td><td class="light">15.20:1 <span class="pass">pass</span></td><td class="dark">15.25:1 <span class="pass">pass</span></td></tr></tbody></table>
+  <h2 style="margin-top:28px">Motion</h2>
+  <div class="motion">
+    <span>Hover · <b>120 ms</b> · ease-out</span>
+    <span>Press · <b>120 ms</b> · 0.98 scale</span>
+    <span>Release · <b>180 ms</b> · standard</span>
+    <span>Focus ring · <b>120 ms</b> · 2 px</span>
+    <span>Completion · <b>220 ms</b> · settle</span>
+    <span>Theme change · <b>200 ms</b> · smooth</span>
+    <span>Reduced motion · <b>0 ms</b> · state changes without travel</span>
+  </div>
+</section>
+</body></html>

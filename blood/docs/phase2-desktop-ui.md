@@ -69,9 +69,11 @@ kind. Eight source files, six test files.
 ## 4. The design system, concretely
 
 - **Colour.** Fourteen roles, two palettes, one accessor. A component asks for `TextSecondary`; it
-  cannot ask for `#57534E`. Light: warm near-white canvas `#FAFAF9`, white panels, blue accent
-  `#2563EB`, forest success, amber warning, a red dark enough to be text. Dark: `#0C0A09` canvas,
-  charcoal panels, a lighter blue `#60A5FA`, warm-white text.
+  cannot ask for `#57534E`. Light: warm white canvas `#F8F8FA`, white panels, the Blood red
+  `#D92D3E` as the one accent, deep green success, amber warning, a crimson dark enough to be text.
+  Dark: `#101014` canvas, charcoal panels, the **same** red, warm-white text. Phase 2.43 replaced the
+  original blue pairing with the Blood palette; [`phase2-theme-blood-palette.md`](phase2-theme-blood-palette.md)
+  is now the authority for every value.
 - **Legibility is checked, not asserted.** Every text role keeps a stated separation from the surface
   it sits on (floor 120/1000), every border keeps 25/1000, and accent text keeps 120/1000 against the
   accent, in both appearances — all of it asserted by tests. The metric is Rec. 601 luma, deliberately

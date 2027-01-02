@@ -94,6 +94,16 @@ test "every motion has a curve name a renderer can look up" {
     assert Motion.easing(Motion.Fast).len > 0u64
     assert Motion.easing(Motion.Base) == "standard"
     assert Motion.easing(Motion.Slow).len > 0u64
+    // The two named motions this design added for the Blood palette: a completion settles a little
+    // longer than a hover, a theme change moves everything on one duration shorter than a view change.
+    assert Motion.millis(Motion.Completion) > Motion.millis(Motion.Base)
+    assert Motion.millis(Motion.Completion) < Motion.millis(Motion.Slow)
+    assert Motion.millis(Motion.Theme) < Motion.millis(Motion.Slow)
+    assert Motion.easing(Motion.Completion) == "settle"
+    assert Motion.easing(Motion.Theme) == "smooth"
+    assert Motion.scaled(Motion.Completion, true) == 0u64
+    assert Motion.scaled(Motion.Theme, true) == 0u64
+    assert Motion.scaled(Motion.Theme, false) == Motion.millis(Motion.Theme)
 }
 
 test "the smallest window fits a title bar, a toolbar, the list's header and rows" {

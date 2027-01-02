@@ -56,6 +56,41 @@ pub fn Color.separation(a: Color, b: Color) -> u64 {
     }
 }
 
+/// The linear-light value of one channel under a gamma-2 approximation: `v² / 255`, in `0..=255`.
+///
+/// The sRGB transfer function raises to 2.4, which needs floating point this workspace does not use for
+/// colour. Squaring is the classical integer stand-in: it orders colours the same way, it is exact on
+/// every host, and it agrees with the true formula closely enough that a floor set on it is safe. The
+/// phase report tabulates the real WCAG ratios for every pair, computed with the 2.4 curve, so the
+/// numbers quoted anywhere are not this approximation's.
+priv fn linear_channel(v: u8) -> u64 {
+    let wide: u64 = v.to_u64()
+    (wide * wide) / 255u64
+}
+
+/// The relative luminance of `c` under the same approximation, in `0..=255`.
+///
+/// The weights are the WCAG ones in ten-thousandths (2126 / 7152 / 722), so blue contributes least and
+/// green most, exactly as the eye does.
+priv fn relative_luminance(c: Color) -> u64 {
+    let red: u64 = 2126u64 * linear_channel(c.r)
+    let green: u64 = 7152u64 * linear_channel(c.g)
+    let blue: u64 = 722u64 * linear_channel(c.b)
+    (red + green + blue) / 10000u64
+}
+
+/// How much more light `a` reflects than `b`, as a WCAG-style ratio in thousandths.
+///
+/// `4500` is 4.5:1, the ratio the guidelines ask of body text; `3000` is 3:1, which they ask of a
+/// user-interface component or a large glyph. The `13` is `0.05 × 255` — the term the formula adds to
+/// both luminances so that black on black is 1:1 rather than a division by zero.
+pub fn Color.contrast_permille(a: Color, b: Color) -> u64 {
+    let left: u64 = relative_luminance(a)
+    let right: u64 = relative_luminance(b)
+    let (hi, lo) = if left >= right { (left, right) } else { (right, left) }
+    ((hi + 13u64) * 1000u64) / (lo + 13u64)
+}
+
 /// Whether `c` reads as a dark colour, which decides whether text on it should be light.
 pub fn Color.is_dark(c: Color) -> bool {
     Color.luma(c) < 500u64

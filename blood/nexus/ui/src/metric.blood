@@ -181,6 +181,12 @@ pub enum Motion {
     Base,
     /// The longest thing this interface does, for a view change that must be readable as one.
     Slow,
+    /// A finished download settling into its green: shorter than a view change, longer than a hover,
+    /// because a completion is a thing a person should notice without being interrupted by it.
+    Completion,
+    /// A theme change: every surface and every text colour moves together, on one duration, so the
+    /// appearance never looks like two halves arriving at different times.
+    Theme,
 }
 
 /// The duration of `m`, in milliseconds.
@@ -189,6 +195,8 @@ pub fn Motion.millis(m: Motion) -> u64 {
         .Fast => 120u64,
         .Base => 180u64,
         .Slow => 240u64,
+        .Completion => 220u64,
+        .Theme => 200u64,
     }
 }
 
@@ -198,6 +206,8 @@ pub fn Motion.easing(m: Motion) -> str {
         .Fast => "ease-out",
         .Base => "standard",
         .Slow => "decelerate",
+        .Completion => "settle",
+        .Theme => "smooth",
     }
 }
 
