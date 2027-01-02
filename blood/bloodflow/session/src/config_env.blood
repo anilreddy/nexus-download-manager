@@ -1,0 +1,251 @@
+/// Environment overrides for the configuration tree.
+///
+/// Phase 1 reads a small, documented set of `BLOODFLOW_*` variables on top of the built-in defaults.
+/// A variable that is unset keeps the default; a variable that is set to something unparsable is
+/// a start-up failure naming the variable, never a silently ignored typo.
+///
+/// Every variable is also read under the `NEXUS_*` name it used to have, so a shell profile, a service
+/// unit or a CI job written before the rename keeps working. The new name wins when both are set, and a
+/// failure names the variable that actually answered — not the one this file would have preferred. That
+/// compatibility is a read-only alias: nothing in this tree ever writes a `NEXUS_*` variable back.
+///
+/// A file-backed configuration source lands with `pkg/config` and `pkg/toml` in Phase 2.
+namespace bloodflow.session;
+
+/// Concurrent downloads.
+pub const MAX_CONCURRENT_ENV: str = "BLOODFLOW_MAX_CONCURRENT_DOWNLOADS";
+/// The retired spelling of [`MAX_CONCURRENT_ENV`], read when it is the only one set.
+pub const LEGACY_MAX_CONCURRENT_ENV: str = "NEXUS_MAX_CONCURRENT_DOWNLOADS";
+/// Segments per download.
+pub const MAX_SEGMENTS_ENV: str = "BLOODFLOW_MAX_SEGMENTS_PER_DOWNLOAD";
+/// The retired spelling of [`MAX_SEGMENTS_ENV`], read when it is the only one set.
+pub const LEGACY_MAX_SEGMENTS_ENV: str = "NEXUS_MAX_SEGMENTS_PER_DOWNLOAD";
+/// Active connections across all downloads.
+pub const GLOBAL_CONNECTIONS_ENV: str = "BLOODFLOW_MAX_GLOBAL_CONNECTIONS";
+/// The retired spelling of [`GLOBAL_CONNECTIONS_ENV`], read when it is the only one set.
+pub const LEGACY_GLOBAL_CONNECTIONS_ENV: str = "NEXUS_MAX_GLOBAL_CONNECTIONS";
+/// Connect timeout in milliseconds.
+pub const CONNECT_TIMEOUT_ENV: str = "BLOODFLOW_CONNECT_TIMEOUT_MS";
+/// The retired spelling of [`CONNECT_TIMEOUT_ENV`], read when it is the only one set.
+pub const LEGACY_CONNECT_TIMEOUT_ENV: str = "NEXUS_CONNECT_TIMEOUT_MS";
+/// Whole-request timeout in milliseconds.
+pub const REQUEST_TIMEOUT_ENV: str = "BLOODFLOW_REQUEST_TIMEOUT_MS";
+/// The retired spelling of [`REQUEST_TIMEOUT_ENV`], read when it is the only one set.
+pub const LEGACY_REQUEST_TIMEOUT_ENV: str = "NEXUS_REQUEST_TIMEOUT_MS";
+/// Retry attempts.
+pub const MAX_RETRIES_ENV: str = "BLOODFLOW_MAX_RETRIES";
+/// The retired spelling of [`MAX_RETRIES_ENV`], read when it is the only one set.
+pub const LEGACY_MAX_RETRIES_ENV: str = "NEXUS_MAX_RETRIES";
+/// Minimum log level: `trace`, `debug`, `info`, `warn` or `error`.
+pub const LOG_LEVEL_ENV: str = "BLOODFLOW_LOG_LEVEL";
+/// The retired spelling of [`LOG_LEVEL_ENV`], read when it is the only one set.
+pub const LEGACY_LOG_LEVEL_ENV: str = "NEXUS_LOG_LEVEL";
+/// Default destination directory; empty keeps the platform default.
+pub const DEFAULT_DIRECTORY_ENV: str = "BLOODFLOW_DEFAULT_DIRECTORY";
+/// The retired spelling of [`DEFAULT_DIRECTORY_ENV`], read when it is the only one set.
+pub const LEGACY_DEFAULT_DIRECTORY_ENV: str = "NEXUS_DEFAULT_DIRECTORY";
+/// Database file; empty keeps the platform application-data location.
+pub const DATABASE_PATH_ENV: str = "BLOODFLOW_DATABASE_PATH";
+/// The retired spelling of [`DATABASE_PATH_ENV`], read when it is the only one set.
+pub const LEGACY_DATABASE_PATH_ENV: str = "NEXUS_DATABASE_PATH";
+
+/// A whole decimal `u64`, or `None` when `text` is empty, contains a non-digit, or would
+/// overflow.
+///
+/// Written out rather than reusing `std.text.parse_u64` because the caller needs "not a number"
+/// as a value: an unset variable keeps its default, while an unparsable one is a start-up error,
+/// and a `fails`-based parser cannot express the difference without catching twice.
+pub fn parse_u64(text: str) -> Option<u64> {
+    if text.len() == 0u64 {
+        return .None
+    }
+    let value: u64 = 0u64
+    for i in 0..text.len() {
+        let c: u8 = text.byte(i)
+        if c < '0' || c > '9' {
+            return .None
+        }
+        let digit: u64 = (c - '0').to_u64()
+        if value > (std.u64.MAX - digit) / 10u64 {
+            return .None
+        }
+        value = value * 10u64 + digit
+    }
+    .Some(value)
+}
+
+/// A log level by its lowercase name.
+pub fn parse_level(text: str) -> Option<std.log.Level> {
+    if text == "trace" {
+        return .Some(.Trace)
+    }
+    if text == "debug" {
+        return .Some(.Debug)
+    }
+    if text == "info" {
+        return .Some(.Info)
+    }
+    if text == "warn" {
+        return .Some(.Warn)
+    }
+    if text == "error" {
+        return .Some(.Error)
+    }
+    .None
+}
+
+/// `primary` as a decimal `u64`, or `legacy` when that is the one that is set, or `None` when
+/// neither is.
+///
+/// A value that is set and unparsable fails against **its own** name: a bad
+/// `NEXUS_MAX_SEGMENTS_PER_DOWNLOAD` is reported as `NEXUS_MAX_SEGMENTS_PER_DOWNLOAD`, which is the
+/// variable a person can go and look at, rather than the name this file would have preferred.
+priv fn env_u64(
+    primary: str,
+    legacy: str,
+) -> Option<u64> needs { std.sys.Env } fails { bloodflow.core.ConfigError } {
+    match std.sys.Env.var(primary) {
+        .Some(text) => match parse_u64(text) {
+            .Some(value) => .Some(value),
+            .None => fail bloodflow.core.ConfigError {
+                field: primary.clone(),
+                message: "expected a decimal integer",
+            },
+        },
+        .None => match std.sys.Env.var(legacy) {
+            .Some(text) => match parse_u64(text) {
+                .Some(value) => .Some(value),
+                .None => fail bloodflow.core.ConfigError {
+                    field: legacy.clone(),
+                    message: "expected a decimal integer",
+                },
+            },
+            .None => .None,
+        },
+    }
+}
+
+/// `primary` as a decimal `u64`, keeping `current` when neither spelling is set.
+priv fn env_u64_or(
+    primary: str,
+    legacy: str,
+    current: u64,
+) -> u64 needs { std.sys.Env } fails { bloodflow.core.ConfigError } {
+    match env_u64(primary, legacy)? {
+        .Some(value) => value,
+        .None => current,
+    }
+}
+
+/// `primary` as text, or `legacy` when only that is set, keeping `current` when neither is.
+priv fn env_str_or(primary: str, legacy: str, current: str) -> str needs { std.sys.Env } {
+    match std.sys.Env.var(primary) {
+        .Some(value) => value,
+        .None => match std.sys.Env.var(legacy) {
+            .Some(value) => value,
+            .None => current.clone(),
+        },
+    }
+}
+
+/// `primary` as a log level, or `legacy` when only that is set, keeping `current` when neither is.
+priv fn env_level_or(
+    primary: str,
+    legacy: str,
+    current: std.log.Level,
+) -> std.log.Level needs { std.sys.Env } fails { bloodflow.core.ConfigError } {
+    match std.sys.Env.var(primary) {
+        .Some(text) => match parse_level(text) {
+            .Some(level) => level,
+            .None => fail bloodflow.core.ConfigError {
+                field: primary.clone(),
+                message: "expected one of trace, debug, info, warn or error",
+            },
+        },
+        .None => match std.sys.Env.var(legacy) {
+            .Some(text) => match parse_level(text) {
+                .Some(level) => level,
+                .None => fail bloodflow.core.ConfigError {
+                    field: legacy.clone(),
+                    message: "expected one of trace, debug, info, warn or error",
+                },
+            },
+            .None => current,
+        },
+    }
+}
+
+/// The configuration with every `BLOODFLOW_*` override applied.
+///
+/// Overrides are applied before validation, so a value that is out of range is reported by the
+/// same rule that judges a default.
+pub fn from_env(move base: bloodflow.core.Config) -> bloodflow.core.Config needs { std.sys.Env } fails { bloodflow.core.ConfigError } {
+    let downloads = base.downloads
+    let storage = base.storage
+    let logging = base.logging
+
+    // Each variable is read under its BloodFlow name and, when that is unset, under the NEXUS name
+    // it replaced. Read every borrowed string before building a struct that moves its source.
+    let directory: str = env_str_or(
+        DEFAULT_DIRECTORY_ENV,
+        LEGACY_DEFAULT_DIRECTORY_ENV,
+        downloads.default_directory,
+    )
+    let max_concurrent: u64 = env_u64_or(
+        MAX_CONCURRENT_ENV,
+        LEGACY_MAX_CONCURRENT_ENV,
+        downloads.max_concurrent_downloads,
+    )?
+    let max_segments: u64 = env_u64_or(
+        MAX_SEGMENTS_ENV,
+        LEGACY_MAX_SEGMENTS_ENV,
+        downloads.max_segments_per_download,
+    )?
+    let global_connections: u64 = env_u64_or(
+        GLOBAL_CONNECTIONS_ENV,
+        LEGACY_GLOBAL_CONNECTIONS_ENV,
+        downloads.max_global_connections,
+    )?
+    let connect_timeout: u64 = env_u64_or(
+        CONNECT_TIMEOUT_ENV,
+        LEGACY_CONNECT_TIMEOUT_ENV,
+        downloads.connect_timeout_ms,
+    )?
+    let request_timeout: u64 = env_u64_or(
+        REQUEST_TIMEOUT_ENV,
+        LEGACY_REQUEST_TIMEOUT_ENV,
+        downloads.request_timeout_ms,
+    )?
+    let retries: u64 = env_u64_or(
+        MAX_RETRIES_ENV,
+        LEGACY_MAX_RETRIES_ENV,
+        downloads.max_retries,
+    )?
+    let database: str = env_str_or(
+        DATABASE_PATH_ENV,
+        LEGACY_DATABASE_PATH_ENV,
+        storage.database_path,
+    )
+    let level: std.log.Level = env_level_or(
+        LOG_LEVEL_ENV,
+        LEGACY_LOG_LEVEL_ENV,
+        logging.min_level,
+    )?
+
+    bloodflow.core.Config {
+        application: base.application,
+        downloads: bloodflow.core.DownloadsConfig {
+            default_directory: directory,
+            max_concurrent_downloads: max_concurrent,
+            max_segments_per_download: max_segments,
+            max_global_connections: global_connections,
+            connect_timeout_ms: connect_timeout,
+            request_timeout_ms: request_timeout,
+            max_retries: retries,
+            ..downloads
+        },
+        storage: bloodflow.core.StorageConfig { database_path: database, ..storage },
+        logging: bloodflow.core.LoggingConfig { min_level: level },
+        features: base.features,
+    }
+}

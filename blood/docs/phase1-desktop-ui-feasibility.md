@@ -46,10 +46,10 @@ Metal on macOS, Direct3D 12 on Windows) and it has an a11y layer and a testable 
 | Tray icon with live progress and a context menu | **no tray API found** in `pkg/ui` or `pkg/ui/desktop` (a `tray` symbol appears only inside native test scaffolding) | a tray is a hard requirement for a download manager on Windows and Linux |
 | Drag-and-drop of URLs/files onto the window | **no public cross-platform drop API found** (`on_drop`/`drop_files` appear only inside `pkg/ui/mac/metal_mac.m`) | browser-to-app drop is a primary NEXUS interaction |
 | Notifications on Linux | `ui.desktop.notify` returns `Unsupported` on Linux | Linux notifications need a portal/DBus path Blood does not have yet |
-| Single-instance activation, autostart, protocol handler registration | not part of `ui`; would be `nexus.platform` work on `std.sys.Process`/FFI | must be built and validated per host |
+| Single-instance activation, autostart, protocol handler registration | not part of `ui`; would be `bloodflow.platform` work on `std.sys.Process`/FFI | must be built and validated per host |
 | Large virtualised task list with per-row progress | `v.list`/`ui.VList` exist; the README warns that reading `v.width()`/`v.height()` or using `v.list` rebuilds the frame on every resize | measurable, but needs a real 10k-row benchmark |
 | Window-state persistence, multi-monitor placement | not in the `ui` surface; the built-in `ui.desktop`/`std.sys` path would need FFI | platform work |
-| Crash reporting, updater UI | not UI-specific, but depends on `nexus.platform`/`nexus.integration` | sequencing |
+| Crash reporting, updater UI | not UI-specific, but depends on `bloodflow.platform`/`bloodflow.integration` | sequencing |
 
 ## 4. Verdict
 
@@ -69,7 +69,7 @@ Metal on macOS, Direct3D 12 on Windows) and it has an a11y layer and a testable 
 2. **Phase 3:** a Blood UI spike — one real screen (task list + a progress row) over the Blood
    session, run headlessly in CI (`ui.Scene` + `FakeShell`) and manually on macOS and Linux. Record
    the truth about tray/drop/Linux notifications after trying them.
-3. **Phase 4:** close the gaps as `nexus.platform` work (tray, drop, single instance, autostart,
+3. **Phase 4:** close the gaps as `bloodflow.platform` work (tray, drop, single instance, autostart,
    Linux portal notifications), then move the window screen by screen behind a flag.
 4. **Retirement condition for GPUI:** the Blood window passes the input, a11y, tray, drop and
    notification acceptance cases on Windows, macOS and Linux, with recorded runs, and a full release

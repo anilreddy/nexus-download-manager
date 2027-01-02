@@ -1,0 +1,130 @@
+/// Task lifecycle states and the command each state accepts.
+namespace bloodflow.core;
+
+/// Lifecycle state of one download task.
+///
+/// The set and the transition table reproduce the language-neutral contract agreed in migration
+/// Phase 0 (`docs/blood-migration/engine-contract.md`), so the current Rust engine, a future
+/// Blood engine and the application share one vocabulary. `Pausing` and `Cancelling` are stated
+/// explicitly rather than synthesized, because a provider must be able to say that a checkpoint
+/// is not durable yet.
+@derive(std.Eq, std.Ord, Copy, Show)
+pub enum State {
+    Created,
+    Queued,
+    Initializing,
+    Running,
+    Pausing,
+    Paused,
+    Completed,
+    Failed,
+    Cancelling,
+    Cancelled,
+}
+
+/// A command the engine contract defines.
+@derive(std.Eq, Copy, Show)
+pub enum Command {
+    Create,
+    Start,
+    Pause,
+    Resume,
+    Cancel,
+    Status,
+    Statistics,
+    Shutdown,
+}
+
+/// Stable snake_case text used in diagnostics.
+pub fn State.as_str(s: State) -> str {
+    match s {
+        .Created => "created",
+        .Queued => "queued",
+        .Initializing => "initializing",
+        .Running => "running",
+        .Pausing => "pausing",
+        .Paused => "paused",
+        .Completed => "completed",
+        .Failed => "failed",
+        .Cancelling => "cancelling",
+        .Cancelled => "cancelled",
+    }
+}
+
+/// Whether no further command can change the task.
+///
+/// `Failed` is not terminal: application policy may retry it, so it stays open to `resume`.
+pub fn State.is_terminal(s: State) -> bool {
+    s is .Completed || s is .Cancelled
+}
+
+/// Whether transfer work may be in progress right now.
+pub fn State.is_active(s: State) -> bool {
+    s is .Initializing || s is .Running || s is .Pausing || s is .Cancelling
+}
+
+/// Whether the provider must be able to answer `status` without doing work.
+pub fn State.is_settled(s: State) -> bool {
+    !s.is_active()
+}
+
+/// Whether a command asks the provider to change something.
+pub fn Command.is_mutating(c: Command) -> bool {
+    !(c is .Status || c is .Statistics)
+}
+
+/// Whether `s` accepts `c`.
+///
+/// `create` is never accepted by a present task: creation applies to an absent task, and a
+/// repeated create is answered by the idempotency rule on the request identifier rather than by
+/// this table. Whether an accepted command is a fresh application or a replay is also the
+/// provider's answer (`applied` versus `already_applied`); this table only says the state is
+/// compatible with the command's desired outcome.
+pub fn State.allows(s: State, c: Command) -> bool {
+    match c {
+        .Status => true,
+        .Statistics => true,
+        .Create => false,
+        .Start => s is .Created || s is .Queued,
+        .Pause => s is .Initializing || s is .Running,
+        .Resume => s is .Paused || s is .Failed,
+        .Cancel => is_cancellable(s),
+        .Shutdown => is_settleable(s),
+    }
+}
+
+/// The transitional state an accepted command moves the task into.
+///
+/// `None` means the command has no state of its own: `status` and `statistics` never change
+/// state, `create` applies to an absent task, and `shutdown` settles tasks by their own rules.
+pub fn State.accepted_state(s: State, c: Command) -> Option<State> {
+    if !State.allows(s, c) {
+        return .None
+    }
+    match c {
+        .Start => .Some(.Initializing),
+        .Pause => .Some(.Pausing),
+        .Resume => .Some(.Initializing),
+        .Cancel => .Some(.Cancelling),
+        .Create => .None,
+        .Status => .None,
+        .Statistics => .None,
+        .Shutdown => .None,
+    }
+}
+
+/// Every state `cancel` accepts: anything that still owns work or could be resumed.
+priv fn is_cancellable(s: State) -> bool {
+    s is .Created
+        || s is .Queued
+        || s is .Initializing
+        || s is .Running
+        || s is .Pausing
+        || s is .Paused
+        || s is .Failed
+}
+
+/// Every state `shutdown` must report a settlement for.
+priv fn is_settleable(s: State) -> bool {
+    is_cancellable(s)
+}

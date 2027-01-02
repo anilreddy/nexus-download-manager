@@ -1,0 +1,576 @@
+/// Holding several downloads at once: one record type, one collection, deterministic answers.
+namespace bloodflow.http;
+
+/// One download as a collection holds it: what it is, where it is, how far it has got, and how
+/// important it is to the caller.
+///
+/// The parts are the phases that own them — [[DownloadMetadata]] (Phase 2.4),
+/// `bloodflow.core.DownloadState` (Phase 2.2), `bloodflow.core.Progress` (Phase 2.3) and [[Priority]] (Phase
+/// 2.7) — composed rather than restated. A record is a value: it has no identity of its own beyond its
+/// task identifier and no behaviour, so a collection can copy it, compare it and hand it back without
+/// side effects.
+///
+/// A record that states no priority is `Normal`: the field has that default, so creating, copying and
+/// updating a record never needs a priority the caller did not choose.
+///
+/// Integrity metadata is separate from progress on purpose: how far a download has got and whether its
+/// bytes are what they should be are different questions with different answers, and folding them
+/// together would let one hide the other.
+///
+/// A record carries a failure context exactly when it is `Failed`, which [[DownloadRecord.issues]]
+/// enforces: a failed download without a reason is unexplainable, and a healthy download with one is a
+/// contradiction. The field is the context, not a history — replacing a download's failure would
+/// require leaving `Failed`, which the transition table forbids.
+@derive(std.Eq, Show)
+pub struct DownloadRecord {
+    pub metadata: DownloadMetadata,
+    pub state: bloodflow.core.DownloadState,
+    pub progress: bloodflow.core.Progress,
+    pub priority: Priority = .Normal,
+    pub failure: Option<DownloadFailure> = .None,
+    pub integrity: IntegrityMetadata = IntegrityMetadata.none(),
+}
+
+/// The record a newly registered download starts as: the state model's initial state, and progress
+/// that knows the expected total the request stated.
+///
+/// Nothing here reads a clock, a queue position or a worker, so two calls with the same metadata
+/// produce equal records.
+pub fn DownloadRecord.initial(move metadata: DownloadMetadata) -> DownloadRecord {
+    let expected: Option<u64> = metadata.request.expected_length
+    let state: bloodflow.core.DownloadState = bloodflow.core.DownloadState.initial()
+    DownloadRecord {
+        metadata: metadata,
+        state: state,
+        progress: bloodflow.core.Progress.initial(expected),
+    }
+}
+
+/// The identifier this record is keyed by.
+pub fn DownloadRecord.id(r: DownloadRecord) -> bloodflow.core.TaskId {
+    r.metadata.task_id
+}
+
+/// Every reason `r` must not be held, in a stable order.
+///
+/// Metadata issues come first, in Phase 2.4's documented order, then progress issues, in Phase 2.3's,
+/// then integrity issues, in Phase 2.12's order, then the failure context's own issues and the
+/// state/context rule. The other fields need no rule:
+/// `DownloadState` and `Priority` are closed enums with no invalid value.
+///
+/// The rule this record owns is consistency between state and failure context — a record is `Failed`
+/// if and only if it carries a usable context. Everything else about a failure is checked by
+/// [[DownloadFailure.issues]] itself.
+pub fn DownloadRecord.issues(r: DownloadRecord) -> Vec<bloodflow.core.EngineError> {
+    let issues: Vec<bloodflow.core.EngineError> = Vec.new()
+    for issue in r.metadata.issues() {
+        issues.push(issue.clone())
+    }
+    for issue in r.progress.issues() {
+        issues.push(issue.clone())
+    }
+    for issue in r.integrity.issues() {
+        issues.push(issue.clone())
+    }
+    match r.failure {
+        .Some(context) => {
+            for issue in context.issues() {
+                issues.push(issue.clone())
+            }
+            if r.state != .Failed {
+                let early = bloodflow.core.EngineError.invalid_argument(
+                    "only a failed download carries a failure context",
+                )
+                issues.push(early)
+            }
+        }
+        .None => {
+            if r.state is .Failed {
+                let silent = bloodflow.core.EngineError.invalid_argument(
+                    "a failed download needs a failure context",
+                )
+                issues.push(silent)
+            }
+        }
+    }
+    issues
+}
+
+/// Refuses `r` with its first issue.
+pub fn DownloadRecord.validate(r: DownloadRecord) fails { bloodflow.core.EngineError } {
+    let issues = DownloadRecord.issues(r)
+    if issues.is_empty() {
+        return
+    }
+    let first: bloodflow.core.EngineError = issues[0u64].clone()
+    fail first
+}
+
+/// Downloads held in memory, keyed by their task identifier, in insertion order.
+///
+/// The collection is a **value, not a store**. `add` and `remove` return a new collection and leave
+/// the one they were given untouched, so a refused mutation cannot leave a half-applied change behind,
+/// no caller can observe another caller's writes, and there is no hidden global state anywhere in the
+/// package. The cost is a copy per mutation, which a model with no scheduling, no workers and no I/O
+/// can afford; a mutable store belongs to the phase that owns those concerns.
+///
+/// Identifiers are unique. `add` refuses a duplicate instead of overwriting, and `find` answers
+/// `Option` rather than failing, because a lookup that finds nothing is an answer, not an error. A
+/// `remove` for an identifier that is not there is a caller mistake and fails `not_found`, mirroring
+/// how the engine contract treats a command that names an unknown task.
+pub struct DownloadCollection {
+    priv records: Vec<DownloadRecord>,
+}
+
+/// A collection with no downloads in it.
+pub fn DownloadCollection.empty() -> DownloadCollection {
+    let records: Vec<DownloadRecord> = Vec.new()
+    DownloadCollection { records: records }
+}
+
+/// How many downloads the collection holds.
+pub fn DownloadCollection.count(c: DownloadCollection) -> u64 {
+    c.records.len()
+}
+
+/// Whether a download with `id` is held.
+pub fn DownloadCollection.contains(c: DownloadCollection, id: bloodflow.core.TaskId) -> bool {
+    DownloadCollection.index_of(c, id) is .Some(_)
+}
+
+/// The record for `id`, or `None` when no such download is held.
+///
+/// The answer is a copy of the record, so a caller cannot keep the collection open or mutate what it
+/// holds by accident.
+pub fn DownloadCollection.find(
+    c: DownloadCollection,
+    id: bloodflow.core.TaskId,
+) -> Option<DownloadRecord> {
+    if DownloadCollection.index_of(c, id) is .Some(at) {
+        return .Some(c.records[at].clone())
+    }
+    .None
+}
+
+/// The refusal a mutation gives for an identifier the collection already holds.
+///
+/// One value, one place: `add` refuses a duplicate with exactly this, and a command that would add a
+/// held identifier reports the same thing, so the two cannot drift apart.
+pub fn DownloadCollection.duplicate_refusal() -> bloodflow.core.EngineError {
+    bloodflow.core.EngineError.conflict("a download with this identifier is already in the collection")
+}
+
+/// The refusal a mutation gives for an identifier the collection does not hold.
+pub fn DownloadCollection.missing_refusal() -> bloodflow.core.EngineError {
+    bloodflow.core.EngineError.not_found("no download with this identifier is in the collection")
+}
+
+/// The refusal a move gives for a position that addresses no record.
+pub fn DownloadCollection.position_refusal() -> bloodflow.core.EngineError {
+    bloodflow.core.EngineError.invalid_argument("queue position must be less than the number of downloads")
+}
+
+/// The collection with `record` appended, or a failure explaining why it cannot be held.
+///
+/// The record is validated first with its own rules — Phase 2.4's metadata rules and Phase 2.3's
+/// progress rules — and only then is the identifier checked, so an invalid record is reported as
+/// invalid rather than as a duplicate. A duplicate identifier is `conflict`, never an overwrite.
+///
+/// Appending is how a record joins the queue: it takes the next position, which is the current count,
+/// and every existing position is left exactly as it was.
+pub fn DownloadCollection.add(
+    c: DownloadCollection,
+    move record: DownloadRecord,
+) -> DownloadCollection fails { bloodflow.core.EngineError } {
+    let id: bloodflow.core.TaskId = record.id()
+    record.validate()?
+    if c.contains(id) {
+        let duplicate = DownloadCollection.duplicate_refusal()
+        fail duplicate
+    }
+    let grown: Vec<DownloadRecord> = Vec.new()
+    for i in 0..c.records.len() {
+        grown.push(c.records[i].clone())
+    }
+    grown.push(record)
+    DownloadCollection { records: grown }
+}
+
+/// The collection without the download named by `id`, or `not_found` when no such download is held.
+///
+/// Removal touches exactly one identifier: every other record is copied into the result in its
+/// original order, so nothing else changes, the survivors keep their relative order and their
+/// positions stay contiguous.
+pub fn DownloadCollection.remove(
+    c: DownloadCollection,
+    id: bloodflow.core.TaskId,
+) -> DownloadCollection fails { bloodflow.core.EngineError } {
+    match DownloadCollection.index_of(c, id) {
+        .Some(target) => {
+            let kept: Vec<DownloadRecord> = Vec.new()
+            for i in 0..c.records.len() {
+                if i != target {
+                    kept.push(c.records[i].clone())
+                }
+            }
+            DownloadCollection { records: kept }
+        }
+        .None => {
+            let missing = DownloadCollection.missing_refusal()
+            fail missing
+        }
+    }
+}
+
+/// The collection with the priority of `id` set to `priority`, or `not_found` when no such download
+/// is held.
+///
+/// A priority is descriptive: changing it rewrites one field of one record and nothing else. The
+/// record keeps its identifier, its metadata, its state, its progress and — because the update walks
+/// the queue in place rather than lifting the record out — its position. No record is reordered, no
+/// neighbour moves, and repeating the same update produces an equal collection.
+pub fn DownloadCollection.set_priority(
+    c: DownloadCollection,
+    id: bloodflow.core.TaskId,
+    priority: Priority,
+) -> DownloadCollection fails { bloodflow.core.EngineError } {
+    match DownloadCollection.index_of(c, id) {
+        .Some(target) => {
+            let updated: Vec<DownloadRecord> = Vec.new()
+            for i in 0..c.records.len() {
+                if i == target {
+                    let current = c.records[i].clone()
+                    updated.push(DownloadRecord { priority: priority, ..current })
+                } else {
+                    updated.push(c.records[i].clone())
+                }
+            }
+            DownloadCollection { records: updated }
+        }
+        .None => {
+            let missing = DownloadCollection.missing_refusal()
+            fail missing
+        }
+    }
+}
+
+/// The queue position of `id`, or `None` when no such download is held.
+///
+/// Positions are **zero-based and contiguous**: the first record in the queue is `0`, the last is
+/// `count - 1`, and every position in between is taken by exactly one record. A position is not a
+/// field a record carries — it is the record's place in the collection's one ordered vector, so
+/// there is no second source of order that could drift out of step. Adding, removing and moving are
+/// the only ways a position changes.
+pub fn DownloadCollection.position_of(
+    c: DownloadCollection,
+    id: bloodflow.core.TaskId,
+) -> Option<u64> {
+    DownloadCollection.index_of(c, id)
+}
+
+/// Every record, in queue order — a copy, so a caller cannot reorder the collection through it.
+pub fn DownloadCollection.ordered(c: DownloadCollection) -> Vec<DownloadRecord> {
+    let queue: Vec<DownloadRecord> = Vec.new()
+    for i in 0..c.records.len() {
+        queue.push(c.records[i].clone())
+    }
+    queue
+}
+
+/// The collection with `id` failed, carrying `failure` as its context.
+///
+/// This is a **state transition with a reason attached**, not error detection: nothing here watches a
+/// socket, a server or a disk, because this build has none. The caller reports what it already knows,
+/// and the record moves to `bloodflow.core.DownloadState.Failed` through Phase 2.2's table — which is also
+/// what decides whether the move is allowed at all. `Preparing` and `Downloading` may fail;
+/// `Queued`, `Paused`, `Completed`, `Failed` and `Cancelled` may not, and a refusal is `invalid_state`,
+/// not retryable, naming both ends of the move.
+///
+/// The context is validated first, so an empty code or an empty description is reported as
+/// `invalid_argument` rather than being stored. State and context then change together, in one
+/// rebuild, which is why a record can never be failed without a reason or carry a reason while healthy.
+///
+/// Failing a download that has already failed is refused: `Failed` is terminal, so a second failure is
+/// a caller mistake and the first context is kept. The record's identifier, metadata, progress,
+/// priority and position are untouched — only `state` and `failure` change, and only here.
+///
+/// A missing identifier is `not_found`, checked first, as everywhere in the collection.
+pub fn DownloadCollection.fail(
+    c: DownloadCollection,
+    id: bloodflow.core.TaskId,
+    move failure: DownloadFailure,
+) -> DownloadCollection fails { bloodflow.core.EngineError } {
+    match DownloadCollection.index_of(c, id) {
+        .Some(target) => {
+            failure.validate()?
+            let held = c.records[target].clone()
+            bloodflow.core.DownloadState.validate_transition(held.state, .Failed)?
+            let broken = DownloadRecord {
+                state: .Failed,
+                failure: .Some(failure),
+                ..held
+            }
+            let updated: Vec<DownloadRecord> = Vec.new()
+            for i in 0..c.records.len() {
+                if i == target {
+                    updated.push(broken.clone())
+                } else {
+                    updated.push(c.records[i].clone())
+                }
+            }
+            DownloadCollection { records: updated }
+        }
+        .None => {
+            let missing = DownloadCollection.missing_refusal()
+            fail missing
+        }
+    }
+}
+
+/// The collection with `id` cancelled, or a failure explaining why it cannot be.
+///
+/// Cancellation is a **state transition** and nothing more: the record moves to
+/// `bloodflow.core.DownloadState.Cancelled` through Phase 2.2's own validator, and no socket, worker,
+/// thread or file is touched, because this build has none. The record keeps its identifier, its
+/// metadata, its progress, its priority and its position — only the state field changes.
+///
+/// Whether a record may be cancelled is not decided here. `Queued`, `Preparing`, `Downloading` and
+/// `Paused` may all become `Cancelled` because the transition table says so; `Completed`, `Failed`
+/// and `Cancelled` are terminal and are refused by the same table. A refusal is
+/// `invalid_state`, not retryable, and names both ends of the move.
+///
+/// Cancelling a download that is already cancelled therefore fails, deterministically:
+/// `cancelled is terminal and cannot become cancelled`. That is the validator's answer rather than a
+/// special case here — a second cancellation is a caller mistake worth reporting, and inventing a
+/// quieter answer would be a second, competing transition rule.
+///
+/// A missing identifier is `not_found`, the collection's established answer, checked before the
+/// transition so a caller that named no download is told exactly that.
+pub fn DownloadCollection.cancel(
+    c: DownloadCollection,
+    id: bloodflow.core.TaskId,
+) -> DownloadCollection fails { bloodflow.core.EngineError } {
+    match DownloadCollection.index_of(c, id) {
+        .Some(target) => {
+            let held = c.records[target].clone()
+            bloodflow.core.DownloadState.validate_transition(held.state, .Cancelled)?
+            let updated: Vec<DownloadRecord> = Vec.new()
+            for i in 0..c.records.len() {
+                if i == target {
+                    let current = c.records[i].clone()
+                    updated.push(DownloadRecord { state: .Cancelled, ..current })
+                } else {
+                    updated.push(c.records[i].clone())
+                }
+            }
+            DownloadCollection { records: updated }
+        }
+        .None => {
+            let missing = DownloadCollection.missing_refusal()
+            fail missing
+        }
+    }
+}
+
+/// The collection with `id` paused, or a failure explaining why it cannot be.
+///
+/// Pausing is a **state transition** and nothing more: the record moves to
+/// `bloodflow.core.DownloadState.Paused` through Phase 2.2's own table, and no socket, worker, thread or
+/// file is touched, because this build has none. The record keeps its identifier, its metadata, its
+/// progress, its priority, its integrity, its failure context and its position — only the state field
+/// changes, and only here.
+///
+/// Whether a record may be paused is not decided here. `Downloading` may become `Paused` because the
+/// table says so; `Queued`, `Preparing`, `Paused`, `Completed`, `Failed` and `Cancelled` may not, and
+/// are refused by the same table with the same messages a direct call produces.
+///
+/// A missing identifier is `not_found`, the collection's established answer, checked before the
+/// transition so a caller that named no download is told exactly that.
+pub fn DownloadCollection.pause(
+    c: DownloadCollection,
+    id: bloodflow.core.TaskId,
+) -> DownloadCollection fails { bloodflow.core.EngineError } {
+    match DownloadCollection.index_of(c, id) {
+        .Some(target) => {
+            let held = c.records[target].clone()
+            bloodflow.core.DownloadState.validate_transition(held.state, .Paused)?
+            DownloadCollection.restated(c, target, DownloadRecord { state: .Paused, ..held })
+        }
+        .None => {
+            let missing = DownloadCollection.missing_refusal()
+            fail missing
+        }
+    }
+}
+
+/// The collection with `id` resumed, or a failure explaining why it cannot be.
+///
+/// Resuming is the table's `paused` → `downloading` move and nothing else. A download that was never
+/// paused is refused: `queued` becomes `preparing`, not `downloading`, so a resume of a queued record is
+/// a caller mistake rather than a shortcut around the queue. Every other field is copied through as it
+/// was — resuming rewrites the state and never the measurement, because how far a download has got does
+/// not depend on whether it is running.
+///
+/// A missing identifier is `not_found`, checked first, as everywhere in the collection.
+pub fn DownloadCollection.resume(
+    c: DownloadCollection,
+    id: bloodflow.core.TaskId,
+) -> DownloadCollection fails { bloodflow.core.EngineError } {
+    match DownloadCollection.index_of(c, id) {
+        .Some(target) => {
+            let held = c.records[target].clone()
+            bloodflow.core.DownloadState.validate_transition(held.state, .Downloading)?
+            DownloadCollection.restated(c, target, DownloadRecord { state: .Downloading, ..held })
+        }
+        .None => {
+            let missing = DownloadCollection.missing_refusal()
+            fail missing
+        }
+    }
+}
+
+/// The collection with the record at `target` replaced by `record`, everything else untouched.
+///
+/// One pass over positions: the replacement lands where the record it replaces was, so a state change
+/// can never move a download, and every other record is copied through in its existing order.
+priv fn DownloadCollection.restated(
+    c: DownloadCollection,
+    target: u64,
+    move record: DownloadRecord,
+) -> DownloadCollection {
+    let updated: Vec<DownloadRecord> = Vec.new()
+    for i in 0..c.records.len() {
+        if i == target {
+            updated.push(record.clone())
+        } else {
+            updated.push(c.records[i].clone())
+        }
+    }
+    DownloadCollection { records: updated }
+}
+
+/// The snapshot of `id`, carrying the position it holds, or `None` when no such download is held.
+///
+/// The position comes from the collection, because a record does not know where a queue put it; every
+/// other field comes from the record. The snapshot is a value, so taking one cannot disturb the record,
+/// the queue or anything else, and the answer is the only side effect.
+pub fn DownloadCollection.snapshot(
+    c: DownloadCollection,
+    id: bloodflow.core.TaskId,
+) -> Option<DownloadSnapshot> {
+    match DownloadCollection.index_of(c, id) {
+        .Some(at) => {
+            let record = c.records[at].clone()
+            DownloadSnapshot.of(record, .Some(at))
+        }
+        .None => .None,
+    }
+}
+
+/// The records in priority order — `High`, then `Normal`, then `Low` — leaving the collection alone.
+///
+/// This is an explicit **read**. The queue keeps its own order: `ordered` still answers insertion
+/// order, positions still address the same records, and nothing here is stored back. A caller that
+/// never asks for this view never sees a priority affect anything.
+///
+/// The order is **stable**: the view is built by walking the queue once per level, so records that
+/// share a priority appear in exactly the order the queue holds them. Equal-priority records are never
+/// compared with each other — there is no fallback on display name, size or state, and therefore
+/// nothing that could break a tie differently on two runs over equal contents.
+///
+/// Nothing here reorders the queue. A policy that rewrites positions whenever a priority changes
+/// belongs to a phase that can say what happens to a download already in flight; this operation only
+/// answers a question, and never stores the answer back.
+pub fn DownloadCollection.priority_ordered(c: DownloadCollection) -> Vec<DownloadRecord> {
+    let levels: Vec<Priority> = Vec.new()
+    levels.push(.High)
+    levels.push(.Normal)
+    levels.push(.Low)
+    let view: Vec<DownloadRecord> = Vec.new()
+    for i in 0..levels.len() {
+        let level = levels[i]
+        for j in 0..c.records.len() {
+            let record = c.records[j].clone()
+            if record.priority == level {
+                view.push(record)
+            }
+        }
+    }
+    view
+}
+
+/// The collection with `id` moved to `position`, or a failure explaining why it cannot move.
+///
+/// `position` is zero-based and must address a record that exists after the move, so it must be less
+/// than the number of downloads; anything else is `invalid_argument` and nothing moves. A missing
+/// identifier is `not_found`, checked first — a caller that named no record is not also told about a
+/// position.
+///
+/// The move lifts the record out and sets it back down at `position`, so the records before the old
+/// place stay in order, the records after it close up, and the relatives of everything except the
+/// moved record are untouched: only its own position and the positions it displaced change. Moving a
+/// record to the position it already holds rebuilds the same order and succeeds, which is what makes
+/// repeating an operation predictable rather than surprising.
+pub fn DownloadCollection.move_to(
+    c: DownloadCollection,
+    id: bloodflow.core.TaskId,
+    position: u64,
+) -> DownloadCollection fails { bloodflow.core.EngineError } {
+    match DownloadCollection.index_of(c, id) {
+        .Some(source) => {
+            DownloadCollection.moved(c, source, position)?
+        }
+        .None => {
+            let missing = DownloadCollection.missing_refusal()
+            fail missing
+        }
+    }
+}
+
+/// Where `id` sits in the collection, if it is held at all.
+///
+/// One linear scan, no ordering assumption and no hashing: the answer depends only on the records and
+/// the identifier, which is what makes every operation above deterministic.
+priv fn DownloadCollection.index_of(c: DownloadCollection, id: bloodflow.core.TaskId) -> Option<u64> {
+    for i in 0..c.records.len() {
+        if c.records[i].metadata.task_id == id {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// The collection with the record at `source` re-seated at `position`.
+///
+/// Two passes, both over positions and neither over metadata: the first collects the records that are
+/// not moving, in their existing order, and the second walks the destination positions, taking either
+/// the moved record at `position` or the next surviving record. Ordering never looks at a display
+/// name, a timestamp or a state, so the only thing that decides the queue is what the caller asked
+/// for.
+priv fn DownloadCollection.moved(
+    c: DownloadCollection,
+    source: u64,
+    position: u64,
+) -> DownloadCollection fails { bloodflow.core.EngineError } {
+    if position >= c.records.len() {
+        let outside = DownloadCollection.position_refusal()
+        fail outside
+    }
+    let rest: Vec<DownloadRecord> = Vec.new()
+    for i in 0..c.records.len() {
+        if i != source {
+            rest.push(c.records[i].clone())
+        }
+    }
+    let rebuilt: Vec<DownloadRecord> = Vec.new()
+    let cursor = 0u64
+    for slot in 0..c.records.len() {
+        if slot == position {
+            rebuilt.push(c.records[source].clone())
+        } else {
+            rebuilt.push(rest[cursor].clone())
+            cursor += 1u64
+        }
+    }
+    DownloadCollection { records: rebuilt }
+}

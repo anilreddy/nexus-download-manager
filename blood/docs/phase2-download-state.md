@@ -13,16 +13,16 @@ what Phase 2.2 actually shipped.
 
 | Concern | Where | Notes |
 | --- | --- | --- |
-| State vocabulary | `nexus.core.DownloadState` | seven variants, `Copy`, no payload |
+| State vocabulary | `bloodflow.core.DownloadState` | seven variants, `Copy`, no payload |
 | Initial state | `DownloadState.initial()` | `queued`, the only state a download is created in |
 | Transition predicate | `DownloadState.can_transition_to(from, to)` | total, pure, two arguments and nothing else |
-| Transition validator | `DownloadState.validate_transition(from, to)` | fails with `nexus.core.EngineError`; no other failure type |
+| Transition validator | `DownloadState.validate_transition(from, to)` | fails with `bloodflow.core.EngineError`; no other failure type |
 | Terminality | `DownloadState.is_terminal(s)` | `completed`, `failed`, `cancelled` |
 | Diagnostics | `DownloadState.as_str(s)` | stable snake_case text |
-| Reused Phase 1 types | `nexus.core.EngineError`, `nexus.core.ErrorCode` | no second error model; refusals use the existing `invalid_state` category |
+| Reused Phase 1 types | `bloodflow.core.EngineError`, `bloodflow.core.ErrorCode` | no second error model; refusals use the existing `invalid_state` category |
 
-`nexus.core` declares no capability and depends on nothing, so the state model cannot reach a host
-service by accident. The HTTP contract (`nexus.http`) is untouched by this phase.
+`bloodflow.core` declares no capability and depends on nothing, so the state model cannot reach a host
+service by accident. The HTTP contract (`bloodflow.http`) is untouched by this phase.
 
 ## 2. The states
 
@@ -58,7 +58,7 @@ Eleven edges in total, and **no others**. In particular:
 
 ## 4. Refusals
 
-Every refusal is the existing `nexus.core.EngineError` with `ErrorCode.InvalidState`, which
+Every refusal is the existing `bloodflow.core.EngineError` with `ErrorCode.InvalidState`, which
 `ErrorCode.is_retryable` answers `false` for: an undeclared move is a caller mistake, and repeating
 it cannot succeed. The message names both ends of the refused move.
 
@@ -74,12 +74,12 @@ already happened. Two consequences are deliberate and tested:
 - a caller that tracks a current state must pass the state it actually holds — the model keeps no
   history, no global, no clock and no counter.
 
-## 5. Relationship to `nexus.core.State`
+## 5. Relationship to `bloodflow.core.State`
 
-Phase 1 already fixed a lifecycle vocabulary, `nexus.core.State`, from the Phase 0 engine contract.
+Phase 1 already fixed a lifecycle vocabulary, `bloodflow.core.State`, from the Phase 0 engine contract.
 It is **not** replaced, merged or renumbered here, and the two are deliberately different:
 
-| | `nexus.core.State` | `nexus.core.DownloadState` |
+| | `bloodflow.core.State` | `bloodflow.core.DownloadState` |
 | --- | --- | --- |
 | whose lifecycle | a provider task, as the engine contract reports it | the download itself |
 | transients | names them (`initializing`, `pausing`, `cancelling`) | does not model them |
@@ -102,7 +102,7 @@ honest about what it is; a state machine that stores its own state would be exec
 
 ## 7. Tests
 
-`nexus/core/src/download_tests.blood`, 13 cases:
+`bloodflow/core/src/download_tests.blood`, 13 cases:
 
 - **initialization** — a download is created `queued`, and only `queued` is an entry state;
 - **diagnostics** — all seven states keep one stable name;

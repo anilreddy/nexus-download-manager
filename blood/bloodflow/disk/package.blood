@@ -1,0 +1,55 @@
+/// `bloodflow.disk`: real files on Linux, Windows and macOS behind the download-storage contract.
+///
+/// Phase 2.35. `bloodflow.storage` declares **where** a download is stored, **what** a storage failure
+/// means and **when** an operation is allowed; `StorageSink.Memory` keeps the bytes in memory. This
+/// member is the other implementation of that same port: one that creates a real file, appends real
+/// bytes to it, flushes it, publishes it by rename and removes it when the download is abandoned.
+/// The interface is not extended, narrowed or duplicated — `StorageSink.File` answers the four
+/// operations the contract already defines, with the same categories, the same lifecycle and the same
+/// `StorageResult` shape, so a caller that works against `StorageSink` works against both.
+///
+/// What is here:
+///
+/// - `DiskPath` — where one destination's bytes go: the directory as validated, the final path, and
+///   the staging path beside it, resolved by [[bloodflow.disk.resolve]]. A remote file name that could
+///   escape the chosen directory is refused, not repaired;
+/// - `DiskError` / `DiskPhase` — the failure vocabulary: an empty directory, a name that is not a
+///   plain leaf, an escape attempt, an existing file, a permission denial, a full disk, a missing
+///   parent, a create, write, flush, publish or read failure, a short write, a length mismatch and a
+///   staging file that is gone. Each answers a `StorageOutcome`, an `ErrorCode` and a sentence;
+/// - `create_empty` / `append_bytes` / `flush_file` / `size_of` / `publish` / `remove_quiet` /
+///   `read_bytes` — the file operations, each of which opens what it needs and closes it on every
+///   path, including failure;
+/// - `StorageSink.File` with `DiskControl` — the backend: `open` validates the target and creates the
+///   staging file, `write` appends a chunk and verifies the bytes landed, `finalize` verifies the
+///   promised length, flushes, and publishes by rename, `abort` removes the staging file. A finalized
+///   file is the only thing that ever appears under the destination's name, and a failed download
+///   leaves nothing behind;
+/// - `read_finalized` / `size_of` — reading a published file back, for verification.
+///
+/// What is deliberately **not** here: no HTTP, no orchestration, no pause or resume, no range
+/// requests, no torrent storage, no scheduler, no database, no UI, and no simulated write. The only
+/// filesystem is the host's own, reached through `std.sys.Fs`; there is no `MemFs` fallback and no
+/// path this member pretends to have written.
+///
+/// Honest limits, stated rather than implied: a download is one file, written to a staging name in the
+/// destination directory and published by a single rename, which is atomic on POSIX and on Windows
+/// (`MoveFileEx` with replace) but not across filesystems — and since the staging file is a sibling,
+/// no cross-device move is possible. Durability is a flush of the file's data before the rename; the
+/// parent directory is not synced, so a machine that loses power immediately after a successful
+/// finalize can lose the rename while keeping the file's bytes. No free-space check is made before a
+/// write. Concurrency across processes is not managed: one writer per destination is assumed. The
+/// storage contract cannot finalize a download that accepted no chunk, so an empty body cannot be
+/// published through `StorageSink` — the file layer can create one, and the contract's refusal is what
+/// this member honours.
+Package {
+    name: "bloodflow.disk"
+    caps: [.Fs]
+    test_caps: [.Env, .Fs]
+    deps: [
+        Dep { name: "bloodflow.core", caps: [] },
+        Dep { name: "bloodflow.http", caps: [] },
+        Dep { name: "bloodflow.storage", caps: [] },
+        Dep { name: "bloodflow.transport", caps: [] },
+    ]
+}

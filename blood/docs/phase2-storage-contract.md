@@ -12,10 +12,10 @@ instead of each implementation inventing its own lifecycle and its own failure v
 
 | File | Change |
 | --- | --- |
-| `blood/nexus/storage/package.blood` | **new member** `nexus.storage`, `caps: []`, `test_caps: []`, deps `nexus.core` + `nexus.http` + `nexus.transport` |
-| `blood/nexus/storage/src/storage.blood` | new: `StorageTarget`, `OverwritePolicy`, `StorageState`, `StorageOutcome`, `StorageResult`, `StorageSession` with its reference transitions, `StorageSink` + `StorageSink.Absent` |
-| `blood/nexus/storage/src/storage_tests.blood` | new: 24 tests |
-| `blood/nexus/http/src/request.blood` | `Destination.issues` extracted from `HttpRequest.issues` so the destination rule has one home — **same rules, same messages, same order; no behaviour change** |
+| `blood/bloodflow/storage/package.blood` | **new member** `bloodflow.storage`, `caps: []`, `test_caps: []`, deps `bloodflow.core` + `bloodflow.http` + `bloodflow.transport` |
+| `blood/bloodflow/storage/src/storage.blood` | new: `StorageTarget`, `OverwritePolicy`, `StorageState`, `StorageOutcome`, `StorageResult`, `StorageSession` with its reference transitions, `StorageSink` + `StorageSink.Absent` |
+| `blood/bloodflow/storage/src/storage_tests.blood` | new: 24 tests |
+| `blood/bloodflow/http/src/request.blood` | `Destination.issues` extracted from `HttpRequest.issues` so the destination rule has one home — **same rules, same messages, same order; no behaviour change** |
 | `blood/workspace.blood` | ninth member registered, member list documented |
 
 No workflow was added or edited. The transport contract, the chunk model, the engine, the domain and every
@@ -27,7 +27,7 @@ unchanged.
 ```blood
 @derive(std.Eq, Show)
 pub struct StorageTarget {
-    pub destination: nexus.http.Destination,   // Phase 2.4's type, unchanged
+    pub destination: bloodflow.http.Destination,   // Phase 2.4's type, unchanged
     pub filename: str,                         // the plain name, resolved by Phase 2.4
     pub policy: OverwritePolicy,               // Refuse | Replace
 }
@@ -37,7 +37,7 @@ pub enum StorageState { NotOpened, Opened, Writing, Finalized, Aborted, Failed }
 
 pub service StorageSink default StorageSink.Absent {
     fn open(session: StorageSession) -> StorageResult
-    fn write(session: StorageSession, chunk: nexus.transport.BodyChunk) -> StorageResult
+    fn write(session: StorageSession, chunk: bloodflow.transport.BodyChunk) -> StorageResult
     fn finalize(session: StorageSession) -> StorageResult
     fn abort(session: StorageSession) -> StorageResult
 }
@@ -93,10 +93,10 @@ NotOpened --open--> Opened --write--> Writing --finalize--> Finalized
 
 `StorageTarget.issues`, in stable order:
 
-1. `nexus.http.Destination.issues` — the request contract's own rule: an empty directory, then a stated
+1. `bloodflow.http.Destination.issues` — the request contract's own rule: an empty directory, then a stated
    request file name that is not a plain name. Phase 2.28 extracted that function so storage *calls* the
    rule instead of copying it; the messages are unchanged and `HttpRequest.issues` now delegates to it.
-2. the target's own `filename` must be a plain file name — `nexus.core.is_safe_filename`, the workspace's
+2. the target's own `filename` must be a plain file name — `bloodflow.core.is_safe_filename`, the workspace's
    single cross-platform rule;
 3. when the request fixed a name, the target may not use a different one.
 
@@ -117,7 +117,7 @@ directory comes back byte for byte, and a refused name stays exactly as the call
   locked files, path-length limits and free space cannot be known without a filesystem, so the contract
   states them as categories a provider may report (`permission_denied`, `insufficient_space`,
   `write_failed`, `finalize_failed`) and never as rules it evaluates itself.
-- **No platform code in the domain.** `nexus.storage` declares `caps: []`, so it *cannot* touch a file
+- **No platform code in the domain.** `bloodflow.storage` declares `caps: []`, so it *cannot* touch a file
   even if a later edit tried to; the implementation lands behind `StorageSink`, outside this package.
 - **No temporary-file strategy.** The domain has none, so the contract does not invent `.part`/`.tmp`
   naming or an atomic-rename step. A target names exactly one file; how a writer makes that atomic is a
@@ -129,8 +129,8 @@ Blood 0.0.28's standard library has a real filesystem surface and it is **not us
 `std.Fs.read_text`, `std.Fs.read_into`, `std.Fs.read_all_bytes`, `Stdio.write_out`/`write_err_bytes` for
 raw descriptors, and `std.os.Libc`/`std.os.filter` behind the `ffi` capability. Writes are descriptor-level
 (`Stdio.write_out`), and a package needs the capability in `package.blood` to reach any of it. What the
-workspace actually verified here: `std.bytes.Bytes` for chunk bytes (Phase 2.27), `nexus.core.is_safe_filename`
-for names, and `nexus.http.Destination.issues` for destinations. `nexus.storage` declares no capability, so
+workspace actually verified here: `std.bytes.Bytes` for chunk bytes (Phase 2.27), `bloodflow.core.is_safe_filename`
+for names, and `bloodflow.http.Destination.issues` for destinations. `bloodflow.storage` declares no capability, so
 the compiler — not a code review — is what guarantees this phase creates nothing.
 
 ## 7. Tests (24 new, 1 suite)
@@ -193,7 +193,7 @@ Compiler: Blood **0.0.28** (`#de7e0ab5` linux, `#43475fb3` macOS, `#905363dd` wi
   need a file. No file, directory, temporary file, rename, buffer or descriptor exists in this phase.
 - **No persistence of anything else either.** No checkpoint, no database, no resume offset: the database
   layer remains Phase 1's deferred item with its own compatibility plan.
-- **No byte accounting in the session.** Progress stays Phase 2.3's (`nexus.core.Progress`) and the body
+- **No byte accounting in the session.** Progress stays Phase 2.3's (`bloodflow.core.Progress`) and the body
   stays Phase 2.27's (`BodyStream`); the storage session deliberately keeps no third counter, so a later
   phase reconciles the body's accounting with the file's, not with a number of its own.
 - **A zero-byte file cannot be finalized.** `finalize` requires `Writing`, so an empty download would need
@@ -203,7 +203,7 @@ Compiler: Blood **0.0.28** (`#de7e0ab5` linux, `#43475fb3` macOS, `#905363dd` wi
   `Replace` is a *statement of intent* a provider must honour; the contract does not read the directory.
 - **Nothing drives it.** `HttpFetch` (2.26) still stops at a validation answer, and the engine, session,
   both program roots and conformance are unchanged: no download record is stored anywhere.
-- **`nexus.storage` depends on `nexus.transport`** for one type — the byte chunk. It names no service, no
+- **`bloodflow.storage` depends on `bloodflow.transport`** for one type — the byte chunk. It names no service, no
   provider and no engine from that package, so storage is independent of the HTTP transport as an
   operation; the dependency exists because Phase 2.27 owns the workspace's byte-chunk representation and a
   second one would be exactly the duplicated abstraction this phase is meant to avoid.

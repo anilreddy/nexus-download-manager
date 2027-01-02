@@ -1,0 +1,77 @@
+/// The foundation bootstrap program.
+namespace bloodflow.app;
+
+/// The default program of `bloodflow.app`.
+///
+/// Phase 1 ships no download provider, so this program proves exactly what the foundation can
+/// prove today: environment configuration is loaded and validated, the log sink is wired, the
+/// session starts, publishes its events and stops cleanly. It says that no provider is compiled
+/// in instead of pretending to transfer anything. `bloodflow.conformance` runs the same lifecycle
+/// with the deterministic fixture, so the provider path is exercised before Phase 2.
+///
+/// This is a program root, and nothing else in the workspace depends on it: that is what lets the
+/// `provide` below wire host layers. Everything shared with the conformance program lives in
+/// `bloodflow.session`.
+pub fn main() -> u8 {
+    provide { std.sys.SystemStdio, std.sys.SystemEnv, std.sys.Clock.Live } {
+        run_foundation()
+    }
+}
+
+/// Loads and validates the configuration, then runs the lifecycle against the live providers.
+///
+/// A definition may not declare a need and satisfy it itself, so the log sink is opened here and
+/// the lifecycle is a separate definition that declares `std.Log` among its needs.
+pub fn run_foundation() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Stdio } {
+    let stamp: u64 = bloodflow.runtime.now_ms()
+    let loaded: Option<bloodflow.core.Config> = try {
+        .Some(bloodflow.session.from_env(bloodflow.core.Config.default())?)
+    } catch {
+        issue => {
+            bloodflow.session.report_issue(issue)
+            .None
+        }
+    }
+    let .Some(config) = loaded else { return bloodflow.session.EXIT_CONFIG }
+
+    let issues = bloodflow.core.Config.issues(config)
+    if !issues.is_empty() {
+        bloodflow.session.report_issues(issues)
+        return bloodflow.session.EXIT_CONFIG
+    }
+
+    let code: u8 = provide { bloodflow.runtime.Stderr(config.logging) } {
+        foundation_app(config, stamp)
+    }
+    code
+}
+
+/// Starts the session, says what this build can and cannot do, and stops it cleanly.
+fn foundation_app(config: bloodflow.core.Config, at_ms: u64) -> u8 needs { std.Log, std.sys.Stdio } {
+    let started: Option<bloodflow.session.Session> = try {
+        .Some(bloodflow.session.Session.begin(config, at_ms)?)
+    } catch {
+        e => {
+            bloodflow.session.report_startup(e)
+            .None
+        }
+    }
+    let .Some(session) = started else { return bloodflow.session.EXIT_STARTUP }
+
+    let code: u8 = {
+        session.ready()
+        std.Log.info("no download provider is compiled into this build", [
+            .Str("phase", "1"),
+            .Str("next", "phase 2 adds the HTTP provider"),
+        ])
+        std.sys.Stdio.eprintln(
+            "bloodflow: ready app=${config.application.name} provider=none queue=${bloodflow.session.EVENT_QUEUE_CAPACITY}",
+        )
+        session.stop()
+        std.sys.Stdio.eprintln(
+            "bloodflow: stopped phase=${session.phase()} pending=${session.pending_events()}",
+        )
+        bloodflow.session.EXIT_OK
+    }
+    code
+}

@@ -1,0 +1,241 @@
+/// The numbers the interface is made of: spacing, radii, type, elevation, motion, icons and the
+/// smallest window this application will open.
+///
+/// A design system that is not numbers is a mood board. Every value here is a `u64` that a component
+/// reads, a test asserts and a report can quote, and none of them is a guess about the host: they are
+/// this application's decisions.
+namespace bloodflow.ui;
+
+/// 4 units: the gap between an icon and its label.
+pub const SPACE_XS: u64 = 4u64;
+
+/// 8 units: the gap between two lines that belong together.
+pub const SPACE_SM: u64 = 8u64;
+
+/// 12 units: the padding inside a row.
+pub const SPACE_MD: u64 = 12u64;
+
+/// 16 units: the padding inside a panel.
+pub const SPACE_LG: u64 = 16u64;
+
+/// 24 units: the gap between two panels.
+pub const SPACE_XL: u64 = 24u64;
+
+/// 32 units: the margin around a page's content.
+pub const SPACE_2XL: u64 = 32u64;
+
+/// 48 units: the space an empty state keeps around its own words.
+pub const SPACE_3XL: u64 = 48u64;
+
+/// The radius of a control that is nearly square: a checkbox, a small chip.
+pub const RADIUS_SM: u64 = 6u64;
+
+/// The radius of a row, a field, a button.
+pub const RADIUS_MD: u64 = 10u64;
+
+/// The radius of a panel or a dialog.
+pub const RADIUS_LG: u64 = 14u64;
+
+/// The radius that makes a shape a pill, for tags and the progress bar's cap.
+pub const RADIUS_PILL: u64 = 999u64;
+
+/// A hairline: one device-independent unit, the only width a divider ever has.
+pub const BORDER_HAIRLINE: u64 = 1u64;
+
+/// The width of the ring drawn around whatever holds keyboard focus: two units, so it is visible at
+/// the smallest font size the design allows.
+pub const FOCUS_RING: u64 = 2u64;
+
+/// An icon next to body text.
+pub const ICON_SM: u64 = 16u64;
+
+/// An icon in a toolbar.
+pub const ICON_MD: u64 = 20u64;
+
+/// An icon that leads a panel or an empty state.
+pub const ICON_LG: u64 = 24u64;
+
+/// The height of the window's title bar, which the shell reserves and never fills.
+pub const TITLE_BAR_HEIGHT: u64 = 52u64;
+
+/// The height of the toolbar under the title bar.
+pub const TOOLBAR_HEIGHT: u64 = 56u64;
+
+/// The width of the sidebar when it shows its labels.
+pub const SIDEBAR_WIDTH: u64 = 232u64;
+
+/// The width of the sidebar when it shows icons only, which is what a narrow window gets.
+pub const SIDEBAR_RAIL_WIDTH: u64 = 64u64;
+
+/// The height of one download row at regular width.
+pub const ROW_HEIGHT: u64 = 64u64;
+
+/// The height of one download row when the window is narrow: the source line is dropped, not the
+/// name.
+pub const ROW_HEIGHT_COMPACT: u64 = 56u64;
+
+/// The smallest window this application opens: narrower than this and the list cannot show a row and
+/// its progress without truncating the file name to nothing.
+pub const MIN_WINDOW_WIDTH: u64 = 760u64;
+
+/// The smallest height: the title bar, the toolbar, the list header and one row.
+pub const MIN_WINDOW_HEIGHT: u64 = 520u64;
+
+/// The narrowest a search field may be before the toolbar drops it rather than crushing it.
+pub const SEARCH_MIN_WIDTH: u64 = 180u64;
+
+/// The height of a control: a button, a badge, a segmented item.
+pub const CONTROL_HEIGHT: u64 = 32u64;
+
+/// The height of a sidebar navigation item, which is taller than a button because it is a target
+/// reached by the pointer rather than a decision made by it.
+pub const NAV_ITEM_HEIGHT: u64 = 40u64;
+
+/// The height of a search field, which is a control with text in it.
+pub const FIELD_HEIGHT: u64 = 34u64;
+
+/// The height of a progress track: thin enough to be a detail, thick enough to read at a glance.
+pub const PROGRESS_HEIGHT: u64 = 6u64;
+
+/// The diameter of a status dot.
+pub const STATUS_DOT: u64 = 8u64;
+
+/// A step on the type scale, from the largest heading to the smallest caption.
+@derive(std.Eq, Copy, Show)
+pub enum TextStyle {
+    /// The window's own heading: the section name.
+    Display,
+    /// A dialog title, or the name of a group.
+    Title,
+    /// Body text and file names.
+    Body,
+    /// A control's label.
+    Label,
+    /// A caption under something else.
+    Caption,
+}
+
+/// The type size of `s`, in points.
+pub fn TextStyle.size(s: TextStyle) -> u64 {
+    match s {
+        .Display => 28u64,
+        .Title => 20u64,
+        .Body => 14u64,
+        .Label => 13u64,
+        .Caption => 11u64,
+    }
+}
+
+/// The line height of `s`, in points. Every step keeps a ratio between 1.2 and 1.5, which is what
+/// stops a dense list from looking cramped and a heading from floating.
+pub fn TextStyle.line_height(s: TextStyle) -> u64 {
+    match s {
+        .Display => 36u64,
+        .Title => 28u64,
+        .Body => 20u64,
+        .Label => 18u64,
+        .Caption => 16u64,
+    }
+}
+
+/// The weight of `s`, as the number a font's weight axis uses.
+pub fn TextStyle.weight(s: TextStyle) -> u64 {
+    match s {
+        .Display => 650u64,
+        .Title => 600u64,
+        .Body => 400u64,
+        .Label => 550u64,
+        .Caption => 450u64,
+    }
+}
+
+/// How far a surface is lifted off the one behind it.
+@derive(std.Eq, Copy, Show)
+pub enum Elevation {
+    /// No shadow: drawn flat, separated by a border.
+    Flat,
+    /// The shadow of a hovered row or a sticky toolbar.
+    Raised,
+    /// The shadow of a menu or a dialog, which must read as being in front of the window.
+    Overlay,
+}
+
+/// The blur radius of `e`, in units.
+pub fn Elevation.blur(e: Elevation) -> u64 {
+    match e {
+        .Flat => 0u64,
+        .Raised => 12u64,
+        .Overlay => 32u64,
+    }
+}
+
+/// How far the shadow of `e` sits below the surface, in units.
+pub fn Elevation.offset_y(e: Elevation) -> u64 {
+    match e {
+        .Flat => 0u64,
+        .Raised => 2u64,
+        .Overlay => 8u64,
+    }
+}
+
+/// The opacity of the shadow of `e`, in thousandths. A shadow is a hint, never a decoration: even a
+/// dialog's is under a fifth of full black.
+pub fn Elevation.alpha_permille(e: Elevation) -> u64 {
+    match e {
+        .Flat => 0u64,
+        .Raised => 60u64,
+        .Overlay => 180u64,
+    }
+}
+
+/// A duration a transition is allowed to take.
+@derive(std.Eq, Copy, Show)
+pub enum Motion {
+    /// A hover, a badge appearing: fast enough to feel like a response rather than an animation.
+    Fast,
+    /// The default: a row entering, a panel expanding.
+    Base,
+    /// The longest thing this interface does, for a view change that must be readable as one.
+    Slow,
+    /// A finished download settling into its green: shorter than a view change, longer than a hover,
+    /// because a completion is a thing a person should notice without being interrupted by it.
+    Completion,
+    /// A theme change: every surface and every text colour moves together, on one duration, so the
+    /// appearance never looks like two halves arriving at different times.
+    Theme,
+}
+
+/// The duration of `m`, in milliseconds.
+pub fn Motion.millis(m: Motion) -> u64 {
+    match m {
+        .Fast => 120u64,
+        .Base => 180u64,
+        .Slow => 240u64,
+        .Completion => 220u64,
+        .Theme => 200u64,
+    }
+}
+
+/// The name of the curve `m` is eased with, for a renderer that has a curve table.
+pub fn Motion.easing(m: Motion) -> str {
+    match m {
+        .Fast => "ease-out",
+        .Base => "standard",
+        .Slow => "decelerate",
+        .Completion => "settle",
+        .Theme => "smooth",
+    }
+}
+
+/// The duration `m` actually takes, given whether the person asked for reduced motion.
+///
+/// Reduced motion is not a preference that dims an animation: it removes the movement. A transition
+/// that would have taken 180 ms takes 0, which the renderer reads as "change the state, do not
+/// animate to it".
+pub fn Motion.scaled(m: Motion, reduced: bool) -> u64 {
+    if reduced {
+        0u64
+    } else {
+        Motion.millis(m)
+    }
+}

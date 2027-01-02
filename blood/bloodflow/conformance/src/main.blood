@@ -1,0 +1,14 @@
+/// The deterministic end-to-end program.
+namespace bloodflow.conformance;
+
+/// Runs the Phase 1 walkthrough over the fixture provider and returns its exit code.
+///
+/// Every host the walkthrough touches is wired here, at the one place a program may wire host
+/// layers: standard error, a fixed clock — so timestamps are identical on every run — and the
+/// in-memory provider. There is no environment, no filesystem and no network.
+pub fn main() -> u8 {
+    let config = bloodflow.core.Config.default()
+    provide { std.sys.SystemStdio, std.sys.Clock.Fixed, bloodflow.engine.DownloadEngine.Memory, bloodflow.runtime.Stderr(config.logging) } {
+        bloodflow.session.run_conformance()
+    }
+}

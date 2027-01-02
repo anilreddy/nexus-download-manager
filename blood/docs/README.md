@@ -1,71 +1,79 @@
-# BloodFlow Blood foundation (migration Phase 1)
+# The BloodFlow Blood workspace
 
-This directory is the Blood-native foundation for BloodFlow Download Manager. It is a separate
-workspace from the Rust workspace at the repository root: nothing here is compiled into the
-shipping beta, and nothing under `crates/` has been removed, edited for Blood's benefit, or given
-a new dependency.
+This directory documents the active implementation: a download manager written in Blood. The Rust
+implementation is archived under `crates/` and `LEGACY-RUST.md`; nothing here is compiled into it, it
+is not built by any workflow, and no document in this directory asks a reader to run cargo.
 
-Phase 1 answers one question honestly: **what can be built, and proven, in Blood today?** It
-builds the parts that a download manager's foundation needs and that a compiler can settle —
-models, identifiers, validation, the engine contract, the event bus, shutdown coordination, the
-log sink, configuration and the application lifecycle — and it deliberately does **not** build the
-parts that need production networking, persistence or a window, because the platform underneath
-them has not been validated for production use yet.
+What the workspace is, and is not, in one paragraph: the download path is real — a URL is validated, a
+TCP connection is opened, an HTTP/1.1 response is parsed and streamed into a staging file that is
+published by a single rename — and it is exercised on Linux, Windows and macOS by one CI workflow. The
+interface is a design system and a state model, the renderer is a CPU reference backend that writes PNG
+files, and **no window opens anywhere**: the native toolkit is a fetched `[ffi]` package this workspace
+cannot adopt, and the hosted runners have neither a display nor a GPU.
+
+## Identity
+
+The product is **BloodFlow Download Manager**, the executable is `bloodflow`, the packages are
+`bloodflow.*` and the configuration prefix is `BLOODFLOW_` — with the `NEXUS_*` spelling it replaced
+still read. Every one of those strings is produced by one file, `blood/bloodflow/ui/src/product.blood`,
+and the full mapping, the package boundaries and the compatibility contract are in
+[`bloodflow-identity.md`](bloodflow-identity.md).
 
 ## Packages
 
-| Package | Responsibility | Capabilities | Depends on |
-| --- | --- | --- | --- |
-| `nexus.core` | identifiers, protocol/state enums, the download state model and progress measurement, structured errors, redaction, the create request and its validation, status/statistics snapshots, capabilities, configuration | none | — |
-| `nexus.engine` | the `DownloadEngine` service contract, command answers, shutdown reports, and two providers: the deterministic `Memory` fixture and the `Absent` default | none | `nexus.core` |
-| `nexus.runtime` | the event vocabulary, the bounded lossy event bus, shutdown coordination, the `std.Log` sink | `.Clock`, `.Stdio` | `nexus.core` |
-| `nexus.http` | the HTTP(S) request contract, the download metadata model, the in-memory download collection, its deterministic queue ordering, its priority levels, its priority-ordered view, its cancellation transition, its failure context, its retry policy, its integrity metadata, its read-only snapshots, its domain events, its typed commands, their result contract and in-memory handlers for six of them, its central domain invariant check, their validation and the provider capability declaration (Phases 2.1 and 2.4–2.19: no transport) | none | `nexus.core` |
-| `nexus.transport` | the HTTP transport contract: methods, headers, status codes, the request and response types, the transport answer, the `HttpTransport` service with its `Absent` default, its deterministic in-memory `Mock` for tests, the `ResponseCheck` compatibility rules, the `HttpFetch` engine run and the in-memory response-body chunk model with its `BodySink` contract (Phases 2.23–2.27: contract, fixture, response validation, orchestration and body chunks, no socket, no TLS, no client, no file) | none | `nexus.core`, `nexus.http` |
-| `nexus.storage` | the download-storage contract: the destination target with its overwrite policy, the storage lifecycle and its reference transitions, the typed storage result and the `StorageSink` port with its `Absent` default, plus a deterministic in-memory backend with its `StorageControl` test API (Phases 2.28–2.29: contract and in-memory backend, no file, no directory, no platform code) | none | `nexus.core`, `nexus.http`, `nexus.transport` |
-| `nexus.pipeline` | the simulated download pipeline: a validated record, one `HttpFetch` engine run over the injected `HttpTransport`, a response-body chunk sequence, and the injected `StorageSink`, joined in one deterministic order and answered with a typed `PipelineResult` (Phase 2.30: mock transport and in-memory storage only, no socket, no TLS, no file) | none | `nexus.core`, `nexus.http`, `nexus.transport`, `nexus.storage` |
-| `nexus.session` | the application session, `NEXUS_*` environment configuration, shared exit codes and diagnostics, and the deterministic walkthrough | `.Clock`, `.Env`, `.Stdio` | `nexus.core`, `nexus.engine`, `nexus.runtime` |
-| `nexus.app` | the foundation bootstrap program — a program root | `.Clock`, `.Env`, `.Stdio` | `nexus.core`, `nexus.session`, `nexus.runtime` |
-| `nexus.conformance` | the deterministic end-to-end program over the fixture provider — the second program root | `.Clock`, `.Env`, `.Stdio` | `nexus.core`, `nexus.engine`, `nexus.runtime`, `nexus.session` |
+Twenty-two members, one responsibility each, grouped by what they do rather than by which phase
+produced them. The dependency direction is one way — towards `bloodflow.core` and `bloodflow.ui`, never
+back out of them — and a capability is declared per package, so the compiler is what says a contract
+cannot open a socket.
 
-Ten packages, and two of them are program roots: a workspace lets only a member with no
-incoming `deps` edge wire host layers, so the bootstrap and the conformance program are separate
-packages over the shared `nexus.session` library. `nexus.http`, `nexus.transport`, `nexus.storage` and `nexus.pipeline`
-have no incoming edge either, but none of them declares a capability or an `entry`: they are contracts,
-not programs. `blood/docs/phase1-storage-compatibility.md` and
-`blood/docs/phase1-desktop-ui-feasibility.md` explain why `platform`, `ui`, `integration` and
-`benchmarks` are not members yet, and what a future database layer must satisfy: Phase 1 cannot populate
-them without dead code, and an empty package is a promise the repository cannot keep. Each one lands in
-the phase that gives it a validated host capability.
+| Group | Packages |
+| --- | --- |
+| Shared model and configuration | `bloodflow.core`, `bloodflow.session`, `bloodflow.runtime` |
+| Download engine, contract then code | `bloodflow.engine`, `bloodflow.pipeline`, `bloodflow.http`, `bloodflow.transport`, `bloodflow.storage`, `bloodflow.download` |
+| Platform integration | `bloodflow.net`, `bloodflow.wire`, `bloodflow.disk` |
+| Interface | `bloodflow.ui`, `bloodflow.window`, `bloodflow.render`, `bloodflow.raster`, `bloodflow.desktop` |
+| Programs | `bloodflow.app`, `bloodflow.conformance`, `bloodflow.windowhost`, `bloodflow.plates` |
+| Proofs, not product | `bloodflow.audit` |
+
+The per-package capability and dependency table is in [`bloodflow-identity.md`](bloodflow-identity.md)
+§3; each package's own `package.blood` carries its statement of scope, and `blood/workspace.blood`
+carries the same list in the order the work happened.
+
+There is no torrent package, no `platform` package and no `integration` package: the torrent engine and
+the loopback bridge are planned rows in [`rust-migration-register.md`](rust-migration-register.md), and an
+empty package would be a promise the repository cannot keep.
 
 ## Commands
 
 ```sh
-blood check          # type-check every member
-blood lint           # lint every member
-blood test           # run every *_tests.blood suite
-blood run nexus.app.main          # foundation bootstrap: config → log sink → start → stop
-blood run nexus.conformance.main  # the same lifecycle over the deterministic fixture
-blood build nexus.app.main        # link the bootstrap program
+blood load .                          # load the pinned workspace and its standard library
+blood check                           # type-check every member
+blood lint                            # lint every member
+blood test                            # run every *_tests.blood suite
+blood run bloodflow.app.main          # bootstrap: config → log sink → start → stop
+blood run bloodflow.conformance.main  # the same lifecycle over the deterministic fixture
+blood build bloodflow.app.main        # link the bootstrap program
 ```
 
-`nexus.app.main` reports `provider=none`: Phase 1 ships no transfer provider, and saying so is
-part of the deliverable. `nexus.conformance` runs the whole provider path — create,
-start, progress, complete, shutdown — against `DownloadEngine.Memory`, which transfers nothing but
-obeys every contract rule. Neither program touches the network, the filesystem beyond standard
-error, or a database.
+`bloodflow.app.main` reports `provider=none`: no transfer provider is wired into that program root yet,
+and saying so is part of the deliverable. `bloodflow.conformance` runs the whole provider path against
+`DownloadEngine.Memory`, which transfers nothing but obeys every contract rule. `bloodflow.windowhost`
+executes the window layer on a runner with no window, and `bloodflow.plates` renders the design's
+screens to PNG files on the CPU.
 
 ## Status
 
 | Question | Answer |
 | --- | --- |
-| Does the code exist and is it complete? | Yes — ten members, two program roots, 44 test suites (one per file that declares tests) |
-| Was it compiled and tested? | **Yes, on GitHub-hosted `ubuntu-latest`, `windows-latest` and `macos-latest` runners.** `load`, `check`, `lint`, `test` (582 tests; 23 of them the simulated download pipeline from Phase 2.30, 18 the in-memory storage backend from Phase 2.29, 24 the download-storage contract from Phase 2.28, 20 the response-body chunk model from Phase 2.27, 15 the engine run from Phase 2.26, 18 response validation from Phase 2.25, 14 the mock transport from Phase 2.24, 28 the transport contract from Phase 2.23, 14 end-to-end integration scenarios from Phase 2.22, 31 from Phase 2.21, 23 from Phase 2.19, 16 from Phase 2.18, 23 from Phase 2.17, 11 from Phase 2.16, 15 from Phase 2.15, 12 from Phase 2.14, 12 from Phase 2.13, 14 from Phase 2.12, 15 from Phase 2.11, 14 from Phase 2.10, 12 from Phase 2.9, 11 from Phase 2.8, 11 from Phase 2.7, 13 from Phase 2.6, 12 from Phase 2.5, 13 from Phase 2.4, 11 from Phase 2.3, 13 from Phase 2.2 and 25 from Phase 2.1), both programs twice byte-identically, and `build` all pass. The development container itself could not download the toolchain; `blood/docs/phase1-validation.md` records that, the three blocked paths and every step of the recorded run |
-| Was the syntax checked against the real compiler's sources? | Yes — every construct was read from the `v0.0.28` tag, and `blood/docs/phase1-validation.md` lists what is settled by that reading and what still needs a compiler |
-| Does it run in CI? | Yes — on **Linux, Windows and macOS**. `.github/workflows/blood-ci.yml` is one matrix workflow: each runner installs the pinned toolchain (**Blood `0.0.30`** since Phase 2.30; `0.0.28` before it), verifies it against the release's `SHA256SUMS.txt`, and runs `load`/`check`/`lint`/`test`/`run`/`build`; it fails loudly when the toolchain is missing instead of skipping, and a failing command annotates the head and tail of its own log. [`phase2-ci.md`](phase2-ci.md) §4a records the 0.0.30 bump and its green run on all three runners |
-| Does it change the product? | No. Rust remains the only provider, the database is untouched, and no Rust dependency was added |
+| Does the code exist and is it complete? | Yes — twenty-two members, four program roots, 76 test suites |
+| Was it compiled and tested? | **Yes, on GitHub-hosted `ubuntu-latest`, `windows-latest` and `macos-latest` runners**: `load`, `check`, `lint`, `test` (991 cases), the bootstrap run, the deterministic conformance pair, the window host run, `build`, and seven rendered frames reproduced byte for byte — run [`53267479254`](https://github.com/anilreddy/BloodFlow/actions/runs/53267479254) at `4e463a1` |
+| What is not implemented? | A window, a renderer on the GPU, TLS, BitTorrent, segmented transfer, installers and auto-update — each one is a row with its state in [`blood-supported-features.md`](blood-supported-features.md) and [`blood-known-limitations.md`](blood-known-limitations.md) |
+| Does it change the archived product? | It cannot: no workflow compiles `crates/`, and the archive is read-only history |
 
 ## Documents
 
+- [`bloodflow-identity.md`](bloodflow-identity.md) — the identity pass: what is called what, the rename
+  map, the package boundaries, the names that are still read and why, and what was verified.
 - [`phase1-validation.md`](phase1-validation.md) — toolchain, what was verified, what was not, and
   how to reproduce each check.
 - [`phase1-runtime-assessment.md`](phase1-runtime-assessment.md) — async, structured concurrency,
@@ -192,7 +200,7 @@ error, or a database.
 - [`phase2-desktop-ui.md`](phase2-desktop-ui.md) — Phase 2.41: the desktop UI foundation, and the
   window that is not there — the capability audit asked of the pinned toolchain in CI (a `ui` package
   exists, `[ffi]`, and this workspace cannot adopt it), the four options weighed, the design system and
-  interface state model built instead (`nexus.ui`, 79 tests, no capability, no renderer), and the
+  interface state model built instead (`bloodflow.ui`, 79 tests, no capability, no renderer), and the
   honest absence of screenshots.
 - [`phase2-desktop-integration.md`](phase2-desktop-integration.md) — Phase 2.42: the application layer
   without the window — the queue over the real engine, settings persisted and validated, shortcuts,
@@ -211,7 +219,7 @@ error, or a database.
 - [`phase2-native-desktop-foundation.md`](phase2-native-desktop-foundation.md) — Phase 2.45: the
   native desktop foundation — the window as a seven-stage state machine, the frame pump with its event
   and in-flight budgets, input intents with the focus gate, logical-to-physical display scaling and a
-  draw list bounded by the window rather than the work; 47 tests and a program root (`nexus.windowhost`)
+  draw list bounded by the window rather than the work; 47 tests and a program root (`bloodflow.windowhost`)
   executed on all three runners with its trace asserted; the per-platform adapter contract specified
   and **not** written, and the sentence this phase may not say: that a window was opened.
 
@@ -219,7 +227,7 @@ error, or a database.
   capability answer (the standard library has no drawing surface, no image codec and no font), the paint
   list and its five commands, the four glass layers with their alpha and fallback order, the eleven
   components of the window, a CPU reference backend that evaluates a paint list into pixels with integer
-  source-over and 4×4 coverage, a PNG encoder written against `std.bytes`, and `nexus.plates`, which
+  source-over and 4×4 coverage, a PNG encoder written against `std.bytes`, and `bloodflow.plates`, which
   renders the design's own screens into seven deterministic frames published from CI — with the three
   things the backend does not do stated on every frame it writes: no blur, no shadow, no glyphs.
 - [`bloodflow-release-plan.md`](bloodflow-release-plan.md) — Phase 2.45: the first official release —
@@ -231,20 +239,26 @@ error, or a database.
   and its five tests, the mark and the seven-entry icon regenerated from geometry with no image
   library, the Blood palette ported to the Rust interface and the one contrast assertion that changed
   shape (accent is a fill, its label keeps 4.5:1), the identifiers the rename refuses to touch, the
-  package-naming decision and the three-step recipe for it, and every remaining `NEXUS` in the tree.
+  package-naming decision and the three-step recipe for it, and the sweep that found every
+  remaining `NEXUS` at the time — partly superseded by [`bloodflow-identity.md`](bloodflow-identity.md),
+  which finished the package and executable half of it.
 - [`phase2-theme-blood-palette.md`](phase2-theme-blood-palette.md) — Phase 2.43: the Blood palette —
   the language's red as the one accent, the four brief tokens that were refined because they measured
   below 4.5:1, the contrast floors CI now enforces in integers, the two named motions, and
   [`bloodflow-theme-preview.html`](bloodflow-theme-preview.html), a colour sheet generated from the source and
   labelled as not a screenshot.
 
-## Invariants this phase keeps
+## Invariants this workspace keeps
 
-1. **No Rust was removed** and no Rust dependency was added.
-2. **No database change.** Phase 1 opens no database and contains no migration.
+1. **No Rust was removed** and no Rust dependency was added. The archive is history, not a fallback.
+2. **No database change.** No Blood member opens a database and there is no migration.
 3. **Events are advisory.** A snapshot is the only authoritative task state; the bus may coalesce
    or drop, and it counts what it drops.
 4. **No simulated async.** There is no blocking call dressed up as a task, no fake progress and no
-   fabricated statistics; `nexus.engine.Memory` is labelled a fixture in its own documentation.
+   fabricated statistics; `bloodflow.engine.Memory` is labelled a fixture in its own documentation.
 5. **No invented platform support.** A host is listed as experimental until a run on that host is
-   recorded. Today exactly one is verified: `ubuntu-24.04`.
+   recorded. Three are verified by the workflow — `ubuntu-latest`, `windows-latest`, `macos-latest` —
+   and what each one actually proves is in the README's platform table, not implied by the word
+   "verified".
+6. **One spelling per thing.** A product name, an executable, a package prefix and an environment
+   prefix come from `product.blood`; a new file that spells one of them again is a defect.

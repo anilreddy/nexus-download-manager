@@ -179,6 +179,25 @@ a good one for review (every line that runs is in this repository).
 Rust is the **legacy** implementation. It built the retired NEXUS betas, it is archived in place under
 [`crates/`](crates), and no workflow compiles it. See [`LEGACY-RUST.md`](LEGACY-RUST.md).
 
+### The name, and where it is written down
+
+| | Value |
+| --- | --- |
+| Product | `BloodFlow Download Manager` |
+| Display and window title | `BloodFlow` |
+| Executable | `bloodflow` |
+| Application identifier | `io.github.anilreddy.bloodflow` — reverse-domain of this repository, not a domain the project does not own |
+| Packages | `bloodflow.core`, `bloodflow.ui`, `bloodflow.download`, … one per responsibility, in `blood/bloodflow/` |
+| Configuration overrides | `BLOODFLOW_*`, and the `NEXUS_*` spelling it replaced is still read |
+| Release archive | `BloodFlow-<version>-<platform>-<arch>.<ext>` |
+
+Every one of those strings is produced by `blood/bloodflow/ui/src/product.blood` and asserted by
+`product_tests.blood`; nothing spells the product name a second time. The names the rename
+deliberately left readable — a data directory, a database file, an old variable — are listed in the
+same file, with the reason beside each one, so that renaming one is a decision with a migration
+rather than a find-and-replace. The full mapping is in
+[bloodflow-identity.md](blood/docs/bloodflow-identity.md).
+
 ### How the pieces fit
 
 Twenty-two Blood packages, each with one responsibility and an explicit capability list. Contracts
@@ -186,16 +205,16 @@ declare nothing and are pure; only the packages that touch the outside world ask
 
 | Layer | Packages | Responsibility |
 | --- | --- | --- |
-| Contracts | `nexus.core`, `nexus.engine`, `nexus.http`, `nexus.transport`, `nexus.storage` | Models, validation, configuration, the engine and transport service contracts. No capability at all. |
-| Transport | `nexus.net`, `nexus.wire` | One linear TCP connection with name resolution; HTTP/1.1 response parsing with its four framings and a bounded streaming body. |
-| Storage | `nexus.disk` | Real files: the path rule, the staging file, `fsync`, and publish-by-rename. |
-| Transfer | `nexus.download` | The executed download: URL and destination rules, the `GET`, ranges, resume and the error vocabulary. |
-| Simulation | `nexus.pipeline` | The same pipeline over a fixture transport and in-memory storage, so the whole flow is testable deterministically. |
-| Application | `nexus.desktop` | The queue in front of the real engine, settings, shortcuts, notifications, and interaction state. Its loopback code is a test listener, not a server. |
-| Interface | `nexus.ui` | Tokens, themes, metrics, navigation, the row model, search and order, responsive layout, and the loading/empty/error rule. |
-| Window foundation | `nexus.window`, `nexus.windowhost` | The window lifecycle as a state machine, the frame pump with its two budgets, input intents with the focus gate, display scaling, and the bounded draw list — plus the program that executes them on every runner. No window opens anywhere: the toolkit is a fetched `[ffi]` package this workspace cannot adopt. |
-| Rendering | `nexus.render`, `nexus.raster`, `nexus.plates` | The paint list, the glass layers and damage tracking as geometry; a CPU reference backend that evaluates a paint list into pixels and encodes a PNG; and the program that renders the design's screens to files. No GPU, no blur, no shadow, no font — the text is greeked and the plates say so. |
-| Programs and proofs | `nexus.app`, `nexus.conformance`, `nexus.session`, `nexus.runtime`, `nexus.audit` | The bootstrap program, the deterministic end-to-end program, configuration and the event bus, and the capability proofs. |
+| Contracts | `bloodflow.core`, `bloodflow.engine`, `bloodflow.http`, `bloodflow.transport`, `bloodflow.storage` | Models, validation, configuration, the engine and transport service contracts. No capability at all. |
+| Transport | `bloodflow.net`, `bloodflow.wire` | One linear TCP connection with name resolution; HTTP/1.1 response parsing with its four framings and a bounded streaming body. |
+| Storage | `bloodflow.disk` | Real files: the path rule, the staging file, `fsync`, and publish-by-rename. |
+| Transfer | `bloodflow.download` | The executed download: URL and destination rules, the `GET`, ranges, resume and the error vocabulary. |
+| Simulation | `bloodflow.pipeline` | The same pipeline over a fixture transport and in-memory storage, so the whole flow is testable deterministically. |
+| Application | `bloodflow.desktop` | The queue in front of the real engine, settings, shortcuts, notifications, and interaction state. Its loopback code is a test listener, not a server. |
+| Interface | `bloodflow.ui` | Tokens, themes, metrics, navigation, the row model, search and order, responsive layout, and the loading/empty/error rule. |
+| Window foundation | `bloodflow.window`, `bloodflow.windowhost` | The window lifecycle as a state machine, the frame pump with its two budgets, input intents with the focus gate, display scaling, and the bounded draw list — plus the program that executes them on every runner. No window opens anywhere: the toolkit is a fetched `[ffi]` package this workspace cannot adopt. |
+| Rendering | `bloodflow.render`, `bloodflow.raster`, `bloodflow.plates` | The paint list, the glass layers and damage tracking as geometry; a CPU reference backend that evaluates a paint list into pixels and encodes a PNG; and the program that renders the design's screens to files. No GPU, no blur, no shadow, no font — the text is greeked and the plates say so. |
+| Programs and proofs | `bloodflow.app`, `bloodflow.conformance`, `bloodflow.session`, `bloodflow.runtime`, `bloodflow.audit` | The bootstrap program, the deterministic end-to-end program, configuration and the event bus, and the capability proofs. |
 
 ### The download path
 
@@ -203,11 +222,11 @@ One transfer, end to end, is the shape the tests exercise:
 
 ```
 controller.start(id)
-   └─ nexus.download.begin      validate the URL and destination, dial, write the GET
-        └─ nexus.net             one TCP connection, bounded reads
-             └─ nexus.wire       parse the head, choose the framing, stream the body in 8 KiB windows
-                  └─ nexus.disk  append to the staging file, check the length, flush, rename
-   └─ nexus.download.finish     read the result, mark the entry, publish the file
+   └─ bloodflow.download.begin  validate the URL and destination, dial, write the GET
+        └─ bloodflow.net         one TCP connection, bounded reads
+             └─ bloodflow.wire   parse the head, choose the framing, stream the body in 8 KiB windows
+                  └─ bloodflow.disk  append to the staging file, check the length, flush, rename
+   └─ bloodflow.download.finish read the result, mark the entry, publish the file
 ```
 
 The split between `begin` and `finish` is deliberate: it is the only shape in which one blocking
@@ -217,7 +236,7 @@ can time a transfer without owning the socket.
 ### The queue and the controller
 
 The controller owns entries and policy; it does not own a second engine. `start` delegates to
-`nexus.download`, `complete` hands the finished exchange back, and `counts` feeds the interface's
+`bloodflow.download`, `complete` hands the finished exchange back, and `counts` feeds the interface's
 badges. Everything is a function of a value — `add`, `start`, `complete`, `pause`, `resume`, `cancel`,
 `remove`, `clear_completed`, `stop_all`, `shutdown`, `queue_position`, `next_ready`, `has_capacity`.
 
@@ -241,7 +260,7 @@ and Control elsewhere, and the path rules are tested against both Windows and PO
 
 ### Testing
 
-`blood test` runs the whole workspace — 891 cases — on all three runners. The bias is towards tests
+`blood test` runs the whole workspace — 991 cases in 76 suites — on all three runners. The bias is towards tests
 that would fail if the behaviour were wrong: real sockets with a real server on the other end, real
 files with a real rename, refusals asserted by code and message, and deterministic programs whose
 output is diffed between two runs to catch non-determinism. Where a test cannot be honest — a window, a
@@ -262,7 +281,7 @@ TLS handshake, a process killed mid-download — the documentation says so inste
 
 ```sh
 git clone https://github.com/anilreddy/BloodFlow.git
-cd nexus-download-manager/blood
+cd BloodFlow/blood
 ```
 
 ### The development loop
@@ -277,9 +296,9 @@ blood test          # the full suite
 ### Building and running
 
 ```sh
-blood build nexus.app.main      # compile the bootstrap program
-blood run nexus.app.main        # run it: it reports that no provider is compiled in, and stops
-blood run nexus.conformance.main  # the deterministic end-to-end program over the fixture provider
+blood build bloodflow.app.main    # compile the bootstrap program
+blood run bloodflow.app.main      # run it: it reports that no provider is compiled in, and stops
+blood run bloodflow.conformance.main  # the deterministic end-to-end program over the fixture provider
 ```
 
 The bootstrap program says `provider=none` on purpose — there is no transfer provider wired into the
@@ -301,8 +320,8 @@ in [browser-extensions/README.md](browser-extensions/README.md).
 
 ```
 blood/                     the active implementation
-├── workspace.blood          19 members, the pinned toolchain, no fetched packages
-├── nexus/
+├── workspace.blood          22 members, the pinned toolchain, no fetched packages
+├── bloodflow/
 │   ├── core/                models, validation, configuration, capability set   (no capability)
 │   ├── engine/              the DownloadEngine service contract and its fixture
 │   ├── http/ transport/     request, response and destination contracts
@@ -316,6 +335,9 @@ blood/                     the active implementation
 │   ├── ui/                  tokens, themes, metrics, navigation, rows, layout, states
 │   ├── window/              window lifecycle, frame pump, input intents, display, draw list
 │   ├── windowhost/          the scripted host feed, executed by CI (no window opened)
+│   ├── render/              the paint list, glass layers, effect levels, damage tracking
+│   ├── raster/              the CPU reference backend: paint list to pixels, and a PNG encoder
+│   ├── plates/              the program that renders the design's screens to PNG files
 │   ├── session/ runtime/    configuration, the event bus, shutdown, the log sink
 │   ├── app/                 the bootstrap program root
 │   ├── conformance/         the deterministic end-to-end program
@@ -336,7 +358,7 @@ does not exist.
 
 | | Windows | macOS | Linux |
 | --- | --- | --- | --- |
-| Load, check, lint, test (`891` cases) | **Tested**, `windows-latest` | **Tested**, `macos-latest` | **Tested**, `ubuntu-latest` |
+| Load, check, lint, test (`991` cases) | **Tested**, `windows-latest` | **Tested**, `macos-latest` | **Tested**, `ubuntu-latest` |
 | Build the program root (`blood build`) | **Tested** | **Tested** | **Tested** |
 | Real files: staging, `fsync`, rename | **Tested** (Windows flush) | **Tested** (`F_FULLFSYNC`) | **Tested** (POSIX rename) |
 | Shortcut conventions | **Tested** as a model | **Tested** as a model | **Tested** as a model |
@@ -378,12 +400,26 @@ reused — BloodFlow starts a new version line at `1.0.0`.
 
 ### Upgrading from NEXUS
 
-Nothing you already have moves. The data directory keeps its name, `nexus.db` keeps its name,
-`NEXUS_DATA_DIR` still points at your data, and an existing configuration file keeps the
-`application.name` it was written with. An installed NEXUS beta will not update itself — the assets it
-looks for are gone — so it has to be replaced by hand once a BloodFlow build exists; the data needs no
-export. The full compatibility list is in the
-[branding record](blood/docs/phase2-branding-bloodflow.md).
+Nothing you already have moves, and nothing you already export needs editing:
+
+- **Your data.** The data directory keeps its name (`<data dir>/NEXUS`), and `nexus.db` keeps its
+  name. The Blood workspace has no persistent store yet; when it gets one it opens that path rather
+  than creating a second, empty directory beside it.
+- **Your environment.** The nine overrides read at start-up — `NEXUS_DATABASE_PATH`,
+  `NEXUS_MAX_CONCURRENT_DOWNLOADS`, `NEXUS_LOG_LEVEL` and the rest — are still read, each with a
+  `BLOODFLOW_*` spelling that wins when both are set, so switching is a change you make one variable
+  at a time. A value that cannot be parsed is still a start-up failure, and the message names the
+  variable you actually set. `NEXUS_DATA_DIR` is kept for the same reason, though no Blood code
+  resolves a data directory yet.
+- **Your configuration file.** `application.name = "NEXUS"` in a file that already exists is kept: only
+  the default changed.
+- **An installed NEXUS beta.** It will not update itself — the assets it looks for are gone — so it has
+  to be replaced by hand once a BloodFlow build exists. The data needs no export.
+
+Both halves of that promise are enforced: `legacy_identifiers()` in
+`blood/bloodflow/ui/src/product.blood` lists every old name and why it is still read, and the tests in
+`product_tests.blood` and `session/src/config_env_tests.blood` fail if one of them stops being read or
+starts being written. The mapping is in [bloodflow-identity.md](blood/docs/bloodflow-identity.md).
 
 ## Contributing
 

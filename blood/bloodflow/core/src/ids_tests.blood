@@ -1,0 +1,47 @@
+/// Identifier newtypes, canonical text and the deterministic id source.
+namespace bloodflow.core;
+
+test "an id source mints distinct v7 identifiers for tasks and requests" {
+    let source = IdSource.new()
+    let first = source.next_task(1_000u64)
+    let second = source.next_task(1_000u64)
+    let request = source.next_request(1_000u64)
+    assert !(first == second)
+    assert source.len() == 3u64
+    assert first.as_uuid().version() == 7u8
+    assert request.as_uuid().version() == 7u8
+}
+
+test "a minted identifier survives the canonical text round trip" {
+    let source = IdSource.new()
+    let id = source.next_task(1_700_000_000_000u64)
+    let text = id.text()
+    assert text.len() == 36u64
+    let parsed = TaskId.parse(text)?
+    assert parsed == id
+    assert parsed.text() == text
+}
+
+test "identifier text is the show form, not the struct form" {
+    let source = IdSource.new()
+    let id = source.next_task(7u64)
+    assert "$id" == id.text()
+    let request = source.next_request(7u64)
+    assert "$request" == request.text()
+}
+
+test "the nil identifier is recognised and never minted" {
+    let nil = TaskId.from_uuid(std.Uuid.nil())
+    assert nil.is_nil()
+    let source = IdSource.new()
+    assert !source.next_task(0u64).is_nil()
+}
+
+test "a malformed identifier is rejected rather than guessed" {
+    try {
+        let _ = TaskId.parse("not-a-uuid")?
+        assert false
+    } catch {
+        std.Malformed { .. } => assert true,
+    }
+}

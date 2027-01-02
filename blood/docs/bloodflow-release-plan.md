@@ -55,7 +55,7 @@ close a gate; the CI verdict does.
 | HTTPS | **CLOSED — refused on purpose** | A TLS stack that passes the audit in Phase 2.33, or an explicit product decision that `1.0.0` ships HTTP-only. Deciding *not* to ship TLS is a decision that must be written down, not a gap that a release notes section hides |
 | Windows / macOS / Linux builds produce artifacts | **CLOSED — no packaging pipeline** | §2, on three runners, with the artifacts attached to a workflow run |
 | Update metadata: signed `update.json` produced and verified against a public key | **CLOSED — no BloodFlow key or pipeline** | The `NEXUS_UPDATE_*` variables belong to the archived identity; a BloodFlow key, a signing job and a verifier test are needed before any build can update itself |
-| Test suite green on three platforms | **OPEN — currently green** | `blood test`: 891/891 on `ubuntu-latest`, `windows-latest`, `macos-latest` at `a68a113`. This gate must be re-read at the release commit, not assumed from this one |
+| Test suite green on three platforms | **OPEN — currently green** | `blood test`: 991/991 on `ubuntu-latest`, `windows-latest`, `macos-latest` at `4e463a1` (run `53267479254`). This gate must be re-read at the release commit, not assumed from this one |
 | No Rust in the active build | **OPEN — currently green** | `grep -rn cargo .github/workflows` empty; `blood/workspace.blood` declares no Rust dependency |
 
 Until the closed gates are open, **no release is created** — not a draft, not a pre-release, not
@@ -76,24 +76,25 @@ Until the closed gates are open, **no release is created** — not a draft, not 
 
 - It will not claim TLS, HTTPS, BitTorrent, animations, or a screenshot it does not have.
 - It will state the local-only data model: no telemetry, downloads stay on the device.
-- It will link the compatibility promise: `NEXUS_DATA_DIR`, `<data dir>/NEXUS` and `nexus.db` keep
-  their names, so a person's existing data directory keeps working
-  ([branding record](phase2-branding-bloodflow.md)).
+- It will link the compatibility promise: `<data dir>/NEXUS` and `nexus.db` keep their names, and the
+  `NEXUS_*` variables are still read beside their `BLOODFLOW_*` spellings, so a person's existing data
+  directory and shell profile keep working
+  ([identity record](bloodflow-identity.md)).
 
 ## 6. People on a NEXUS beta
 
 Their installation checks for updates by asset name, and the releases that carried those assets are
 gone. **An installed NEXUS beta will not update itself to BloodFlow.** It has to be replaced by hand,
-once a BloodFlow build exists; its data directory and `nexus.db` are where BloodFlow will look for
+once a BloodFlow build exists; its data directory and `bloodflow.db` are where BloodFlow will look for
 them, so nothing needs to be exported first. This is a consequence of withdrawing the old identity
 rather than leaving it downloadable, and it is recorded here because a release note that omits it
 would be misleading.
 
 ## 7. Naming inside the build
 
-The Blood packages are still `nexus.core`, `nexus.download`, `nexus.app` and so on, and the program
-root is `nexus.app.main`. Those are *build-graph identifiers*, not product strings: renaming them
+The Blood packages are still `bloodflow.core`, `bloodflow.download`, `bloodflow.app` and so on, and the program
+root is `bloodflow.app.main`. Those are *build-graph identifiers*, not product strings: renaming them
 touches seventeen package manifests and every import for no user-visible benefit. The product-facing
-names are BloodFlow (`nexus.ui.product`, and the strings listed in the branding record); the package
+names are BloodFlow (`bloodflow.ui.product`, and the strings listed in the branding record); the package
 prefixes move only if the Blood toolchain gains an aliasing mechanism worth the churn, and that is a
 separate decision with its own tests.

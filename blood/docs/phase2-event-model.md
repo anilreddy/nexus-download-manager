@@ -1,6 +1,6 @@
 # Phase 2.14 — the typed download domain-event model
 
-Phase 2.14 adds `nexus.http.DownloadEvent`: seven typed variants describing meaningful changes in a
+Phase 2.14 adds `bloodflow.http.DownloadEvent`: seven typed variants describing meaningful changes in a
 download's life, each carrying only what the change needs.
 
 **Events are data.** Nothing publishes, dispatches, broadcasts, subscribes to, queues, stores, replays
@@ -22,7 +22,7 @@ Phase 2.14 actually shipped.
 | `DownloadFailed` | `Failed` | `id`, `failure` |
 | `DownloadCompleted` | `Completed` | `id`, `state` |
 
-Every variant names its download, as `nexus.core.TaskId` — the identifier type the rest of the model
+Every variant names its download, as `bloodflow.core.TaskId` — the identifier type the rest of the model
 already uses, not a fresh one. Payloads are the existing types: `DownloadState`, `Progress`, `Priority`,
 `DownloadFailure`. Nothing is restated, so an event cannot disagree with the model it describes.
 
@@ -36,9 +36,9 @@ disagree about what "third" means. A caller that needs order keeps it.
 
 ## 2. Where they live
 
-`nexus.http`, next to the record, not `nexus.core`. Three payloads — `Progress`, `Priority`,
-`DownloadFailure` — are declared here or in this package, and `nexus.core` must not depend on
-`nexus.http`. They are domain data either way: nothing in the runtime, the engine or a program root
+`bloodflow.http`, next to the record, not `bloodflow.core`. Three payloads — `Progress`, `Priority`,
+`DownloadFailure` — are declared here or in this package, and `bloodflow.core` must not depend on
+`bloodflow.http`. They are domain data either way: nothing in the runtime, the engine or a program root
 touches them.
 
 ## 3. Validation rules
@@ -48,9 +48,9 @@ identifier first, then the variant's own rule**. `DownloadEvent.validate` refuse
 
 | Rule | How |
 | --- | --- |
-| identifier | `nexus.core.TaskId.is_nil` — the identifier type already says no task may use the all-zero id |
-| `StateChanged` | `nexus.core.DownloadState.validate_transition(previous, next)` — the lifecycle table, borrowed whole |
-| `ProgressChanged` | `nexus.core.Progress.issues` on `previous`, then on `next` — the measurement rules, borrowed whole |
+| identifier | `bloodflow.core.TaskId.is_nil` — the identifier type already says no task may use the all-zero id |
+| `StateChanged` | `bloodflow.core.DownloadState.validate_transition(previous, next)` — the lifecycle table, borrowed whole |
+| `ProgressChanged` | `bloodflow.core.Progress.issues` on `previous`, then on `next` — the measurement rules, borrowed whole |
 | `PriorityChanged` | none: a `Priority` is a closed enum, so an invalid priority is unrepresentable |
 | `Failed` | `DownloadFailure.issues` — an empty code or an empty description is refused |
 | `Cancelled` | the recorded state must be `cancelled` |
@@ -76,7 +76,7 @@ validation answers whether it is coherent.
 
 ## 5. Tests
 
-`nexus/http/src/event_tests.blood`, 12 cases:
+`bloodflow/http/src/event_tests.blood`, 12 cases:
 
 - all seven variants constructed, each naming its download through `DownloadEvent.record`, each with no
   issues;

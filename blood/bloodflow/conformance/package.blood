@@ -1,0 +1,19 @@
+/// `bloodflow.conformance`: the deterministic end-to-end program.
+///
+/// A second program root: nothing depends on it, so its `main` may wire host layers, and it depends
+/// on `bloodflow.session` for the walkthrough instead of on the bootstrap package, which would make
+/// `bloodflow.app` a library and take its `main` authority away.
+///
+/// The program reads no environment variable, opens no file and no socket, and fixes the clock, so
+/// `blood run bloodflow.conformance` prints the same bytes on every machine.
+Package {
+    name: "bloodflow.conformance"
+    entry: "bloodflow.conformance.main"
+    caps: [.Clock, .Env, .Stdio]
+    deps: [
+        Dep { name: "bloodflow.core", caps: [] }
+        Dep { name: "bloodflow.engine", caps: [] }
+        Dep { name: "bloodflow.runtime", caps: [.Clock, .Stdio] }
+        Dep { name: "bloodflow.session", caps: [.Clock, .Env, .Stdio] }
+    ]
+}

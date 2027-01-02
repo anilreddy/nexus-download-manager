@@ -12,10 +12,10 @@ what Phase 2.5 actually shipped.
 
 | Concern | Where | Notes |
 | --- | --- | --- |
-| Record | `nexus.http.DownloadRecord` | `metadata` (Phase 2.4), `state` (Phase 2.2), `progress` (Phase 2.3), composed not restated |
+| Record | `bloodflow.http.DownloadRecord` | `metadata` (Phase 2.4), `state` (Phase 2.2), `progress` (Phase 2.3), composed not restated |
 | New record | `DownloadRecord.initial(metadata)` | state = `queued`; progress starts at zero against the request's expected length |
 | Record rules | `DownloadRecord.issues(r)`, `DownloadRecord.validate(r)` | metadata issues first, then progress issues |
-| Collection | `nexus.http.DownloadCollection` | private `Vec<DownloadRecord>`, insertion order |
+| Collection | `bloodflow.http.DownloadCollection` | private `Vec<DownloadRecord>`, insertion order |
 | Empty value | `DownloadCollection.empty()` | no records, no capacity claim, nothing hidden |
 | Add | `DownloadCollection.add(c, r)` | returns a **new** collection; refuses duplicates and invalid records |
 | Find | `DownloadCollection.find(c, id)` | `Option<DownloadRecord>` — absence is an answer |
@@ -71,14 +71,14 @@ records, no UI, no external dependencies. It holds records and answers questions
 
 ## 5. Where this lives, and why
 
-The collection sits in `nexus.http`, beside the metadata it stores, because a record's identity comes
-from `DownloadMetadata` and its request is Phase 2.1's `HttpRequest`. Moving it to `nexus.core` would
+The collection sits in `bloodflow.http`, beside the metadata it stores, because a record's identity comes
+from `DownloadMetadata` and its request is Phase 2.1's `HttpRequest`. Moving it to `bloodflow.core` would
 mean moving the metadata there first — a decision for a phase that needs the collection to be
 provider-neutral, not something to pre-empt with a third package.
 
 ## 6. Tests
 
-`nexus/http/src/collection_tests.blood`, 12 cases:
+`bloodflow/http/src/collection_tests.blood`, 12 cases:
 
 - **empty collection** — count zero, no containment, `find` is `None`;
 - **one record added** — counted, contained, and looked up equal to what went in;

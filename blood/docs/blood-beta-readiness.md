@@ -17,7 +17,7 @@ finalization work and are validated against real sockets and real files; the blo
 | toolchain | Blood `0.0.30` (`#b47e811c`, store vintage `#0a10e4f8`), pinned in `blood/workspace.blood` |
 | workspace members | 15: core, engine, http, transport, storage, pipeline, runtime, session, app, conformance, audit, net, wire, disk, download |
 | tests | 765 declared; the numbers below are the CI verdict, not a count of `test "…"` lines |
-| CI | `.github/workflows/blood-ci.yml`: `load`, `check`, `lint`, `test`, `run nexus.app.main`, `run nexus.conformance.main` twice with a determinism diff, `build`, on ubuntu-latest, windows-latest, macos-latest |
+| CI | `.github/workflows/blood-ci.yml`: `load`, `check`, `lint`, `test`, `run bloodflow.app.main`, `run bloodflow.conformance.main` twice with a determinism diff, `build`, on ubuntu-latest, windows-latest, macos-latest |
 | Rust | untouched: `crates/`, `vendor/` and `Cargo.*` are unchanged by every Blood phase |
 
 **CI verdict on this branch** (`4d05fdc`, three runs of the matrix): `load`, `check`, `lint`,
@@ -35,29 +35,29 @@ audit 10. `app` and `conformance` hold programs, not tests.
 
 | phase | claim | status | evidence |
 | --- | --- | --- | --- |
-| 2.1–2.31 | domain models, storage contract, transport abstraction, pipeline, runtime, audit | **verified** | members exist, 700+ tests, `nexus.audit` proves the host capabilities it declares |
-| 2.32 | real TCP, name resolution | **verified** | `nexus.net` + `Connection`/`Endpoint`, loopback tests, 23 of them |
+| 2.1–2.31 | domain models, storage contract, transport abstraction, pipeline, runtime, audit | **verified** | members exist, 700+ tests, `bloodflow.audit` proves the host capabilities it declares |
+| 2.32 | real TCP, name resolution | **verified** | `bloodflow.net` + `Connection`/`Endpoint`, loopback tests, 23 of them |
 | 2.33 | TLS measured and not integrated | **verified as a measurement** | `https` is parsed and refused with `tls_unavailable`; no TLS stack is claimed or faked |
-| 2.34 | real HTTP/1.1 response streaming | **verified** | `nexus.wire`: status line, headers, content-length, chunked, close-delimited, limits |
-| 2.35 | filesystem storage with staging and publish | **verified** | `nexus.disk`: `create_empty`, `append_bytes`, `flush_file` (`fsync`/`F_FULLFSYNC`/`FlushFileBuffers`), `publish` by rename, 52 tests |
-| 2.36 | one real download end to end | **verified** | `nexus.download.begin`/`finish`, 26 tests, 14 of them against a loopback server |
+| 2.34 | real HTTP/1.1 response streaming | **verified** | `bloodflow.wire`: status line, headers, content-length, chunked, close-delimited, limits |
+| 2.35 | filesystem storage with staging and publish | **verified** | `bloodflow.disk`: `create_empty`, `append_bytes`, `flush_file` (`fsync`/`F_FULLFSYNC`/`FlushFileBuffers`), `publish` by rename, 52 tests |
+| 2.36 | one real download end to end | **verified** | `bloodflow.download.begin`/`finish`, 26 tests, 14 of them against a loopback server |
 | 2.37 | (not present in this branch) | **missing** | no phase-2.37 report and no code that names it; nothing downstream depends on it |
 | 2.38 | ranges and interrupted-download recovery | **verified** | `range.blood`, `recovery.blood`, `resume.blood`: 33 tests, 7 of them interrupt a real download and continue it |
 | 2.39 | (not present in this branch) | **missing** | same as 2.37 |
 
 ### Incomplete, duplicated or disconnected functionality
 
-- **Disconnected:** the queue, priority, scheduling and lifecycle models live in `nexus.http` and
-  `nexus.engine.memory`; the real transfer lives in `nexus.download`. Nothing wires them together:
-  `nexus.pipeline` drives `nexus.transport.HttpFetch` (the mock transport) through storage, and
-  `nexus.download` drives a socket without a queue, a task id, a progress event or a state machine.
+- **Disconnected:** the queue, priority, scheduling and lifecycle models live in `bloodflow.http` and
+  `bloodflow.engine.memory`; the real transfer lives in `bloodflow.download`. Nothing wires them together:
+  `bloodflow.pipeline` drives `bloodflow.transport.HttpFetch` (the mock transport) through storage, and
+  `bloodflow.download` drives a socket without a queue, a task id, a progress event or a state machine.
   Both halves are tested; the join is not implemented.
-- **Incomplete:** cancellation exists as `nexus.wire.ResponseStream.close` and
-  `nexus.runtime.ShutdownCoordinator`; there is no cancel handle on a download in flight, and no
+- **Incomplete:** cancellation exists as `bloodflow.wire.ResponseStream.close` and
+  `bloodflow.runtime.ShutdownCoordinator`; there is no cancel handle on a download in flight, and no
   test cancels one from another thread.
 - **Incomplete:** the app member is a bootstrap program with no download verb, so no user-facing
   path reaches the engine; the conformance member is the deterministic demonstration.
-- **Duplicated, deliberately:** `nexus.storage.StorageSink` (staging sink) and `nexus.disk`'s own
+- **Duplicated, deliberately:** `bloodflow.storage.StorageSink` (staging sink) and `bloodflow.disk`'s own
   file primitives are both used by the download member — `begin`/`finish` uses the sink, which
   deletes its staging file on `abort`; `begin_resume`/`finish_resume` uses the primitives directly,
   because a resumable download must not delete the bytes it is keeping. Both publish by the same
@@ -73,13 +73,13 @@ The lifecycle the phase asks for, step by step, with what actually happens:
 
 | # | step | status | where |
 | --- | --- | --- | --- |
-| 1 | create a download request | **model only** | `nexus.http.DownloadCommand`/`Request`; no path from it to a socket |
+| 1 | create a download request | **model only** | `bloodflow.http.DownloadCommand`/`Request`; no path from it to a socket |
 | 2 | validate URL and destination | **verified** | `Target.parse` (scheme, host, port, control of the request target), `Destination.issues`, `is_safe_filename`, `DiskPath` (`NameNotPlain`, `NameEscapes`) |
-| 3 | add to the queue | **model only** | `nexus.http.DownloadCollection`, `nexus.engine.memory`; tested without a transfer |
+| 3 | add to the queue | **model only** | `bloodflow.http.DownloadCollection`, `bloodflow.engine.memory`; tested without a transfer |
 | 4 | schedule | **model only** | priority and ordering tests; no scheduler drives a real transfer |
-| 5 | connect | **verified** | `nexus.net.Endpoint`/`Connection`, loopback and "port nothing listens on" tests |
+| 5 | connect | **verified** | `bloodflow.net.Endpoint`/`Connection`, loopback and "port nothing listens on" tests |
 | 6 | HTTP GET | **verified** | `get_bytes`/`get_range_bytes`, asserted against a golden request text |
-| 7 | parse and validate the response | **verified** | `nexus.wire`; status rules in `nexus.download` (reject, redirect refused, 404 → `NotFound`) |
+| 7 | parse and validate the response | **verified** | `bloodflow.wire`; status rules in `bloodflow.download` (reject, redirect refused, 404 → `NotFound`) |
 | 8 | stream body chunks | **verified** | `ResponseStream.next` with a bounded window; 512 KiB in 64 pieces in test |
 | 9 | write to filesystem storage | **verified** | staging file, append with size check, flush, publish |
 | 10 | update progress | **verified** | `Transfer{received, written, expected}`, counted in *stored* bytes |
@@ -118,7 +118,7 @@ that refusal is itself tested.
 | server resource changes | **works** | changed validator → `recovery_refused` (`resource_changed`); `200` to a range → restart from zero |
 | concurrent downloads | **unsupported** | no test because there is no feature |
 | cancellation | **partial** | stream close and shutdown coordinator; no download-level handle |
-| shutdown and recovery | **partial** | `nexus.runtime` shutdown is tested; recovery after a process restart is *not* tested end to end — the record is on disk and is read back in tests, but no test kills a process and restarts it |
+| shutdown and recovery | **partial** | `bloodflow.runtime` shutdown is tested; recovery after a process restart is *not* tested end to end — the record is on disk and is read back in tests, but no test kills a process and restarts it |
 
 ## 4. Reliability and resource validation
 
@@ -151,7 +151,7 @@ Not asserted, and therefore not claimed:
 | TLS certificate verification | **absent** | no TLS at 0.0.30; `https` is refused, never downgraded silently to `http` |
 | hostname verification | **not applicable** | same reason; the `Host` header is built from the parsed host and its port |
 | secure URL handling | **partly verified** | the request target comes from the parsed path and query, not from the raw string; control characters in the path are std's parser's business and this workspace does not assert them — **unverified** |
-| URL credentials | **not handled** | a `user:pass@` URL is not stripped or refused by this member, and `DownloadResult.url` echoes the URL as given. `nexus.core.redact` exists but is not applied here — **a limitation to fix before beta** |
+| URL credentials | **not handled** | a `user:pass@` URL is not stripped or refused by this member, and `DownloadResult.url` echoes the URL as given. `bloodflow.core.redact` exists but is not applied here — **a limitation to fix before beta** |
 | path traversal | **verified** | plain-leaf rule plus `is_safe_filename` plus `stays_inside`; `NameEscapes`/`NameNotPlain` refuse `..`, separators, drive letters and reserved names |
 | remote filename validation | **verified** | `Target.leaf` is only used after the same rules accept it |
 | header parsing | **verified** | one header per line, name is a token, value trimmed, count and size limited, lookup case-insensitive; no obs-fold acceptance |
@@ -183,8 +183,8 @@ server that can saturate the socket, a timer that is not the CI wall clock, and 
 
 `blood-ci.yml` runs the same seven steps on `ubuntu-latest`, `windows-latest` and `macos-latest`
 with the pinned 0.0.30 toolchain. The tests that matter for portability are the ones that touch the
-host: `nexus.disk` (52), `nexus.download` (59, including every loopback exchange), `nexus.net` (23),
-`nexus.audit` (10). The differences the code is written against are stated in
+host: `bloodflow.disk` (52), `bloodflow.download` (59, including every loopback exchange), `bloodflow.net` (23),
+`bloodflow.audit` (10). The differences the code is written against are stated in
 `blood-known-limitations.md` §5: `fsync` vs `F_FULLFSYNC` vs `FlushFileBuffers`, POSIX `renameat`
 vs `MoveFileExW`, path flavour and reserved names, and the presence of an environment directory.
 

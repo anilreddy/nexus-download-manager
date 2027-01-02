@@ -1,0 +1,199 @@
+/// The path rule, tested without a filesystem: what a name may be, and what it may not become.
+///
+/// Every assertion here is a function of text, so it holds identically on Linux, macOS and Windows —
+/// which is the point of the rule, not a convenience of the test. The one platform-dependent value, the
+/// host path flavour, is used to *build* expectations with the same `std.path` calls the code uses, so
+/// no test asserts that Windows writes `\` on a machine that writes `/`.
+namespace bloodflow.disk;
+
+/// A target naming `name` in `dir`, with nothing fixed by the request.
+priv fn path_target(dir: str, name: str) -> bloodflow.storage.StorageTarget {
+    bloodflow.storage.StorageTarget.of(
+        bloodflow.http.Destination { directory: dir.clone(), filename: .None },
+        name.clone(),
+        bloodflow.storage.OverwritePolicy.Refuse,
+    )
+}
+
+/// What `resolve` does with `name` in `dir`: a category name when it refuses, `"resolved"` when not.
+priv fn verdict(dir: str, name: str) -> str {
+    let attempt: std.Result<DiskPath, DiskError> = try {
+        std.Result.Ok { value: resolve(path_target(dir, name))? }
+    } catch {
+        err => std.Result.Err { error: err }
+    }
+    match attempt {
+        .Ok { .. } => "resolved",
+        .Err { error } => DiskError.category(error),
+    }
+}
+
+test "a plain name resolves to a file with a staging sibling beside it" {
+    provide { std.sys.SystemEnv } {
+        let root: str = std.path.join(std.sys.temp_dir(), "bloodflow-disk-path-probe")
+        let flavor: std.path.PathFlavor = std.path.host_flavor()
+        let path: DiskPath = resolve(path_target(root.clone(), "payload.bin"))?
+        let expected_final: str = std.path.normalize_in(
+            flavor, std.path.join(root.clone(), "payload.bin"),
+        )
+        let expected_part: str = std.path.normalize_in(
+            flavor, std.path.join(root.clone(), "payload.bin.bloodflow-part"),
+        )
+        assert path.final_path == expected_final
+        assert path.part_path == expected_part
+        assert path.dir == std.path.normalize_in(flavor, root.clone())
+        assert path.absolute == std.path.is_abs_in(flavor, root.clone())
+    }
+}
+
+test "names that are not a plain leaf are refused, on every platform alike" {
+    provide { std.sys.SystemEnv } {
+        let root: str = std.path.join(std.sys.temp_dir(), "bloodflow-disk-path-probe")
+        let bad: [str; 13] = [
+            "../evil.bin",
+            "a/b.bin",
+            "a\\b.bin",
+            ".",
+            "..",
+            "CON",
+            "nul.txt",
+            "com1.log",
+            "a:b.bin",
+            "trailing.",
+            " leading.bin",
+            "tab\tname.bin",
+            "space at the end ",
+        ]
+        let plain: u64 = 0u64
+        let i: u64 = 0u64
+        while i < bad.len() {
+            let got: str = verdict(root, bad[i])
+            if got == "name_not_plain" {
+                plain = plain + 1u64
+            }
+            i = i + 1u64
+        }
+        assert plain == bad.len()
+    }
+}
+
+test "ordinary names are accepted, including inner spaces and dots" {
+    provide { std.sys.SystemEnv } {
+        let root: str = std.path.join(std.sys.temp_dir(), "bloodflow-disk-path-probe")
+        let good: [str; 6] = [
+            "payload.bin",
+            "a",
+            "release-v1.2.tar.gz",
+            "with space.bin",
+            "under_score.bin",
+            "9lives.bin",
+        ]
+        let resolved: u64 = 0u64
+        let i: u64 = 0u64
+        while i < good.len() {
+            let got: str = verdict(root, good[i])
+            if got == "resolved" {
+                resolved = resolved + 1u64
+            }
+            i = i + 1u64
+        }
+        assert resolved == good.len()
+    }
+}
+
+test "an empty directory and an empty name each have their own refusal" {
+    provide { std.sys.SystemEnv } {
+        assert verdict("", "payload.bin") == "directory_empty"
+        let root: str = std.path.join(std.sys.temp_dir(), "bloodflow-disk-path-probe")
+        assert verdict(root.clone(), "") == "name_empty"
+    }
+}
+
+test "a resolved path is inside its directory, and its parent is not" {
+    provide { std.sys.SystemEnv } {
+        let flavor: std.path.PathFlavor = std.path.host_flavor()
+        let base: str = std.path.join(std.sys.temp_dir(), "bloodflow-disk-guard")
+        let inside: str = std.path.normalize_in(
+            flavor, std.path.join(base.clone(), "child.bin"),
+        )
+        let parent: str = std.path.normalize_in(flavor, std.path.join(base.clone(), ".."))
+        assert stays_inside(flavor, inside, base.clone())
+        assert !stays_inside(flavor, parent, base.clone())
+        assert !stays_inside(flavor, base.clone(), base.clone())
+    }
+}
+
+test "the staging name is a suffix, and is itself a plain leaf" {
+    let flavor: std.path.PathFlavor = std.path.host_flavor()
+    assert staging_name("payload.bin") == "payload.bin.bloodflow-part"
+    assert staging_name("a") == "a.bloodflow-part"
+    assert leaf_problem(staging_name("payload.bin"), flavor) is .None
+    assert leaf_problem("payload.bin", flavor) is .None
+}
+
+test "two destinations cannot share a key, whatever their names spell" {
+    let one: str = key_of(path_target("/a", "bc"))
+    let other: str = key_of(path_target("/ab", "c"))
+    assert one != other
+    assert one == key_of(path_target("/a", "bc"))
+}
+
+test "an OS failure is classified by its kind, not by its message" {
+    let denied: std.sys.IoError = std.sys.IoError { kind: .Denied, path: "/x" }
+    let refused: DiskError = DiskError.from_io(.Create, "/x", denied)
+    assert DiskError.category(refused.clone()) == "denied"
+    assert DiskError.outcome(refused.clone()) is .PermissionDenied
+    assert DiskError.code(refused.clone()) is .Filesystem
+    let denied_text: str = "denied: create — the platform refused permission: /x"
+    assert DiskError.text(refused.clone()) == denied_text
+
+    let full: std.sys.IoError =
+        std.sys.IoError { kind: .Other { code: std.os.ENOSPC }, path: "" }
+    let crowded: DiskError = DiskError.from_io(.Write, "/y", full)
+    assert DiskError.category(crowded.clone()) == "no_space"
+    assert DiskError.outcome(crowded.clone()) is .InsufficientSpace
+}
+
+test "a missing path is a missing parent when creating and a lost file when writing" {
+    let gone: std.sys.IoError = std.sys.IoError { kind: .NotFound, path: "/z" }
+    let at_create: DiskError = DiskError.from_io(.Create, "/z", gone)
+    assert DiskError.category(at_create.clone()) == "parent_missing"
+    assert DiskError.code(at_create.clone()) is .NotFound
+    assert DiskError.outcome(at_create.clone()) is .InvalidDestination
+
+    let during_write: DiskError = DiskError.from_io(.Write, "/z", gone)
+    assert DiskError.category(during_write.clone()) == "missing"
+    assert DiskError.outcome(during_write.clone()) is .WriteFailed
+}
+
+test "an existing file and a directory at the destination are different refusals" {
+    let present: std.sys.IoError = std.sys.IoError { kind: .Exists, path: "/p" }
+    let exists: DiskError = DiskError.from_io(.Create, "/p", present)
+    assert DiskError.category(exists.clone()) == "already_exists"
+    assert DiskError.code(exists.clone()) is .Conflict
+
+    let directory: std.sys.IoError = std.sys.IoError { kind: .IsDir, path: "/p" }
+    let not_a_file: DiskError = DiskError.from_io(.Create, "/p", directory)
+    assert DiskError.category(not_a_file.clone()) == "not_a_file"
+    assert DiskError.outcome(not_a_file.clone()) is .InvalidDestination
+}
+
+test "a length mismatch is an integrity failure and renders both numbers" {
+    let short: DiskError = DiskError.LengthMismatch { expected: 100u64, written: 10u64 }
+    assert DiskError.code(short.clone()) is .IntegrityMismatch
+    assert DiskError.outcome(short.clone()) is .FinalizeFailed
+    let expected_text: str = "length_mismatch: publish — expected 100 bytes, the file holds 10"
+    assert DiskError.text(short.clone()) == expected_text
+    assert DiskError.path_of(short.clone()) is .None
+}
+
+test "an escape attempt renders the name and the directory it would leave" {
+    let escape: DiskError = DiskError.NameEscapes {
+        name: "..\\evil.bin",
+        dir: "/srv/downloads",
+    }
+    assert DiskError.category(escape.clone()) == "name_escapes"
+    assert DiskError.path_of(escape.clone()) is .Some
+    assert DiskError.text(escape.clone()) ==
+        "name_escapes: name — the name ..\\evil.bin would leave /srv/downloads"
+}

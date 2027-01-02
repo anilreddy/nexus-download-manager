@@ -1,7 +1,7 @@
 # Phase 2.21 — queue movement and retry requests, in memory
 
 Phase 2.21 adds the last two in-memory command handlers: `handle_move_in_queue` and
-`handle_request_retry`. Both extend `nexus/http/src/handler.blood`, both answer the Phase 2.16
+`handle_request_retry`. Both extend `bloodflow/http/src/handler.blood`, both answer the Phase 2.16
 `CommandResult` beside the collection to use from then on, and neither leaves memory.
 
 | Handler | Command | Effect |
@@ -123,7 +123,7 @@ The collection is a **value**, and every rule runs before anything is applied:
 
 ## 5. Tests
 
-`blood/nexus/http/src/queue_retry_tests.blood` adds **31 tests**, all in memory and none needing a
+`blood/bloodflow/http/src/queue_retry_tests.blood` adds **31 tests**, all in memory and none needing a
 network, a clock or a file:
 
 **Queue movement (16)** — first to last, last to first, into the middle, to the position a record already

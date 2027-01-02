@@ -2,7 +2,7 @@
 
 Phase 2.24 implements the Phase 2.23 transport contract as a **deterministic in-memory transport**,
 so a future HTTP download engine can be tested without a network. It adds one module
-(`blood/nexus/transport/src/mock.blood`) and one suite (`mock_tests.blood`), and changes no
+(`blood/bloodflow/transport/src/mock.blood`) and one suite (`mock_tests.blood`), and changes no
 production type: `HttpTransport` still has exactly one operation with exactly the same signature, and
 `TransportRequest`, `TransportResponse` and `TransportResult` are untouched.
 
@@ -14,10 +14,10 @@ no proxy, no pool, no stream, no worker, no file and no clock. The package decla
 
 | File | Change |
 | --- | --- |
-| `blood/nexus/transport/src/mock.blood` | new: `MockAnswer`, `MockState`, `MockControl`, `unmatched_request`, `HttpTransport.Mock` |
-| `blood/nexus/transport/src/mock_tests.blood` | new: 14 tests |
-| `blood/nexus/transport/package.blood` | documentation only: the mock is named in the module list, and the "no transport is wired" paragraph now names both layers |
-| `blood/nexus/transport/src/transport.blood` | documentation only: the note above `HttpTransport` says Phase 2.24 adds no transport, and that the mock is test support |
+| `blood/bloodflow/transport/src/mock.blood` | new: `MockAnswer`, `MockState`, `MockControl`, `unmatched_request`, `HttpTransport.Mock` |
+| `blood/bloodflow/transport/src/mock_tests.blood` | new: 14 tests |
+| `blood/bloodflow/transport/package.blood` | documentation only: the mock is named in the module list, and the "no transport is wired" paragraph now names both layers |
+| `blood/bloodflow/transport/src/transport.blood` | documentation only: the note above `HttpTransport` says Phase 2.24 adds no transport, and that the mock is test support |
 | `blood/docs/phase2-mock-transport.md` | this record |
 | `blood/docs/README.md`, `blood/docs/phase2-plan.md` | ledgers: 464 tests / 38 suites |
 
@@ -29,14 +29,14 @@ No production API changed, no test was weakened, no CI check was relaxed, and no
 pub layer HttpTransport.Mock(): HttpTransport, MockControl {
     fn submit(request: TransportRequest) -> TransportResult              // HttpTransport
     fn register_response(request: TransportRequest, response: TransportResponse) fails { … }
-    fn register_failure(request: TransportRequest, error: nexus.core.EngineError) fails { … }
+    fn register_failure(request: TransportRequest, error: bloodflow.core.EngineError) fails { … }
     fn reset()
     fn submission_count() -> u64
     fn submission_at(index: u64) -> Option<TransportRequest>
 }
 ```
 
-The shape is `DownloadEngine.Memory` + `MemoryControl` from `nexus.engine`: one layer provides the
+The shape is `DownloadEngine.Memory` + `MemoryControl` from `bloodflow.engine`: one layer provides the
 service under test **and** a separate sealed control service, so `submit` answers exactly like a
 transport and setup/observability live somewhere a production caller cannot reach by accident.
 
@@ -75,7 +75,7 @@ Registration refuses what it could not faithfully answer, by the contract's own 
   `invalid_argument: a 204 response must not state a content length`), so the mock cannot be made to
   hand back a response no server could send.
 
-Neither refusal is a new error type: both rethrow an existing `nexus.core.EngineError`.
+Neither refusal is a new error type: both rethrow an existing `bloodflow.core.EngineError`.
 
 ## 4. Response and failure simulation
 
@@ -134,7 +134,7 @@ than by handing out the vector (a `Vec` field has no `std.Eq`, so the list is re
 | windows-latest | `ok listed=0 picked=464 executed=464 passed=464 failed=0 skipped=0 refused=0` |
 | macos-latest | `ok listed=0 picked=464 executed=464 passed=464 failed=0 skipped=0 refused=0` |
 
-Run: [52921500090](https://github.com/anilreddy/nexus-download-manager/actions/runs/52921500090) —
+Run: [52921500090](https://github.com/anilreddy/BloodFlow/actions/runs/52921500090) —
 workspace load, `blood check`, `blood lint`, the transport and mock suites, the full unit and
 integration suite, application bootstrap, deterministic conformance and the application build all
 pass on all three runners. `blood lint` reports no warnings. Workspace ledger: 450 tests / 37 suites →
@@ -162,5 +162,5 @@ Compiler: Blood **0.0.28** (`#de7e0ab5` linux, `#43475fb3` macOS, `#905363dd` wi
   reviewable.
 - **One key, one answer.** A request cannot be answered twice with different responses; a test that
   needs two answers registers two URIs or two scopes.
-- **Nothing consumes it yet.** `nexus.engine` still does not depend on `nexus.transport`; wiring an
+- **Nothing consumes it yet.** `bloodflow.engine` still does not depend on `bloodflow.transport`; wiring an
   HTTP provider into the engine remains a later phase.

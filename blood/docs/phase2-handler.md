@@ -1,6 +1,6 @@
 # Phase 2.18 — the command handler foundation
 
-Phase 2.18 adds `handler.blood` in `nexus.http`: three handlers, one per command the model is ready to
+Phase 2.18 adds `handler.blood` in `bloodflow.http`: three handlers, one per command the model is ready to
 apply, each answering a Phase 2.16 `CommandResult` and the collection to use from then on.
 
 **Everything happens in memory, on a value.** No networking, no filesystem, no download, no scheduling,
@@ -77,7 +77,7 @@ carries no snapshot: the download is gone, so a success without one is exactly r
 
 ## 5. Tests
 
-`nexus/http/src/handler_tests.blood`, 16 cases:
+`bloodflow/http/src/handler_tests.blood`, 16 cases:
 
 - adding a valid download appends it, reports `success` and returns a snapshot of the new record;
 - adding to a non-empty queue places the record at the end;

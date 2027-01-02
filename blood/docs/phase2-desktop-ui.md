@@ -47,12 +47,12 @@ nothing, the renderer needs a GPU and a display no runner has, and the platform 
 | **D. Build the interface's design system and state model in pure Blood, and define the renderer seam** | No pixels yet | Every decision a renderer needs, made once, in a form that compiles and is tested on all three platforms; a dependency decision deferred to a phase that is allowed to make it | **Chosen** |
 
 Option D is not a compromise about *quality*; it is a decision about *evidence*. Everything in
-`nexus.ui` is asserted by tests that fail loudly if the design drifts, and none of it has to be thrown
+`bloodflow.ui` is asserted by tests that fail loudly if the design drifts, and none of it has to be thrown
 away when a renderer arrives: the renderer reads these values instead of re-deciding them.
 
 ## 3. What was built
 
-`nexus/ui` — a sixteenth workspace member, `caps: []`, no dependencies, no FFI, no capability of any
+`bloodflow/ui` — a sixteenth workspace member, `caps: []`, no dependencies, no FFI, no capability of any
 kind. Eight source files, six test files.
 
 | File | What it holds |
@@ -151,7 +151,7 @@ window that a person opened.
    repository that has shipped 24 phases with no fetched dependency. It needs an explicit decision,
    not a quiet `pkg add`.
 2. **FFI.** `ui` needs `allow_ffi` and, for live relayout, a named callback in the dependency
-   declaration. Capability declarations in this workspace are audited (`nexus.audit`, and
+   declaration. Capability declarations in this workspace are audited (`bloodflow.audit`, and
    `blood-capability-audit.md`); an FFI grant would be the first.
 3. **A renderer on the runner.** Either a CI host with a GPU and a virtual display for the headless
    scene tests that need one, or a split where `ui.Scene` runs without a renderer and only the shell
@@ -161,6 +161,6 @@ window that a person opened.
 5. **The gaps Phase 1 already found**, which no phase has closed: no tray, no cross-platform file
    drop, no Linux notifications. A download manager without a tray is a beta decision, not a detail.
 
-Until all five are settled, `nexus.ui` is what "the desktop UI" honestly means on Blood 0.0.30 today:
+Until all five are settled, `bloodflow.ui` is what "the desktop UI" honestly means on Blood 0.0.30 today:
 the design system, the navigation, the row, the queries, the geometry and the empty states — decided,
 compiled, and checked on three operating systems, waiting for something to draw them.

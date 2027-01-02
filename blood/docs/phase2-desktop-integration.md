@@ -13,8 +13,8 @@ What is delivered is the application layer that a window would drive, over the r
 
 | File | What it does |
 | --- | --- |
-| `controller.blood` | the queue: `add` (validated by `nexus.download.Target.parse`), `start` (`nexus.download.begin`), `complete` (`nexus.download.finish`), pause, resume, remove, clear completed, counts, queue position, and an explicit `shutdown` policy |
-| `settings.blood` | seven settings, validated with per-key sentences, rendered as `key=value`, persisted through `nexus.disk` (staging + flush + publish-by-rename) and read back through the same primitives |
+| `controller.blood` | the queue: `add` (validated by `bloodflow.download.Target.parse`), `start` (`bloodflow.download.begin`), `complete` (`bloodflow.download.finish`), pause, resume, remove, clear completed, counts, queue position, and an explicit `shutdown` policy |
+| `settings.blood` | seven settings, validated with per-key sentences, rendered as `key=value`, persisted through `bloodflow.disk` (staging + flush + publish-by-rename) and read back through the same primitives |
 | `shortcut.blood` | one command vocabulary, a binding per platform, the platform's reserved combinations, and a `collisions` check a test runs on all three |
 | `interaction.blood` | hover/press/focus/disabled/loading as a state machine over the Phase 2.41 motion tokens, reduced motion collapsing every transition to zero, and a progress bar that settles towards its measurement without overshooting |
 | `notice.blood` | which engine outcome becomes which notification, and the coalescing rule |
@@ -44,7 +44,7 @@ before the transfer ends.
   above `advice` anywhere in the workspace; `.github/workflows/blood-ci.yml` byte-identical to the
   branch base.
 
-**One real defect was found by the tests, not by review.** `nexus.download.Target.parse` accepts an
+**One real defect was found by the tests, not by review.** `bloodflow.download.Target.parse` accepts an
 `https` URL — it records `secure: true` and refuses at dial time, which is correct for an engine that
 must report *where* it stopped. A queue built on that acceptance would show a row that is "queued",
 then fail it a moment later with a network error. The queue now refuses at the door with

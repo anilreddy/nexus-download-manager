@@ -86,13 +86,13 @@ one now would bake a policy into a data structure.
 
 ## 6. Where it lives
 
-The ordering lives in `nexus/http/src/collection.blood`, on the Phase 2.5 collection — same type, same
+The ordering lives in `bloodflow/http/src/collection.blood`, on the Phase 2.5 collection — same type, same
 file, same tests. A separate queue module would have to duplicate the records or reach into the
 collection's private vector, and both are worse than a longer file.
 
 ## 7. Tests
 
-`nexus/http/src/collection_tests.blood` grew from 12 to 25 cases; the 13 new ones cover:
+`bloodflow/http/src/collection_tests.blood` grew from 12 to 25 cases; the 13 new ones cover:
 
 - an empty queue: no positions, empty order, and even a valid-looking position refused `not_found`;
 - records joining in the order they are added, with positions `0`, `1`, `2`;

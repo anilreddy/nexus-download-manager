@@ -12,6 +12,8 @@ This directory holds only records of what came before:
 
 Start here instead:
 
+- [The identity: one name per thing](../blood/docs/bloodflow-identity.md) — the rename map, the package
+  boundaries, and the old names that are still read.
 - [What the Blood implementation supports](../blood/docs/blood-supported-features.md) and
   [what it does not](../blood/docs/blood-known-limitations.md).
 - [The first-release plan](../blood/docs/bloodflow-release-plan.md) — versioning and the gates a

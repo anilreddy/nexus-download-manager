@@ -1,0 +1,115 @@
+/// The numbers: that the scales really are scales, and that the window's own floor adds up.
+namespace bloodflow.ui;
+
+test "the spacing scale only ever grows" {
+    assert SPACE_XS < SPACE_SM
+    assert SPACE_SM < SPACE_MD
+    assert SPACE_MD < SPACE_LG
+    assert SPACE_LG < SPACE_XL
+    assert SPACE_XL < SPACE_2XL
+    assert SPACE_2XL < SPACE_3XL
+    assert SPACE_XS == 4u64
+    assert SPACE_3XL == 48u64
+}
+
+test "a radius grows from a chip to a panel, and a pill is rounder than both" {
+    assert RADIUS_SM < RADIUS_MD
+    assert RADIUS_MD < RADIUS_LG
+    assert RADIUS_LG < RADIUS_PILL
+    assert BORDER_HAIRLINE == 1u64
+    assert FOCUS_RING == 2u64
+}
+
+test "an icon has three sizes and they are ordered" {
+    assert ICON_SM < ICON_MD
+    assert ICON_MD < ICON_LG
+    assert ICON_SM == 16u64
+}
+
+test "the type scale descends from a heading to a caption" {
+    let display: u64 = TextStyle.size(TextStyle.Display)
+    let title: u64 = TextStyle.size(TextStyle.Title)
+    let body: u64 = TextStyle.size(TextStyle.Body)
+    let label: u64 = TextStyle.size(TextStyle.Label)
+    let caption: u64 = TextStyle.size(TextStyle.Caption)
+    assert display > title
+    assert title > body
+    assert body > label
+    assert label > caption
+    assert body == 14u64
+}
+
+test "every type step keeps a line height between 1.2 and 1.5 of its size" {
+    let steps: Vec<TextStyle> = Vec.new()
+    steps.push(TextStyle.Display)
+    steps.push(TextStyle.Title)
+    steps.push(TextStyle.Body)
+    steps.push(TextStyle.Label)
+    steps.push(TextStyle.Caption)
+    for i in 0..steps.len() {
+        let size: u64 = TextStyle.size(steps[i])
+        let ratio: u64 = TextStyle.line_height(steps[i]) * 1000u64 / size
+        assert ratio >= 1200u64
+        assert ratio <= 1500u64
+    }
+}
+
+test "weights sit between a regular and a bold face, and never at zero" {
+    assert TextStyle.weight(TextStyle.Display) > TextStyle.weight(TextStyle.Title)
+    assert TextStyle.weight(TextStyle.Title) > TextStyle.weight(TextStyle.Label)
+    assert TextStyle.weight(TextStyle.Body) == 400u64
+    assert TextStyle.weight(TextStyle.Caption) > 0u64
+}
+
+test "elevation lifts, spreads and darkens, and flat does nothing at all" {
+    assert Elevation.blur(Elevation.Flat) == 0u64
+    assert Elevation.offset_y(Elevation.Flat) == 0u64
+    assert Elevation.alpha_permille(Elevation.Flat) == 0u64
+    assert Elevation.blur(Elevation.Raised) < Elevation.blur(Elevation.Overlay)
+    assert Elevation.offset_y(Elevation.Raised) < Elevation.offset_y(Elevation.Overlay)
+    let raised: u64 = Elevation.alpha_permille(Elevation.Raised)
+    let overlay: u64 = Elevation.alpha_permille(Elevation.Overlay)
+    assert raised < overlay
+}
+
+test "even a dialog's shadow is under a fifth of full black" {
+    assert Elevation.alpha_permille(Elevation.Overlay) < 200u64
+}
+
+test "a transition is short, shorter than a quarter of a second at its longest" {
+    assert Motion.millis(Motion.Fast) < Motion.millis(Motion.Base)
+    assert Motion.millis(Motion.Base) < Motion.millis(Motion.Slow)
+    assert Motion.millis(Motion.Slow) < 250u64
+    assert Motion.millis(Motion.Fast) == 120u64
+}
+
+test "reduced motion removes the movement rather than shortening it" {
+    assert Motion.scaled(Motion.Fast, true) == 0u64
+    assert Motion.scaled(Motion.Base, true) == 0u64
+    assert Motion.scaled(Motion.Slow, true) == 0u64
+    assert Motion.scaled(Motion.Base, false) == Motion.millis(Motion.Base)
+}
+
+test "every motion has a curve name a renderer can look up" {
+    assert Motion.easing(Motion.Fast).len > 0u64
+    assert Motion.easing(Motion.Base) == "standard"
+    assert Motion.easing(Motion.Slow).len > 0u64
+    // The two named motions this design added for the Blood palette: a completion settles a little
+    // longer than a hover, a theme change moves everything on one duration shorter than a view change.
+    assert Motion.millis(Motion.Completion) > Motion.millis(Motion.Base)
+    assert Motion.millis(Motion.Completion) < Motion.millis(Motion.Slow)
+    assert Motion.millis(Motion.Theme) < Motion.millis(Motion.Slow)
+    assert Motion.easing(Motion.Completion) == "settle"
+    assert Motion.easing(Motion.Theme) == "smooth"
+    assert Motion.scaled(Motion.Completion, true) == 0u64
+    assert Motion.scaled(Motion.Theme, true) == 0u64
+    assert Motion.scaled(Motion.Theme, false) == Motion.millis(Motion.Theme)
+}
+
+test "the smallest window fits a title bar, a toolbar, the list's header and rows" {
+    assert MIN_WINDOW_WIDTH >= 720u64
+    assert MIN_WINDOW_HEIGHT > TITLE_BAR_HEIGHT + TOOLBAR_HEIGHT + ROW_HEIGHT
+    assert SIDEBAR_RAIL_WIDTH < SIDEBAR_WIDTH
+    assert ROW_HEIGHT_COMPACT < ROW_HEIGHT
+    assert SEARCH_MIN_WIDTH <= MIN_WINDOW_WIDTH - SIDEBAR_RAIL_WIDTH
+}

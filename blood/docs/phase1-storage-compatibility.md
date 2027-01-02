@@ -2,7 +2,7 @@
 
 ## 1. What Phase 1 does
 
-Phase 1 **opens no database, writes no migration and changes no schema.** `nexus.core.StorageConfig`
+Phase 1 **opens no database, writes no migration and changes no schema.** `bloodflow.core.StorageConfig`
 exists so a start-up can validate and report the storage settings a migrated build will use:
 
 | Field | Default | Validation |
@@ -11,11 +11,11 @@ exists so a start-up can validate and report the storage settings a migrated bui
 | `checkpoint_interval_ms` | `2000` | `250..=60000` |
 | `verify_on_complete` | `true` | — |
 
-`NEXUS_DATABASE_PATH` overrides `database_path` through `nexus.session.from_env`, so the value a future
+`BLOODFLOW_DATABASE_PATH` overrides `database_path` through `bloodflow.session.from_env`, so the value a future
 Blood storage layer receives is already configurable, validated and reportable. The path is
 configuration, not a secret: it may be logged, unlike a credential.
 
-There is no `nexus.storage` package. Creating one now would be an empty package whose only content
+There is no `bloodflow.storage` package. Creating one now would be an empty package whose only content
 is a promise: the Blood SQLite surface (`.Db` capability, a database package) has not been
 assessed for production use, and the Phase 0 decision is that persistence is the last thing to move
 because a mistake there is unrecoverable user data.

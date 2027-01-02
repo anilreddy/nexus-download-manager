@@ -18,43 +18,43 @@ Status vocabulary: **built** (written in Blood, not yet compiled here), **planne
 
 | Component | Current Rust | Intended Blood | Required capabilities | External deps | Acceptance criteria | Status |
 | --- | --- | --- | --- | --- | --- | --- |
-| Identifiers | `nexus-core` task/request id newtypes over `Uuid` | `nexus.core.TaskId` / `RequestId`, `IdSource` | none | none | canonical text round trip; nil rejected; uniqueness in-process | **built** |
-| Domain states | `nexus-core::DownloadStatus` (8 states) | `nexus.core.State` (10 states incl. `pausing`/`cancelling`) + `Command` transition table | none | none | transition table total and exhaustively tested | **built** |
-| Errors | `nexus-core::engine::EngineError` (5 variants) | `nexus.core.EngineError` with 17 stable codes + `describe` | none | none | every code has stable text and a retryability rule | **built** |
-| Requests | `nexus-core` create validation | `nexus.core.CreateRequest` + `validate` | none | none | traversal/device-name/scheme/size/digest rejection tested | **built** |
-| Capabilities | implied by engine presence | `nexus.core.Capabilities` + `ProviderInfo` + contract version | none | none | a provider cannot advertise a capability by omission | **built** |
-| Configuration | `nexus-core` config structs + `nexus-app` loading | `nexus.core.Config` + `nexus.session.from_env` | `.Env` | none (file source deferred to `pkg/config`) | defaults valid, every rejected field named | **built** |
-| Logging | `tracing` subscriber in `nexus-app` | `nexus.runtime.Stderr` (`std.Log` layer) | `.Clock`, `.Stdio` | none | level filtering, redaction, one record per emit, spans answered honestly | **built** |
-| Events | `nexus-core::events::EngineEvent` | `nexus.runtime.Event`/`EventKind` + `Bus` | none | none | coalescing, counted drops, closed-bus refusal | **built** |
-| Shutdown | application watch signal + engine shutdown | `nexus.runtime.ShutdownCoordinator` + `Session.stop_with_engine` | none | none | idempotent request, ordered phases, saturating deadline, event-then-close ordering | **built** |
-| Engine contract | `nexus-core::engine::DownloadEngine` trait + `EngineRegistry` | `nexus.engine.DownloadEngine` service | none | none | 15 conformance tests over the fixture | **built** |
-| App lifecycle | `crates/nexus-app` main + Tokio worker | `nexus.session.Session` + `nexus.app.main` | `.Clock`, `.Env`, `.Stdio` | none | config → sink → start → stop, exit codes stable | **built** |
+| Identifiers | `nexus-core` task/request id newtypes over `Uuid` | `bloodflow.core.TaskId` / `RequestId`, `IdSource` | none | none | canonical text round trip; nil rejected; uniqueness in-process | **built** |
+| Domain states | `nexus-core::DownloadStatus` (8 states) | `bloodflow.core.State` (10 states incl. `pausing`/`cancelling`) + `Command` transition table | none | none | transition table total and exhaustively tested | **built** |
+| Errors | `nexus-core::engine::EngineError` (5 variants) | `bloodflow.core.EngineError` with 17 stable codes + `describe` | none | none | every code has stable text and a retryability rule | **built** |
+| Requests | `nexus-core` create validation | `bloodflow.core.CreateRequest` + `validate` | none | none | traversal/device-name/scheme/size/digest rejection tested | **built** |
+| Capabilities | implied by engine presence | `bloodflow.core.Capabilities` + `ProviderInfo` + contract version | none | none | a provider cannot advertise a capability by omission | **built** |
+| Configuration | `nexus-core` config structs + `nexus-app` loading | `bloodflow.core.Config` + `bloodflow.session.from_env` | `.Env` | none (file source deferred to `pkg/config`) | defaults valid, every rejected field named | **built** |
+| Logging | `tracing` subscriber in `nexus-app` | `bloodflow.runtime.Stderr` (`std.Log` layer) | `.Clock`, `.Stdio` | none | level filtering, redaction, one record per emit, spans answered honestly | **built** |
+| Events | `nexus-core::events::EngineEvent` | `bloodflow.runtime.Event`/`EventKind` + `Bus` | none | none | coalescing, counted drops, closed-bus refusal | **built** |
+| Shutdown | application watch signal + engine shutdown | `bloodflow.runtime.ShutdownCoordinator` + `Session.stop_with_engine` | none | none | idempotent request, ordered phases, saturating deadline, event-then-close ordering | **built** |
+| Engine contract | `nexus-core::engine::DownloadEngine` trait + `EngineRegistry` | `bloodflow.engine.DownloadEngine` service | none | none | 15 conformance tests over the fixture | **built** |
+| App lifecycle | `crates/nexus-app` main + Tokio worker | `bloodflow.session.Session` + `bloodflow.app.main` | `.Clock`, `.Env`, `.Stdio` | none | config → sink → start → stop, exit codes stable | **built** |
 
 ## 2. Transfer engines
 
 | Component | Current Rust | Intended Blood | Required capabilities | External deps | Acceptance criteria | Status |
 | --- | --- | --- | --- | --- | --- | --- |
-| HTTP/HTTPS engine | `nexus-http`: client, probing, ranges, segments, retry, resume | `nexus.engine.Http` (`DownloadEngine.Http` layer) | `.Net`, `.Fs`, `.Clock`, `.Random` | Blood `pkg/http` (must be assessed), TLS decision below | 12 conformance cases + real-network acceptance on every supported host, no whole-file buffering, resumable after kill | **planned** (Phase 2) |
+| HTTP/HTTPS engine | `nexus-http`: client, probing, ranges, segments, retry, resume | `bloodflow.engine.Http` (`DownloadEngine.Http` layer) | `.Net`, `.Fs`, `.Clock`, `.Random` | Blood `pkg/http` (must be assessed), TLS decision below | 12 conformance cases + real-network acceptance on every supported host, no whole-file buffering, resumable after kill | **planned** (Phase 2) |
 | TLS | `rustls` via `nexus-http` | platform TLS or an approved Blood TLS | `.Net` + TLS provider | undecided | certificate validation cannot be disabled; no unaudited crypto carries user traffic | **blocked** |
-| BitTorrent engine | `nexus-torrent` over `librqbit` | `nexus.engine.Swarm` | `.Net`, `.Fs`, `.Random`, `.Clock` | none acceptable yet | v1 metainfo + magnet parity, strict path validation, no unverified metadata persisted | **blocked** (Phase 3) |
-| Segmented scheduler | `nexus-http` segment planner | inside `nexus.engine.Http` using `std.tasks` | `.Net` | none | deterministic plan under `SimClock`; one worker per task invariant proven | **planned** |
+| BitTorrent engine | `nexus-torrent` over `librqbit` | `bloodflow.engine.Swarm` | `.Net`, `.Fs`, `.Random`, `.Clock` | none acceptable yet | v1 metainfo + magnet parity, strict path validation, no unverified metadata persisted | **blocked** (Phase 3) |
+| Segmented scheduler | `nexus-http` segment planner | inside `bloodflow.engine.Http` using `std.tasks` | `.Net` | none | deterministic plan under `SimClock`; one worker per task invariant proven | **planned** |
 
 ## 3. Persistence and platform
 
 | Component | Current Rust | Intended Blood | Required capabilities | External deps | Acceptance criteria | Status |
 | --- | --- | --- | --- | --- | --- | --- |
-| Storage | `nexus-storage`: SQLx pool, `sqlx::migrate!`, repositories | `nexus.storage` | `.Db` (Blood SQLite surface must be assessed) | none yet | same schema, same migration chain, crash-ordering proven, no destructive migration | **planned** (Phase 3) |
-| Platform services | `nexus-platform`: paths, notifications, filesystem adapters | `nexus.platform` | `.Fs`, `.Process` (notifications) | none | path resolution parity on all three hosts, no notification silently dropped | **planned** (Phase 3) |
-| Remote management | `nexus-remote`: authenticated loopback API, OpenAPI, rate limit | `nexus.integration` (remote side) | `.Net`, `.Clock`, `.Random` | none | parity of auth, rate limiting and refusal behaviour; off by default | **planned** (Phase 4) |
-| Browser integration | `nexus-browser`: authenticated loopback endpoints | `nexus.integration` (browser side) | `.Net`, `.Random` | native-messaging host contract | submission dedupe survives reopen, loopback-only, no URLs logged | **planned** (Phase 4) |
-| Maintenance | `nexus-maintenance`: diagnostics, storage maintenance, signed update checks | `nexus.platform` / `nexus.integration` | `.Fs`, `.Net` | signing keys | no silent install or destructive repair; redacted diagnostics parity | **planned** (Phase 4) |
+| Storage | `nexus-storage`: SQLx pool, `sqlx::migrate!`, repositories | `bloodflow.storage` | `.Db` (Blood SQLite surface must be assessed) | none yet | same schema, same migration chain, crash-ordering proven, no destructive migration | **planned** (Phase 3) |
+| Platform services | `nexus-platform`: paths, notifications, filesystem adapters | `bloodflow.platform` | `.Fs`, `.Process` (notifications) | none | path resolution parity on all three hosts, no notification silently dropped | **planned** (Phase 3) |
+| Remote management | `nexus-remote`: authenticated loopback API, OpenAPI, rate limit | `bloodflow.integration` (remote side) | `.Net`, `.Clock`, `.Random` | none | parity of auth, rate limiting and refusal behaviour; off by default | **planned** (Phase 4) |
+| Browser integration | `nexus-browser`: authenticated loopback endpoints | `bloodflow.integration` (browser side) | `.Net`, `.Random` | native-messaging host contract | submission dedupe survives reopen, loopback-only, no URLs logged | **planned** (Phase 4) |
+| Maintenance | `nexus-maintenance`: diagnostics, storage maintenance, signed update checks | `bloodflow.platform` / `bloodflow.integration` | `.Fs`, `.Net` | signing keys | no silent install or destructive repair; redacted diagnostics parity | **planned** (Phase 4) |
 
 ## 4. Presentation
 
 | Component | Current Rust | Intended Blood | Required capabilities | External deps | Acceptance criteria | Status |
 | --- | --- | --- | --- | --- | --- | --- |
-| Desktop UI | `nexus-ui` on GPUI | `nexus.ui` | window, render, input, a11y, tray, notifications | no permanent GPUI dependency allowed | see `phase1-desktop-ui-feasibility.md`; a Blood window must pass input/a11y acceptance on all three hosts | **blocked** |
-| Benchmarks | criterion benches in `nexus-http` | `nexus.benchmarks` | `.Clock`, `.Fs` | none | parity within a stated tolerance, recorded per host | **planned** (Phase 5) |
+| Desktop UI | `nexus-ui` on GPUI | `bloodflow.ui` | window, render, input, a11y, tray, notifications | no permanent GPUI dependency allowed | see `phase1-desktop-ui-feasibility.md`; a Blood window must pass input/a11y acceptance on all three hosts | **blocked** |
+| Benchmarks | criterion benches in `nexus-http` | `bloodflow.benchmarks` | `.Clock`, `.Fs` | none | parity within a stated tolerance, recorded per host | **planned** (Phase 5) |
 
 ## 5. Retirement conditions
 

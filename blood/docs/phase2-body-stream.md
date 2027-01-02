@@ -4,7 +4,7 @@ Phase 2.27 models the *body* of a response: the bytes of a download as a sequenc
 accounting that goes with receiving them, and a storage-neutral contract for what happens to them.
 
 It is a model, not a transfer. No socket is opened, no file is written, no buffer is persisted and no
-worker runs: chunks are handed in by a caller, counted in `nexus.core.Progress`, and optionally kept in
+worker runs: chunks are handed in by a caller, counted in `bloodflow.core.Progress`, and optionally kept in
 an in-memory sink so a test can prove the bytes survived. The whole phase is one module and one test
 file.
 
@@ -12,9 +12,9 @@ file.
 
 | File | Change |
 | --- | --- |
-| `blood/nexus/transport/src/body.blood` | new: `BodyChunk`, `BodyStream`, `ChunkOutcome`, `ChunkResult`, `BodySink` (+ `Absent` and `Memory`), `BodyControl`, `MAX_CHUNK_BYTES` |
-| `blood/nexus/transport/src/body_tests.blood` | new: 20 tests |
-| `blood/nexus/transport/package.blood` | documentation only: the body model and its two layers named in the module list |
+| `blood/bloodflow/transport/src/body.blood` | new: `BodyChunk`, `BodyStream`, `ChunkOutcome`, `ChunkResult`, `BodySink` (+ `Absent` and `Memory`), `BodyControl`, `MAX_CHUNK_BYTES` |
+| `blood/bloodflow/transport/src/body_tests.blood` | new: 20 tests |
+| `blood/bloodflow/transport/package.blood` | documentation only: the body model and its two layers named in the module list |
 
 The transport contract, the mock, the response validation, the engine run, the domain and every earlier
 suite are untouched, and no workflow was added or edited.
@@ -40,7 +40,7 @@ the smallest verified contract the requirement allows, and it is documented as s
 @derive(std.Eq, std.Ord, Copy, Show)
 pub struct BodyStream {
     pub next_sequence: u64,
-    pub progress: nexus.core.Progress,   // Phase 2.3: received + expected
+    pub progress: bloodflow.core.Progress,   // Phase 2.3: received + expected
     pub completed: bool,
 }
 
@@ -158,7 +158,7 @@ Compiler: Blood **0.0.28** (`#de7e0ab5` linux, `#43475fb3` macOS, `#905363dd` wi
   policy, not this phase's.
 - **The engine does not drive it.** `HttpFetch` still stops at a validation answer: it never asks for a
   body, never builds a stream and never calls a sink, because that would mean a transport returning
-  bytes. `nexus.engine`, `nexus.session`, the two program roots and conformance are unchanged.
+  bytes. `bloodflow.engine`, `bloodflow.session`, the two program roots and conformance are unchanged.
 - **Nothing is persisted.** No checkpoint, no partial file, no resume offset: a stream lives in memory
   and is handed back as a value.
 

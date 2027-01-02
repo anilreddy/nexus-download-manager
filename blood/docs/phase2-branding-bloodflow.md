@@ -12,16 +12,23 @@ The rule the whole commit is built on:
 Everything below follows from it. The second half of this document is the list of names that did not
 move, with the reason each one is still there.
 
+> **Partly superseded.** The identity pass that followed (`bloodflow-identity.md`) finished what this
+> phase started for the Blood workspace: the packages are `bloodflow.*`, the executable is
+> `bloodflow`, the artifact prefix is `BloodFlow-`, and `BLOODFLOW_*` is the configuration prefix —
+> with the `NEXUS_*` spelling still read, which is the migration §5 said a rename of those names would
+> have to bring. §3, §6 and §7 describe the archived Rust application and its withdrawn release
+> pipeline; they are history, not instructions.
+
 ## 1. The names
 
 | Role | Value | Where it is read from |
 | --- | --- | --- |
-| Product name | `BloodFlow Download Manager` | `nexus.ui.product.product_name()`, window title, installers |
+| Product name | `BloodFlow Download Manager` | `bloodflow.ui.product.product_name()`, window title, installers |
 | Short name | `BloodFlow` | sidebar header, window title in toolbars, extension titles |
 | Tagline | `Powered by Blood` | README, the About line, the colour sheet |
 | Old name | `NEXUS` | migration records only (§6) |
 
-`blood/nexus/ui/src/product.blood` is the single source for the three names, and
+`blood/bloodflow/ui/src/product.blood` is the single source for the three names, and
 `product_tests.blood` holds five tests over it: the names say BloodFlow, no product-facing string
 still says the old name, the short name is a prefix of the long one, the About line carries name,
 version and tagline, and every identifier the rename kept is still a legacy name. The Rust side
@@ -54,7 +61,7 @@ No new colour is introduced.
 
 ## 3. The palette, ported to the Rust interface
 
-The Blood palette shipped in Phase 2.43 in `blood/nexus/ui/src/theme.blood`. It is now also the
+The Blood palette shipped in Phase 2.43 in `blood/bloodflow/ui/src/theme.blood`. It is now also the
 palette of the Rust application that actually opens a window, in `crates/nexus-ui/src/theme/mod.rs`.
 The screens already consumed tokens rather than literal colours, so the port is a token table and
 nothing else.
@@ -130,7 +137,7 @@ and are not rewritten.
 
 ## 5. What deliberately still says NEXUS
 
-This is the compatibility contract, written down in code as `nexus.ui.legacy_identifiers()` and
+This is the compatibility contract, written down in code as `bloodflow.ui.legacy_identifiers()` and
 tested by `product_tests.blood`.
 
 | Identifier | Why it did not move |
@@ -138,12 +145,12 @@ tested by `product_tests.blood`.
 | `NEXUS_DATA_DIR` | points at an existing data directory |
 | `NEXUS_DATABASE_PATH`, and the other `NEXUS_*` variables in `session/config_env.blood` | configured environments and deployment notes already set them |
 | `<data dir>/NEXUS`, `<data dir>/nexus.db` | where tasks, settings and history already are |
-| `nexus-*` crates, the `nexus` binary | the build graph, and the name every package script matches |
-| `NEXUS-<version>-<platform>.<ext>` assets | the names an already-installed updater looks for |
+| `nexus-*` crates, the `nexus` binary | the archived Rust build graph, kept under `LEGACY-RUST.md` |
+| `NEXUS-<version>-<platform>.<ext>` assets | the names the withdrawn betas were published under |
 | `NEXUS_UPDATE_PUBLIC_KEY`, `_KEY_ID`, `_METADATA_URL` | release-time variables the signed metadata was built with |
 | `application.name = "NEXUS"` in an existing file | a value already on disk; only the new default changed |
 | `nexus-send-link` | an extension context-menu id, matched by string in one file |
-| `crates/nexus-*` module paths in `package.blood` | module identity, not product identity |
+| `crates/nexus-*` module paths | the archived Rust tree's module identity, not product identity |
 
 A future release that renames any of these has to read the old name first and write the new one. That
 is a migration with a test, not a find-and-replace, and it is not this phase.
@@ -218,9 +225,9 @@ that was missed; each line is either an identifier from §5 or a record from §6
 
 | Category | Files | References |
 | --- | --- | --- |
-| Identifiers in the keep list | `.github/scripts/ui-smoke.sh` (1), `README.md` (4), `blood/docs/README.md` (3), `blood/nexus/session/src/config_env.blood` (11), `blood/nexus/session/src/config_env_tests.blood` (1), `blood/workspace.blood` (1), `crates/nexus-app/src/app.rs` (3), `crates/nexus-platform/src/paths.rs` (2), `docs/beta-release.md` (6) | 32 |
+| Identifiers in the keep list | `.github/scripts/ui-smoke.sh` (1), `README.md` (4), `blood/docs/README.md` (3), `blood/bloodflow/session/src/config_env.blood` (11), `blood/bloodflow/session/src/config_env_tests.blood` (1), `blood/workspace.blood` (1), `crates/nexus-app/src/app.rs` (3), `crates/nexus-platform/src/paths.rs` (2), `docs/beta-release.md` (6) | 32 |
 | Package and update matching | `crates/nexus-maintenance/src/update.rs` (12), `crates/nexus-maintenance/tests/fixtures/python-ed25519-update.json` (5), `scripts/release_metadata.py` (2), `scripts/validate_packages.py` (14) | 33 |
-| The identity source, which names the old name on purpose | `blood/nexus/ui/package.blood` (1), `blood/nexus/ui/src/product.blood` (7), `blood/nexus/ui/src/product_tests.blood` (6) | 14 |
+| The identity source, which names the old name on purpose | `blood/bloodflow/ui/package.blood` (1), `blood/bloodflow/ui/src/product.blood` (7), `blood/bloodflow/ui/src/product_tests.blood` (6) | 14 |
 | Migration records (the old name is their subject) | `blood/docs/phase1-cross-platform.md` (2), `blood/docs/phase1-desktop-ui-feasibility.md` (6), `blood/docs/phase1-runtime-assessment.md` (2), `blood/docs/phase1-storage-compatibility.md` (1), `blood/docs/phase2-ci.md` (2), `blood/docs/phase2-desktop-ui.md` (1), `blood/docs/phase2-desktop-window-architecture.md` (1), `docs/blood-migration/audit.md` (5), `docs/blood-migration/blood-maturity.md` (7), `docs/blood-migration/phase-1-plan.md` (3), `docs/blood-migration/validation.md` (5) | 35 |
 | **Total outside this document** | **27 files** | **114** |
 
@@ -229,5 +236,5 @@ This document adds 31 further mentions of the name it is about, all of them in t
 Two of these deserve a sentence at the end. `crates/nexus-maintenance/tests/fixtures/python-ed25519-update.json`
 is a **signed** fixture: its bytes are what `release_metadata.py` signed, so editing the product name
 inside it would invalidate the signature the test exists to check. And `.github/scripts/ui-smoke.sh`
-still mentions `NEXUS_DATA_DIR` because that is the variable it exports at the application, not a
+still mentions `BLOODFLOW_DATA_DIR` because that is the variable it exports at the application, not a
 product name.

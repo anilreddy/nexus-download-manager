@@ -2,13 +2,13 @@
 
 Phase 2.34 was asked for real HTTP/1.1 **response** parsing and incremental body streaming on the
 verified TCP layer — not a downloader, not a file writer, not a simulation. It shipped as a new
-workspace member, `nexus.wire`: a total, refusing parser for the head of a response, a bounded
+workspace member, `bloodflow.wire`: a total, refusing parser for the head of a response, a bounded
 byte-buffer state machine for the three body framings, and a consumer interface (a `service`) that
 receives the body in order without ever holding all of it.
 
 The numbers, before the argument: **654 tests executed, 654 passed, 0 failed, 0 refused** on
 `ubuntu-latest`, `windows-latest` and `macos-latest`, `load`/`check`/`lint`/`test`/`run`/`build` green
-on all three, 39 of those tests new here (§8). The 23 tests of `nexus.net` and the 615 that passed
+on all three, 39 of those tests new here (§8). The 23 tests of `bloodflow.net` and the 615 that passed
 before this phase still pass unchanged; nothing in 2.32's TCP layer was modified, and nothing in
 2.33's TLS finding was weakened (§9).
 
@@ -24,7 +24,7 @@ reads, and refuses everything else with a named error. §10 lists exactly what t
   (PR #59 merged, 2.33 closed). One branch, one PR, `main` untouched.
 - **Toolchain.** `blood/workspace.blood` still pins `toolchain: "0.0.30"`; every runner reports
   `blood 0.0.30`, store vintage `#0a10e4f8`. No 0.0.28/0.0.29 assumption survives in the new code.
-- **The layer underneath, read and reused.** `nexus.net` (2.32): `Endpoint.parse(host, port)`,
+- **The layer underneath, read and reused.** `bloodflow.net` (2.32): `Endpoint.parse(host, port)`,
   `linear struct Connection` with `open`, `open_with_timeout`, `send_all`, `recv_some(conn, mut into,
   max_bytes)`, `shutdown_write`, `address`, `close(move conn)`, and the ten-variant `NetError`. The
   streaming layer calls exactly two of those: `recv_some` and `close`. `recv_some` is what makes
@@ -33,7 +33,7 @@ reads, and refuses everything else with a named error. §10 lists exactly what t
 - **The TLS verdict, respected.** 2.33 established that 0.0.30 cannot supply a TLS implementation this
   project may safely integrate: the dependency model admits only workspace members, the pure-Blood
   stack carries 21 known certificate-path false accepts, and the AWS-LC backend needs unsandboxed
-  native code and third-party prebuilt archives. 2.34 therefore ships **no** TLS, no `nexus.tls`
+  native code and third-party prebuilt archives. 2.34 therefore ships **no** TLS, no `bloodflow.tls`
   member, no HTTPS transport, no placeholder, and does not touch the 2.33 document's conclusions.
 - **The audit, consulted rather than repeated.** `blood-capability-audit.md` §4.2 recorded HTTP as
   *partial*: sockets, DNS, chunked reads and deadlines proven; nothing above the byte stream. 2.34 is
@@ -220,7 +220,7 @@ that ends because the framing said so is `End`; a body that stops because the pe
 `Failed` with `truncated_body` or `closed`. A consumer never has to ask "did I get it all?" — the
 stream answers it, and for a known length the answer is checked, not assumed.
 
-## 8. Tests: 39 in `nexus.wire`, none of them a mock
+## 8. Tests: 39 in `bloodflow.wire`, none of them a mock
 
 23 head-parser tests (`head_tests.blood`) feed byte strings to `parse_head` and assert the framing name,
 the header lookups, the preserved repeats, and the exact error category and text for every refusal
@@ -229,7 +229,7 @@ non-UTF-8, missing terminator, duplicate lengths, `chunked` + length, `gzip` cod
 limits, `1xx`/`204`/`304` bodies, `Connection: close`.
 
 16 streaming tests (`stream_tests.blood`) use **a real listening socket on `127.0.0.1` at an ephemeral
-port** — `std.sys.Net.listen` → `connect` → `accept` — and a real `nexus.net.Connection` under a real
+port** — `std.sys.Net.listen` → `connect` → `accept` — and a real `bloodflow.net.Connection` under a real
 `ResponseStream`. The peer writes response bytes the way a server writes them; nothing resolves a name
 off the machine and nothing is stubbed. Fragmentation is *forced*, not hoped for: a head larger than
 one 8 KiB read window cannot arrive in one read, and a body read with a small cap cannot arrive in one
@@ -254,7 +254,7 @@ piece.
 | the consumer interface receives the head, the pieces in order and the end | `BodySink` metadata, ordering, totals, `end` once |
 | a failed drive reports the failure and still gives the consumer what arrived | `Streamed.Failed`, partial bytes delivered, sink not told `end` |
 
-The 23 tests from `nexus.net` and the other 592 from phases 2.1–2.33 are unchanged and still pass:
+The 23 tests from `bloodflow.net` and the other 592 from phases 2.1–2.33 are unchanged and still pass:
 654 executed, 654 passed, 0 refused, on Linux, Windows and macOS.
 
 ## 9. What the CI said
@@ -265,9 +265,9 @@ this phase is **`53097860631`** — `ubuntu-latest` `#164423821388`, `windows-la
 `macos-latest` `#164423821131` — each reporting `picked=654 executed=654 passed=654 failed=0 skipped=0
 refused=0`, with `load`, `check`, `lint`, both `run`s, the byte-identity `diff` and `build` green. What each step proves for this phase:
 
-- `load` — `nexus.wire` is a member of `workspace.blood` (13 members: core, engine, http, transport,
+- `load` — `bloodflow.wire` is a member of `workspace.blood` (13 members: core, engine, http, transport,
   storage, pipeline, runtime, session, app, conformance, audit, net, wire) with caps `[.Net]` and one
-  dependency, `nexus.net`.
+  dependency, `bloodflow.net`.
 - `check` — types, ownership and linearity: every `ResponseStream` is consumed exactly once on every
   path, in the library *and* in the tests.
 - `lint` — no warnings; the four the first runs found (`clone_in_loop`, `needless_clone`,
@@ -298,7 +298,7 @@ Run 8 is the green one.
 This is **not a full HTTP/1.1 implementation**, and it is not an HTTP client. It parses and streams
 *responses*; it sends nothing, and it has no opinion about what a request was. Concretely, unsupported:
 
-- **TLS / HTTPS.** No `nexus.tls`, no `https://`, no certificate anything. 2.33's blocker stands; this
+- **TLS / HTTPS.** No `bloodflow.tls`, no `https://`, no certificate anything. 2.33's blocker stands; this
   layer is plaintext-only and says so. It also does not weaken the 2.33 conclusion: the TLS findings
   are untouched.
 - **HTTP/2 and HTTP/3.** Refused, because their version tokens are not `HTTP/1.x`. No ALPN, no
@@ -306,7 +306,7 @@ This is **not a full HTTP/1.1 implementation**, and it is not an HTTP client. It
 - **HTTP/0.9.** A bare body with no status line is not a version of this layer; it parses as a
   malformed status line, not as a body.
 - **The request side.** No request line, no request headers, no `Host`, no methods, no bodies sent.
-  `nexus.http` and `nexus.transport` still hold the request contract; this layer sits under them.
+  `bloodflow.http` and `bloodflow.transport` still hold the request contract; this layer sits under them.
 - **Content codings.** `Content-Encoding: gzip` and friends are *not* decoded and not refused — the
   body is delivered exactly as the peer framed it, and decompression is a later layer's business.
   Transfer codings other than `chunked` *are* refused, because they change how bytes are framed.
@@ -334,9 +334,9 @@ This is **not a full HTTP/1.1 implementation**, and it is not an HTTP client. It
 
 ## 11. What changed in the workspace
 
-- **New member** `nexus/wire` (listed in `workspace.blood`, 13 members now):
+- **New member** `bloodflow/wire` (listed in `workspace.blood`, 13 members now):
   - `package.blood` — the §-by-§ scope, the non-goals, `caps: [.Net]`, `test_caps: [.Net]`, dep
-    `nexus.net`.
+    `bloodflow.net`.
   - `src/error.blood` — `WirePhase` (7 phases), `WireError` (14 variants), `category`/`phase`/`detail`/
     `text`.
   - `src/head.blood` — `Version`, `Status`, `Header`, `Headers`, `Framing`, `Head`, `Limits`,
@@ -345,7 +345,7 @@ This is **not a full HTTP/1.1 implementation**, and it is not an HTTP client. It
     `close`, `received`, `expected`, `framing`) and the nine-phase body machine.
   - `src/sink.blood` — `BodySink` (+ `Absent`), `drive`, `Streamed`, `BodySinkControl` (+ `Collect`).
   - `src/head_tests.blood`, `src/stream_tests.blood` — the 39 tests of §8.
-- **Unchanged:** `nexus.net` (not one byte), every earlier member, the workflow, the toolchain pin, and
+- **Unchanged:** `bloodflow.net` (not one byte), every earlier member, the workflow, the toolchain pin, and
   the Rust provider — this phase adds no Rust dependency and changes no product behaviour.
 - **Docs:** this file, and one line in [`README.md`](README.md).
 
@@ -353,7 +353,7 @@ This is **not a full HTTP/1.1 implementation**, and it is not an HTTP client. It
 
 ```sh
 cd blood
-blood load .    # 13 members load; nexus.wire among them
+blood load .    # 13 members load; bloodflow.wire among them
 blood check     # types, ownership, linearity
 blood lint      # no warnings
 blood test      # 654 executed, 654 passed, 0 refused
@@ -368,8 +368,8 @@ credentials.
 
 ## 13. The next step this phase makes possible
 
-The pipeline above this layer already has the contract it needs: `nexus.transport.BodyStream` /
-`BodyChunk` / `ChunkResult` describe a chunk sequence, and `nexus.storage.StorageSink` describes a file
+The pipeline above this layer already has the contract it needs: `bloodflow.transport.BodyStream` /
+`BodyChunk` / `ChunkResult` describe a chunk sequence, and `bloodflow.storage.StorageSink` describes a file
 writer's lifecycle. `BodySink` is deliberately the same shape, so the next phase can implement it over
 `StorageSink` and turn a streamed body into a file — with resume, ranges and pause built on top, all of
 which need something this phase does not have: a per-read deadline and a TLS channel. Both are named,

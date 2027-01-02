@@ -47,9 +47,9 @@ record, and the run referenced in this document is the one this branch carries:
 | Type-check | `blood check` | no refusals |
 | Lint | `blood lint` | no errors (advice only) |
 | Tests | `blood test` | 101 tests executed, none failed |
-| Bootstrap | `blood run nexus.app.main` | `provider=none`, `nexus: stopped`, exit 0 |
-| Conformance | `blood run nexus.conformance.main`, twice, `diff -u` | byte-identical runs, 4 steps applied, 6 events, exit 0 |
-| Build | `blood build nexus.app.main` | linked |
+| Bootstrap | `blood run bloodflow.app.main` | `provider=none`, `bloodflow: stopped`, exit 0 |
+| Conformance | `blood run bloodflow.conformance.main`, twice, `diff -u` | byte-identical runs, 4 steps applied, 6 events, exit 0 |
+| Build | `blood build bloodflow.app.main` | linked |
 | Rust workspace | `ci.yml` (unchanged) | not touched by this work |
 
 The Blood job runs as its own workflow, separate from the Rust matrix, and it is not gated on
@@ -77,7 +77,7 @@ tree. The ones that changed the design:
 | `std.text` mutation | `std/text.blood:71` (`push(mut s, x: str)`), `:38` (`with_capacity`), `:79` (`push_byte` requires `b < 128`) | the record builder uses `with_capacity` + `push`; the sanitizer replaces control bytes with `" "` |
 | Environment layers | `std/sys/env.blood:500` (`Env.Fixed(move map)`), `:293` (`EnvMap.set` consumes and returns), `:511` (`Env.Empty`) | configuration tests provide `Env.Empty` / `Env.Fixed` with one override each |
 | Stdio layers | `std/sys/host.blood:169` (`Stdio.eprintln`), `:369` (`SystemStdio`), `Stdio.Capture` + `stderr_text()` as used in `std/sys_host_tests.blood:986` | the sink writes through `Stdio.eprintln`; the sink tests read a captured stream |
-| Clock layers | `std/sys_time_tests.blood:4` (`provide { std.sys.Clock.Live }`), `std/time_tests.blood:78` (`Clock.Fixed`) | `nexus.app.main` provides `Clock.Live`; the conformance program and every test provide `Clock.Fixed`, so records stamp `ts=0` |
+| Clock layers | `std/sys_time_tests.blood:4` (`provide { std.sys.Clock.Live }`), `std/time_tests.blood:78` (`Clock.Fixed`) | `bloodflow.app.main` provides `Clock.Live`; the conformance program and every test provide `Clock.Fixed`, so records stamp `ts=0` |
 | Enum/struct derivation and `Show` | `std/bytes.blood:22` (`@derive(std.Eq, std.Show, Copy)`), `std/uuid.blood:187` (`impl std.Show for std.Uuid`) | `TaskId`/`RequestId` implement `Show` as their canonical text; everything else derives `std.Show` |
 | Service defaults | `std/log.blood:239` (`default std.Log.Null`), `std/sys/host.blood:169` (`default std.sys.SystemStdio`) | `DownloadEngine` defaults to `DownloadEngine.Absent`, so a program without an engine compiles and refuses work instead of pretending |
 
@@ -93,12 +93,12 @@ documents had not written down, and each is now a rule this workspace follows de
 | no `to_owned` on `str` | `.to_owned()` converts a *view*; `str` is already owned | duplicate an owned value with `.clone()` |
 | layer step | a layer body may only bind a parameter, a closed value, or one direct `fn` call without explicit type arguments | the log level and the fixture's mutex construction moved into helper `fn`s |
 | entry authority | only a program root's `main` or a test root may wire host layers (`SystemStdio`, `Clock.Live`, …) | the walkthrough is a library function; each program's `main` wires its hosts |
-| one `entry` per package | a package owns a single entry, and a program root is a member with no incoming `deps` edge | `nexus.session` is the shared library; `nexus.app` and `nexus.conformance` are two root packages that depend on it and on nothing that depends on them |
+| one `entry` per package | a package owns a single entry, and a program root is a member with no incoming `deps` edge | `bloodflow.session` is the shared library; `bloodflow.app` and `bloodflow.conformance` are two root packages that depend on it and on nothing that depends on them |
 | needs vs. provision | a definition may not declare a need *and* satisfy it itself | `run_foundation` opens the sink and calls a second definition that declares `std.Log` |
 | call-site markers | `mut`/`move` are repeated at the call (`run_steps(mut session)`), and a declared `fails` needs `?` at the call it propagates | written at every call site |
 | read parameters | a struct update (`Config { downloads, ..base }`) moves out of a read parameter, and one base cannot feed two updates | duplicate the section (`.clone()`) or build a second base |
-| manifest grants | a grant must sit inside the package's own cap ceiling **and** cover every capability the dependency declares | `nexus.conformance` lists `.Env` only because `nexus.app` reads it; the program itself does not |
-| entry selector | `blood run <selector>` matches declarations, so a package name also matches every function in it | `blood run nexus.app.main`, `blood run nexus.conformance.main` |
+| manifest grants | a grant must sit inside the package's own cap ceiling **and** cover every capability the dependency declares | `bloodflow.conformance` lists `.Env` only because `bloodflow.app` reads it; the program itself does not |
+| entry selector | `blood run <selector>` matches declarations, so a package name also matches every function in it | `blood run bloodflow.app.main`, `blood run bloodflow.conformance.main` |
 | lifecycle order | the provider is initialized while the session is still `Starting`, so `engine_initialized` is published before `application_started` | the session, its tests and the conformance walkthrough all follow that order |
 | test failure | inside a `test` block a `?` needs no `fails` row: it fails the test with that error | tests propagate with `?` and let the runner report the error |
 
@@ -117,16 +117,16 @@ blood load .                      # load the workspace and the release's std-sto
 blood check
 blood lint
 blood test
-blood run nexus.app.main          # expect: provider=none, then a clean stop, exit 0
-blood run nexus.conformance.main  # expect: 4 steps applied, 6 events, exit 0
-blood build nexus.app.main
+blood run bloodflow.app.main          # expect: provider=none, then a clean stop, exit 0
+blood run bloodflow.conformance.main  # expect: 4 steps applied, 6 events, exit 0
+blood build bloodflow.app.main
 ```
 
 The conformance program is deterministic by construction: the clock is `Clock.Fixed` (so every
 `at=<ms>` is `0`), the stamp handed to the session is `0` rather than a clock read, identifiers
 come from a counter, and the provider is the in-memory fixture. Two runs must produce
 byte-identical standard error, which is what the workflow's second run and `diff -u` check. The
-same code path also runs as `blood test` through `nexus/session/src/walkthrough_tests.blood`, so the
+same code path also runs as `blood test` through `bloodflow/session/src/walkthrough_tests.blood`, so the
 suites and the program cannot drift apart.
 
 `blood lint` reports advice, not errors: `unmarked_copy` on `Capabilities`, `IdSource` and
@@ -139,7 +139,7 @@ duplicate identifiers.
 | Deliverable | Status |
 | --- | --- |
 | Workspace and package structure | **verified** — six members, two program roots, `blood check` clean |
-| Compiler/build integration | **verified** — pinned 0.0.28, checksum-verified, `blood build nexus.app.main` links |
+| Compiler/build integration | **verified** — pinned 0.0.28, checksum-verified, `blood build bloodflow.app.main` links |
 | Entry point and lifecycle | **verified** — `provider=none`, clean stop, exit 0 |
 | Core architecture and engine abstraction | **verified** — contract compiled and exercised by 15 conformance tests |
 | Configuration | written, 16 tests (9 defaults/validation, 7 environment), all passing |

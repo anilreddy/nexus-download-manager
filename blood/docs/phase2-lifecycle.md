@@ -31,7 +31,7 @@ Every handler runs the same four steps as Phase 2.18, borrowing rather than rest
    `internal_failure` (`the pause handler was given a command it does not handle`) and the queue is
    returned untouched.
 2. **`DownloadCommand.issues`** (Phase 2.15) — the nil-identifier rule, the missing-download refusal and,
-   for all three commands, `nexus.core.DownloadState.validate_transition`. The transition table is the
+   for all three commands, `bloodflow.core.DownloadState.validate_transition`. The transition table is the
    one table: the messages are its own, and so is the `invalid_state` code.
 3. **`DownloadRecord.invariant_issues`** (Phase 2.17) — the held record must hold together before it is
    transitioned. A lifecycle command can neither create nor repair an invalid record, so this is a guard:
@@ -56,7 +56,7 @@ Every handler runs the same four steps as Phase 2.18, borrowing rather than rest
 | cancel | `failed` | `invalid_state`: `failed is terminal and cannot become cancelled` |
 | any | unknown identifier | `not_found`: `no download with this identifier is in the collection` |
 
-No transition is added, removed or reworded here: the table in `nexus/core/src/download.blood` is the
+No transition is added, removed or reworded here: the table in `bloodflow/core/src/download.blood` is the
 single source, and `DownloadState.can_transition_to` is the only thing that decides.
 
 ## 4. What is preserved, and what is not touched
@@ -77,7 +77,7 @@ roll back because nothing was applied.
 
 ## 5. Tests
 
-`nexus/http/src/lifecycle_tests.blood`, 23 cases:
+`bloodflow/http/src/lifecycle_tests.blood`, 23 cases:
 
 - pausing a downloading download pauses it, and the snapshot reports `paused`;
 - pause refused from `queued`, from `paused` and from `completed`, each with the table's own message and
@@ -118,6 +118,6 @@ No other package was modified, nothing in `main` was touched, and no Rust file w
   it, and because a later phase may add a mutation that bypasses `add`.
 - The `internal_failure` branch after step 4 is likewise unreachable: the collection runs the same table
   the handler already ran. It is reported rather than unwrapped.
-- Nothing outside `nexus.http` calls these handlers, and no wiring decides *when* a pause or cancel is
+- Nothing outside `bloodflow.http` calls these handlers, and no wiring decides *when* a pause or cancel is
   asked for. That ordering belongs to a phase that owns a session, and no such phase exists yet.
 - There is no batch form: one command per call, no transaction spanning commands.

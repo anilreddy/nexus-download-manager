@@ -1,0 +1,51 @@
+/// `bloodflow.transport`: the HTTP transport contract — types, validation and one operation, no sockets.
+///
+/// Phase 2.23. This package sits below the download engine and above nothing: it states what a transport
+/// is asked and what it answers, so a provider can implement it in a later phase without the domain
+/// learning what a socket, a TLS session or a redirect is. It holds no host capability, opens no
+/// connection, resolves no name and reads no clock, so every rule it states is testable off-line and runs
+/// identically on Linux, Windows and macOS.
+///
+/// What is here:
+///
+/// - `HttpMethod` — GET and HEAD, the two methods this contract models, with a strict parser so an
+///   unsupported method is a stated refusal rather than an unrepresentable value;
+/// - `Header` / `Headers` — one header, a validated list of them, and a case-insensitive lookup;
+/// - `StatusCode` — a status code with its validity, class and body rules;
+/// - `TransportRequest` — method, protocol, source URI and headers, validated by the request contract's
+///   own URI rule rather than a second copy of it;
+/// - `TransportResponse` — status, headers, optional content length and optional content type;
+/// - `TransportResult` — a response or a structured failure;
+/// - `HttpTransport` — the service whose one operation is `submit`, with `HttpTransport.Absent` as the
+///   default layer;
+/// - `HttpTransport.Mock` with `MockControl` — a deterministic in-memory transport for tests, in
+///   `src/mock.blood`: it answers only from registered data, records what it was asked, and holds no
+///   capability at all;
+/// - `ResponseCheck` — whether a response is a usable answer for a download, in `src/compat.blood`:
+///   the status policy, the content-length and content-disposition compatibility rules, and the bridge
+///   to `bloodflow.core.Progress` and `bloodflow.http.DownloadMetadata`;
+/// - `HttpFetch` — one engine run over an injected transport, in `src/fetch.blood`: validate the
+///   record's request, submit a `GET`, validate the response, and answer with a `FetchResult`. It
+///   transfers nothing: `Accepted` means the response may be used, never that a download finished.
+/// - `BodyChunk` / `BodyStream` / `ChunkResult` — a response body as a sequence of byte chunks, in
+///   `src/body.blood`: a chunk carries `std.bytes.Bytes` and its position, a stream counts what
+///   arrived with `bloodflow.core.Progress`, and every attempt answers with a typed result whose stream is
+///   unchanged when the attempt was refused. Completion is explicit, not inferred from a byte count.
+/// - `BodySink` with `BodyControl` — the storage-neutral consumer contract, with `BodySink.Absent` as
+///   the default layer and `BodySink.Memory` as a deterministic in-memory sink a test can read back.
+///
+/// What is deliberately **not** here: no TCP, no TLS, no HTTP client, no HTTP server, no DNS, no
+/// redirects, no authentication, no cookies, no proxy, no pooling, no socket reads, no file writes, no
+/// persistent storage, no retry, no worker and no external library. `HttpTransport.Absent` is the
+/// default layer and the only transport any program wires; `HttpTransport.Mock` is test support,
+/// answers only from registered data and performs no I/O — an honest answer or a stated failure, never
+/// a fabricated response.
+Package {
+    name: "bloodflow.transport"
+    caps: []
+    test_caps: []
+    deps: [
+        Dep { name: "bloodflow.core", caps: [] },
+        Dep { name: "bloodflow.http", caps: [] },
+    ]
+}

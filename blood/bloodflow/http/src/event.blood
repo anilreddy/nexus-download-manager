@@ -1,0 +1,199 @@
+/// What changed about a download, as typed data: no bus, no subscriber, no queue, no history.
+namespace bloodflow.http;
+
+/// One meaningful change in a download's life.
+///
+/// The variants are the seven events the domain recognises, each carrying only what it takes to
+/// describe the change:
+///
+/// | Brief | Variant | Fields |
+/// | --- | --- | --- |
+/// | `DownloadCreated` | `Created` | `id` |
+/// | `DownloadStateChanged` | `StateChanged` | `id`, `previous`, `next` |
+/// | `DownloadProgressChanged` | `ProgressChanged` | `id`, `previous`, `next` |
+/// | `DownloadPriorityChanged` | `PriorityChanged` | `id`, `previous`, `next` |
+/// | `DownloadCancelled` | `Cancelled` | `id`, `state` |
+/// | `DownloadFailed` | `Failed` | `id`, `failure` |
+/// | `DownloadCompleted` | `Completed` | `id`, `state` |
+///
+/// Cancellation and completion carry the state they recorded (`cancelled`, `completed`). One word is
+/// the whole reason: an event that named only an identifier could not be checked on its own, and the
+/// brief asks for exactly that check. They are not snapshots and they are not records — the rest of the
+/// download is a lookup away.
+///
+/// There is no timestamp, no sequence number, no clock and no counter. The model has a deterministic
+/// time abstraction nowhere, so an event cannot be ordered in time; a caller that needs an order keeps
+/// its own. That is a limitation, not an oversight: inventing a counter here would have made every
+/// process disagree about what "third" means.
+///
+/// The events live in this package rather than `bloodflow.core` because three of their payloads —
+/// `Progress`, `Priority`, `DownloadFailure` — are declared here or in `bloodflow.http`, and `bloodflow.core`
+/// must not depend on it. They are domain data, not runtime: nothing publishes, dispatches, stores,
+/// replays or observes them.
+@derive(std.Eq, Show)
+pub enum DownloadEvent {
+    Created {
+        id: bloodflow.core.TaskId,
+    },
+    StateChanged {
+        id: bloodflow.core.TaskId,
+        previous: bloodflow.core.DownloadState,
+        next: bloodflow.core.DownloadState,
+    },
+    ProgressChanged {
+        id: bloodflow.core.TaskId,
+        previous: bloodflow.core.Progress,
+        next: bloodflow.core.Progress,
+    },
+    PriorityChanged {
+        id: bloodflow.core.TaskId,
+        previous: Priority,
+        next: Priority,
+    },
+    Cancelled {
+        id: bloodflow.core.TaskId,
+        state: bloodflow.core.DownloadState,
+    },
+    Failed {
+        id: bloodflow.core.TaskId,
+        failure: DownloadFailure,
+    },
+    Completed {
+        id: bloodflow.core.TaskId,
+        state: bloodflow.core.DownloadState,
+    },
+}
+
+/// The download this event is about, whichever variant it is.
+pub fn DownloadEvent.record(e: DownloadEvent) -> bloodflow.core.TaskId {
+    match e {
+        DownloadEvent.Created { id } => id,
+        DownloadEvent.StateChanged { id, .. } => id,
+        DownloadEvent.ProgressChanged { id, .. } => id,
+        DownloadEvent.PriorityChanged { id, .. } => id,
+        DownloadEvent.Cancelled { id, .. } => id,
+        DownloadEvent.Failed { id, .. } => id,
+        DownloadEvent.Completed { id, .. } => id,
+    }
+}
+
+/// The state move in `e`, refused by the lifecycle table rather than by a second rule.
+priv fn DownloadEvent.transition_issue(
+    previous: bloodflow.core.DownloadState,
+    next: bloodflow.core.DownloadState,
+) -> Option<bloodflow.core.EngineError> {
+    try {
+        let _ = bloodflow.core.DownloadState.validate_transition(previous, next)?
+        .None
+    } catch {
+        err => .Some(err),
+    }
+}
+
+/// The first problem with the two measurements, the earlier one first.
+priv fn DownloadEvent.progress_issue(
+    previous: bloodflow.core.Progress,
+    next: bloodflow.core.Progress,
+) -> Option<bloodflow.core.EngineError> {
+    let before = previous.issues()
+    if !before.is_empty() {
+        return .Some(before[0u64].clone())
+    }
+    let after = next.issues()
+    if after.is_empty() {
+        return .None
+    }
+    .Some(after[0u64].clone())
+}
+
+/// The first problem with a failure context, refused by the context's own rules.
+priv fn DownloadEvent.failure_issue(failure: DownloadFailure) -> Option<bloodflow.core.EngineError> {
+    let reported = failure.issues()
+    if reported.is_empty() {
+        return .None
+    }
+    .Some(reported[0u64].clone())
+}
+
+/// The first problem with a recorded state that claims to be `cancelled`.
+priv fn DownloadEvent.cancelled_issue(
+    state: bloodflow.core.DownloadState,
+) -> Option<bloodflow.core.EngineError> {
+    if state is .Cancelled {
+        return .None
+    }
+    .Some(bloodflow.core.EngineError.invalid_argument(
+        "a cancellation event must record that the download is cancelled",
+    ))
+}
+
+/// The first problem with a recorded state that claims to be `completed`.
+priv fn DownloadEvent.completed_issue(
+    state: bloodflow.core.DownloadState,
+) -> Option<bloodflow.core.EngineError> {
+    if state is .Completed {
+        return .None
+    }
+    .Some(bloodflow.core.EngineError.invalid_argument(
+        "a completion event must record that the download completed",
+    ))
+}
+
+/// The variant-specific problem with `e`, or `None`.
+///
+/// Two variants have none: `Created` carries nothing that could be wrong, and a priority is a closed
+/// enum, so an invalid priority is unrepresentable rather than rejectable.
+priv fn DownloadEvent.change_issue(e: DownloadEvent) -> Option<bloodflow.core.EngineError> {
+    match e {
+        DownloadEvent.Created { .. } => .None,
+        DownloadEvent.StateChanged { previous, next, .. } => {
+            DownloadEvent.transition_issue(previous, next)
+        }
+        DownloadEvent.ProgressChanged { previous, next, .. } => {
+            DownloadEvent.progress_issue(previous, next)
+        }
+        DownloadEvent.PriorityChanged { .. } => .None,
+        DownloadEvent.Cancelled { state, .. } => DownloadEvent.cancelled_issue(state),
+        DownloadEvent.Failed { failure, .. } => DownloadEvent.failure_issue(failure),
+        DownloadEvent.Completed { state, .. } => DownloadEvent.completed_issue(state),
+    }
+}
+
+/// Every reason `e` is not a well-formed event, in a stable order: the identifier first, then the
+/// variant's own rule.
+///
+/// The identifier rule is `bloodflow.core.TaskId.is_nil` — the same "no task may use this" the identifier
+/// type already states — so an event with the all-zero identifier is refused rather than pointing at a
+/// download that cannot exist.
+///
+/// The other rules are borrowed, not restated: a state move goes through
+/// `bloodflow.core.DownloadState.validate_transition`, a measurement through `Progress.issues`, a failure
+/// through `DownloadFailure.issues`. Only the two recorded-state rules are new here, and each is one
+/// comparison of a closed enum.
+pub fn DownloadEvent.issues(e: DownloadEvent) -> Vec<bloodflow.core.EngineError> {
+    let issues: Vec<bloodflow.core.EngineError> = Vec.new()
+    let id = DownloadEvent.record(e)
+    if bloodflow.core.TaskId.is_nil(id) {
+        let anonymous = bloodflow.core.EngineError.invalid_argument(
+            "a download event needs a task identifier that is not nil",
+        )
+        issues.push(anonymous)
+    }
+    match DownloadEvent.change_issue(e) {
+        .Some(issue) => {
+            issues.push(issue)
+            issues
+        }
+        .None => issues,
+    }
+}
+
+/// Refuses `e` with its first issue.
+pub fn DownloadEvent.validate(e: DownloadEvent) fails { bloodflow.core.EngineError } {
+    let issues = DownloadEvent.issues(e)
+    if issues.is_empty() {
+        return
+    }
+    let first: bloodflow.core.EngineError = issues[0u64].clone()
+    fail first
+}

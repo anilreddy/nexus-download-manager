@@ -5,7 +5,7 @@ response in bounded pieces through a `BodySink` service. This phase answers the 
 left open: **what does a sink do when the bytes have to land on a filesystem** — on Linux, Windows and
 macOS — without weakening the storage contract it implements?
 
-The answer is a fourteenth workspace member, `nexus.disk`: 8 files, 2280 lines, 52 tests, no mock file
+The answer is a fourteenth workspace member, `bloodflow.disk`: 8 files, 2280 lines, 52 tests, no mock file
 operations anywhere in it. Every byte written by a test went through a real descriptor to a real file in
 a real temporary directory, and every byte read back came off the disk.
 
@@ -21,7 +21,7 @@ standard library the release ships, not against memory:
   `std.sys.io`/`io_of` — the failure vocabulary the mapping in §6 consumes;
 - `std.os.SyncMode { Ordered, Stable }` and `std.os.Fd` (linear);
 - `std.path` — `host_flavor`, `join_in`, `is_under_in`, `normalize_in`, `parent_in`, `file_name_in`;
-- the merged storage contract in `nexus.storage`: `StorageSink` with exactly `open`, `write`,
+- the merged storage contract in `bloodflow.storage`: `StorageSink` with exactly `open`, `write`,
   `finalize`, `abort`, the six lifecycle states and `StorageResult`/`StorageOutcome`.
 
 The capability audit's blocker **B7** was "`Fs.sync` with an explicit `SyncMode` is not demonstrated at
@@ -30,7 +30,7 @@ returns the post-flush size, which every finalizing test on all three runners co
 bytes it wrote. B7 is closed by use, not by reading a signature.
 
 The in-memory backend (`StorageSink.Memory`, its 30-odd tests) is untouched. The contract gained no
-variant, no parameter and no outcome; `nexus.disk` is the second implementation of the port, and the
+variant, no parameter and no outcome; `bloodflow.disk` is the second implementation of the port, and the
 same caller code works against both.
 
 ## 2. The port, unchanged: four operations
@@ -61,7 +61,7 @@ repairs:
 - the joined path is then normalised *in the host's own flavour* and must still sit under the base
   directory — a second, independent check on the same question, so a future edit to the lexical rules
   cannot silently open a hole;
-- the staging path is `<leaf>.nexus-part`, always a sibling of the destination: a rename between two
+- the staging path is `<leaf>.bloodflow-part`, always a sibling of the destination: a rename between two
   entries of one directory can never cross a filesystem, so publishing cannot degrade into a copy.
 
 A remote file name therefore cannot escape the download directory, and the tests assert that with five
@@ -73,7 +73,7 @@ The directory itself is never created: a destination under a missing parent is r
 
 ## 4. The staging file, and the publish that is one rename
 
-A download never writes to its published name. It writes to `<leaf>.nexus-part` and is renamed onto the
+A download never writes to its published name. It writes to `<leaf>.bloodflow-part` and is renamed onto the
 destination as the very last step — POSIX `renameat`, Windows `MoveFileExW` with
 `MOVEFILE_REPLACE_EXISTING`. Consequences, all of them tested:
 
@@ -146,7 +146,7 @@ exactly their own body, because Blood forbids returning one (`linear_not_consume
 functions wrap them. A test that runs fifty open/write/abort cycles and then lists the directory proves
 that this leaves no file, no staging file and no open record behind.
 
-## 9. Tests: 52 in `nexus.disk`, none of them a mock
+## 9. Tests: 52 in `bloodflow.disk`, none of them a mock
 
 - `path_tests.blood` (12) — the path rule as pure text: the resolved shape including the staging
   sibling, thirteen refused names, six accepted ones, `stays_inside` including `..` and self, staging
@@ -203,9 +203,9 @@ Stated rather than implied:
 
 ## 12. What changed in the workspace
 
-`blood/workspace.blood` lists a fourteenth member, `nexus/disk`, with `caps: [.Fs]`,
-`test_caps: [.Env, .Fs]` and dependencies `nexus.core`, `nexus.http`, `nexus.storage`,
-`nexus.transport` — no `nexus.net` and no `std.os.Libc`, so the package cannot reach a socket or a raw
+`blood/workspace.blood` lists a fourteenth member, `bloodflow/disk`, with `caps: [.Fs]`,
+`test_caps: [.Env, .Fs]` and dependencies `bloodflow.core`, `bloodflow.http`, `bloodflow.storage`,
+`bloodflow.transport` — no `bloodflow.net` and no `std.os.Libc`, so the package cannot reach a socket or a raw
 syscall, and the dependency direction is unchanged: storage knows nothing about disk, disk knows the
 contract.
 

@@ -12,8 +12,8 @@
 ## Executed baseline
 
 - Baseline commit: `d87da37816ef82ca008f119e5a74776eea1df58c`
-- CI run: [52710885853](https://github.com/anilreddy/nexus-download-manager/actions/runs/52710885853)
-- Linux job: [163132532741](https://github.com/anilreddy/nexus-download-manager/actions/runs/52710885853/job/163132532741)
+- CI run: [52710885853](https://github.com/anilreddy/BloodFlow/actions/runs/52710885853)
+- Linux job: [163132532741](https://github.com/anilreddy/BloodFlow/actions/runs/52710885853/job/163132532741)
 - Runner label/toolchain: GitHub-hosted Ubuntu 24.04, Rust 1.100.0
 - Benchmark command in workflow: `cargo test -p nexus-http --test benchmarks -- --nocapture`
 - Fixture: local Tokio HTTP server on `127.0.0.1`, deterministic bytes, 8 MiB response, temporary output directory and in-memory SQLite

@@ -1,0 +1,63 @@
+/// Which HTTP method a transport request asks for: GET and HEAD, and nothing else.
+namespace bloodflow.transport;
+
+/// The two methods this contract models.
+///
+/// The set is closed, so an unusable method cannot be written down: there is no fourth value to
+/// validate away. That is also why [[HttpMethod.parse]] exists — a caller holding text (a configuration
+/// file, a log line, a test) needs a total answer, and `None` is that answer for anything this contract
+/// does not model. Nothing is guessed at, downcased or trimmed: HTTP spells these methods in upper
+/// case, and `"GET"` and `"HEAD"` are the whole accepted vocabulary.
+///
+/// Both methods are **bodyless**. GET and HEAD carry no request body, so `TransportRequest` has no body
+/// field: a later phase that models a method with a body adds the field together with the method,
+/// rather than shipping an always-empty optional that no operation may fill.
+@derive(std.Eq, std.Ord, Copy, Show)
+pub enum HttpMethod {
+    Get,
+    Head,
+}
+
+/// Stable snake_case text used in diagnostics.
+///
+/// The wire spelling is [[HttpMethod.as_http_str]]; this is the lower-case form the rest of the
+/// workspace uses for codes inside messages.
+pub fn HttpMethod.as_str(m: HttpMethod) -> str {
+    match m {
+        .Get => "get",
+        .Head => "head",
+    }
+}
+
+/// The method as HTTP spells it, upper case.
+pub fn HttpMethod.as_http_str(m: HttpMethod) -> str {
+    match m {
+        .Get => "GET",
+        .Head => "HEAD",
+    }
+}
+
+/// The method `text` names, or `None` when this contract does not model it.
+///
+/// Total and exact: the comparison is case-sensitive, so `"get"`, `"Post"` and `" POST"` are all
+/// refused. A parser that trimmed or upcased would accept a request the wire would refuse.
+pub fn HttpMethod.parse(text: str) -> Option<HttpMethod> {
+    if text == "GET" {
+        return .Some(.Get)
+    }
+    if text == "HEAD" {
+        return .Some(.Head)
+    }
+    .None
+}
+
+/// The refusal a caller reports for a method this contract does not model.
+///
+/// The error is `invalid_argument` and not retryable — repeating an unsupported method cannot make it
+/// supported — and it names the text it refused, so a diagnostic says what was attempted. Nothing here
+/// executes anything: it is the same structured error type every other refusal in the workspace uses.
+pub fn HttpMethod.unsupported(text: str) -> bloodflow.core.EngineError {
+    bloodflow.core.EngineError.invalid_argument(
+        "the HTTP method ${text} is not supported; this contract models GET and HEAD",
+    )
+}

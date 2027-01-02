@@ -23,11 +23,11 @@ file itself.
 
 The layout, the sections, the row model, the honesty rules about unmeasured numbers, and the engine are
 unchanged. `git diff --stat` for this phase touches `theme.blood`, `token.blood`, `row.blood`,
-`metric.blood`, their tests, and one function in `nexus.desktop`.
+`metric.blood`, their tests, and one function in `bloodflow.desktop`.
 
 ## 2. The palette
 
-Every value lives in `nexus/ui/src/theme.blood`. A component asks for a **role**, never a hex value, so
+Every value lives in `bloodflow/ui/src/theme.blood`. A component asks for a **role**, never a hex value, so
 these are the only 34 colours in the application.
 
 | Role | Light | Dark | Job |

@@ -1,0 +1,107 @@
+/// The status of an HTTP response: a code, its class, and whether a body may follow it.
+namespace bloodflow.transport;
+
+/// An HTTP status code.
+///
+/// A code is a number in `100..=599`; anything else is not a status code, and [[StatusCode.issues]]
+/// says so instead of clamping it. The type is deliberately not a closed enum: HTTP extensions register
+/// codes outside the ones this workspace has heard of, and a transport must be able to report `418` or
+/// `599` without a code change — while still refusing `0`, `99`, `600` and anything else that is not a
+/// code.
+///
+/// Nothing here reads a response, a socket or a clock: the value is what a caller or a transport
+/// states.
+@derive(std.Eq, Copy, Show)
+pub struct StatusCode {
+    pub code: u64,
+}
+
+/// The lowest code HTTP defines.
+pub const MIN_STATUS_CODE: u64 = 100;
+
+/// The highest code HTTP defines.
+pub const MAX_STATUS_CODE: u64 = 599;
+
+/// The status `code` states, whatever it is; [[StatusCode.issues]] is what refuses an impossible one.
+pub fn StatusCode.of(code: u64) -> StatusCode {
+    StatusCode { code: code }
+}
+
+/// The status `200 OK`, the code a successful GET answers with.
+pub fn StatusCode.ok() -> StatusCode {
+    StatusCode { code: 200u64 }
+}
+
+/// Every reason `s` is not a status code, in a stable order — which is one rule, since a code is a
+/// number and numbers are ordered.
+pub fn StatusCode.issues(s: StatusCode) -> Vec<bloodflow.core.EngineError> {
+    let issues: Vec<bloodflow.core.EngineError> = Vec.new()
+    if s.code < MIN_STATUS_CODE || s.code > MAX_STATUS_CODE {
+        issues.push(bloodflow.core.EngineError.invalid_argument(
+            "the HTTP status code ${s.code} is not a status code: it must be 100..=599",
+        ))
+    }
+    issues
+}
+
+/// Refuses `s` with its first issue.
+pub fn StatusCode.validate(s: StatusCode) fails { bloodflow.core.EngineError } {
+    let issues = StatusCode.issues(s)
+    if issues.is_empty() {
+        return
+    }
+    let first: bloodflow.core.EngineError = issues[0u64].clone()
+    fail first
+}
+
+/// Stable snake_case text for the class of `s`: informational, success, redirect, client error, server
+/// error, or `unknown` for a code outside `100..=599`.
+///
+/// The class is read off the first digit, which is how HTTP defines it.
+pub fn StatusCode.class_str(s: StatusCode) -> str {
+    if s.code < MIN_STATUS_CODE || s.code > MAX_STATUS_CODE {
+        return "unknown"
+    }
+    let hundreds: u64 = s.code - (s.code % 100u64)
+    if hundreds == 100u64 {
+        return "informational"
+    }
+    if hundreds == 200u64 {
+        return "success"
+    }
+    if hundreds == 300u64 {
+        return "redirect"
+    }
+    if hundreds == 400u64 {
+        return "client_error"
+    }
+    if hundreds == 500u64 {
+        return "server_error"
+    }
+    "unknown"
+}
+
+/// Whether `s` is a 2xx status.
+pub fn StatusCode.is_success(s: StatusCode) -> bool {
+    s.class_str() == "success"
+}
+
+/// Whether `s` is a 1xx status.
+pub fn StatusCode.is_informational(s: StatusCode) -> bool {
+    s.class_str() == "informational"
+}
+
+/// Whether a response with status `s` may carry a body.
+///
+/// `false` for `1xx`, `204 No Content` and `304 Not Modified` — the three cases HTTP states a body must
+/// not follow. A `HEAD` response is handled by the request, not here: the status of a HEAD response
+/// describes the entity a GET would return, so its length may be stated even though no body follows.
+pub fn StatusCode.allows_body(s: StatusCode) -> bool {
+    if s.is_informational() {
+        return false
+    }
+    if s.code == 204u64 || s.code == 304u64 {
+        return false
+    }
+    true
+}

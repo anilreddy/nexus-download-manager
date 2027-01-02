@@ -17,7 +17,7 @@ what Phase 2.8 actually shipped.
 | Queue order | `DownloadCollection.ordered(c)` | unchanged: the insertion order of Phase 2.6 |
 | Priority view | `DownloadCollection.priority_ordered(c)` | new: `High`, `Normal`, `Low`, stable inside a level |
 | Positions | `DownloadCollection.position_of(c, id)` | unchanged, and unaffected by the view |
-| Levels | `nexus.http.Priority` | unchanged three-level enum from Phase 2.7 |
+| Levels | `bloodflow.http.Priority` | unchanged three-level enum from Phase 2.7 |
 
 There is no second collection, no sorted copy stored anywhere, no "priority cursor" and no cached
 view: the operation allocates a vector, fills it, and returns it.
@@ -54,7 +54,7 @@ flight. This phase answers a question and stops there.
 
 ## 4. Tests
 
-`nexus/http/src/priority_order_tests.blood`, 11 cases:
+`bloodflow/http/src/priority_order_tests.blood`, 11 cases:
 
 - an empty collection yields an empty view;
 - `High` before `Normal` before `Low`;

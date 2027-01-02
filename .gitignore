@@ -2,7 +2,10 @@
 /target/
 **/*.rs.bk
 
-# Local application data and configuration
+# Local application data and configuration: the BloodFlow name, and the name the
+# archived application used for the same directory.
+/.BloodFlow/
+/.bloodflow/
 /.nexus/
 *.db
 *.db-shm
@@ -19,5 +22,5 @@ Thumbs.db
 /artifacts/
 /browser-extensions/dist/
 
-# Rendered frames: build output of `nexus.plates`, published as CI artifacts, never committed
+# Rendered frames: build output of `bloodflow.plates`, published as CI artifacts, never committed
 /blood/dist/

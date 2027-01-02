@@ -1,0 +1,64 @@
+/// The identity tokens, anchored to the palette: each brand value must equal the system role it stands
+/// for, in the appearance where that role carries it. A brand that drifts from the palette fails here.
+namespace bloodflow.ui;
+
+test "the four identity tokens are the four documented values" {
+    assert Color.hex_text(Brand.blood_red()) == "#D92D3E"
+    assert Color.hex_text(Brand.deep_crimson()) == "#A91F35"
+    assert Color.hex_text(Brand.bright_red()) == "#F04452"
+    assert Color.hex_text(Brand.soft_red()) == "#FCEBED"
+}
+
+test "the accent and its pressed step are the same value in both appearances" {
+    let light: Theme = Theme.light()
+    let dark: Theme = Theme.dark()
+    assert Brand.blood_red() == Theme.role(light, Role.Accent)
+    assert Brand.blood_red() == Theme.role(dark, Role.Accent)
+    assert Brand.deep_crimson() == Theme.role(light, Role.AccentPressed)
+    assert Brand.deep_crimson() == Theme.role(dark, Role.AccentPressed)
+}
+
+test "the bright red is the dark appearance's focus ring, and the soft red is the light tint" {
+    let light: Theme = Theme.light()
+    let dark: Theme = Theme.dark()
+    assert Brand.bright_red() == Theme.role(dark, Role.Focus)
+    assert Brand.soft_red() == Theme.role(light, Role.AccentTint)
+}
+
+test "the identity resolves through the palette in both appearances" {
+    let light: Identity = Brand.identity(Theme.light())
+    let dark: Identity = Brand.identity(Theme.dark())
+    assert light.blood_red == dark.blood_red
+    assert light.deep_crimson == dark.deep_crimson
+    assert light.soft_red == Brand.soft_red()
+    assert dark.bright_red == Brand.bright_red()
+    assert light.blood_red == Brand.blood_red()
+}
+
+test "the ledger names every token, with its hex and its measured contrast" {
+    let light: Vec<str> = Brand.ledger(Theme.light())
+    assert light.len() == 4u64
+    assert light[0].starts_with("blood_red #D92D3E ")
+    assert light[1].starts_with("deep_crimson #A91F35 ")
+    assert light[2].starts_with("bright_red #F04452 ")
+    assert light[3].starts_with("soft_red #FCEBED ")
+    let dark: Vec<str> = Brand.ledger(Theme.dark())
+    assert dark.len() == 4u64
+    assert dark[0] != light[0]
+}
+
+test "the requested secondary text value is a quiet mark, not body text, and the palette says so" {
+    let light: Theme = Theme.light()
+    let requested: Color = Color.rgb(133u8, 133u8, 143u8)
+    // The brand sheet's secondary text is the palette's tertiary role in the light appearance.
+    assert requested == Theme.role(light, Role.TextTertiary)
+    // It clears the floor for a mark and not the floor for body text on white. That is why body text
+    // does not use it, and the number is asserted rather than described.
+    let on_surface: u64 = Color.contrast_permille(requested, light.surface)
+    assert on_surface >= MARK_CONTRAST_FLOOR
+    assert on_surface < TEXT_CONTRAST_FLOOR
+    // The dark appearance's surface is dark enough for the same value to clear the body-text floor.
+    let dark: Theme = Theme.dark()
+    assert Color.contrast_permille(requested, dark.surface) >= TEXT_CONTRAST_FLOOR
+    assert requested == Theme.role(dark, Role.TextTertiary)
+}

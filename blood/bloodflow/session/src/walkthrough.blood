@@ -1,0 +1,125 @@
+/// A deterministic, end-to-end walkthrough of the foundation.
+namespace bloodflow.session;
+
+/// The same lifecycle as `main`, driven with the fixture provider instead of no provider.
+///
+/// `bloodflow.conformance` wires the hosts and calls this, and `conformance_tests` runs it under a
+/// captured sink. It needs no network, no filesystem, no environment and no wall clock — the
+/// stamp is fixed at `0` and identifiers come from a counter — so the same command prints the
+/// same events on every machine. That is what makes it usable as evidence that the foundation
+/// works, before the HTTP engine exists.
+pub fn run_conformance() -> u8 needs {
+    std.Log,
+    std.sys.Stdio,
+    bloodflow.engine.DownloadEngine,
+    bloodflow.engine.MemoryControl,
+} {
+    let config = bloodflow.core.Config.default()
+    walk_through(config, 0u64)
+}
+
+/// The walkthrough itself, against the fixture the root supplied.
+fn walk_through(config: bloodflow.core.Config, at_ms: u64) -> u8 needs {
+    std.Log,
+    std.sys.Stdio,
+    bloodflow.engine.DownloadEngine,
+    bloodflow.engine.MemoryControl,
+} {
+    let started: Option<Session> = try {
+        .Some(Session.begin(config, at_ms)?)
+    } catch {
+        e => {
+            report_startup(e)
+            .None
+        }
+    }
+    let .Some(session) = started else { return EXIT_STARTUP }
+
+    let code: u8 = {
+        let provider: Option<bloodflow.core.ProviderInfo> = try {
+            .Some(session.init_engine()?)
+        } catch {
+            e => {
+                report_startup(e)
+                .None
+            }
+        }
+        session.ready()
+        if provider is .Some(info) {
+            report_provider(info)
+            run_steps(mut session)
+        } else {
+            session.stop()
+            EXIT_STARTUP
+        }
+    }
+    code
+}
+
+/// Registers, starts, advances and completes one fixture download, then stops the session.
+fn run_steps(mut session: Session) -> u8 needs {
+    std.Log,
+    std.sys.Stdio,
+    bloodflow.engine.DownloadEngine,
+    bloodflow.engine.MemoryControl,
+} {
+    let registration = session.open_download(
+        .Http,
+        "http://fixture.invalid/bloodflow-phase1.bin",
+        "fixtures/downloads",
+        .Some(1_024u64),
+    )
+    let task_id: bloodflow.core.TaskId = registration.task_id
+    let created: bool = report_step("create", registration.answer)
+    let started: bool = report_step("start", session.start_download(task_id))
+    let halfway: bool = report_step("progress", bloodflow.engine.MemoryControl.advance(task_id, 512u64))
+
+    let refreshed: Option<bloodflow.core.TaskSnapshot> = try {
+        .Some(session.refresh(task_id)?)
+    } catch {
+        e => {
+            report_engine(e)
+            .None
+        }
+    }
+    if refreshed is .None {
+        let _ = session.stop_with_engine()
+        report_events(mut session)
+        return EXIT_STARTUP
+    }
+
+    let finished: bool = report_step("complete", bloodflow.engine.MemoryControl.advance(task_id, 512u64))
+    let report = session.stop_with_engine()
+    std.sys.Stdio.eprintln("shutdown settleable=${report.len()} accepting=${report.stopped_accepting}")
+    report_events(mut session)
+
+    if created && started && halfway && finished {
+        EXIT_OK
+    } else {
+        EXIT_STARTUP
+    }
+}
+
+/// Prints one command step and whether the provider accepted it.
+fn report_step(label: str, answer: bloodflow.engine.CommandResult) -> bool needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("step=$label ${answer.describe()}")
+    answer.is_accepted()
+}
+
+/// Prints the provider identity and the capabilities it advertises.
+fn report_provider(info: bloodflow.core.ProviderInfo) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(
+        "provider=${info.describe()} http=${info.capabilities.http} https=${info.capabilities.https} production_tls=${info.capabilities.production_tls}",
+    )
+}
+
+/// Prints every queued event and the bus counters.
+fn report_events(mut session: Session) needs { std.sys.Stdio } {
+    let events = session.drain_events()
+    std.sys.Stdio.eprintln(
+        "events=${events.len()} dropped=${session.dropped_events()} coalesced=${session.coalesced_events()}",
+    )
+    for event in events {
+        std.sys.Stdio.eprintln("event ${event.describe()}")
+    }
+}

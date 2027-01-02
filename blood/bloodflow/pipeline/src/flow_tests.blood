@@ -1,0 +1,570 @@
+/// The simulated download pipeline, end to end: a record, one exchange, a body and a destination.
+///
+/// Every test here runs the real pipeline over the deterministic mock transport and an in-memory
+/// storage backend. Nothing reaches a network, resolves a name, opens a file or reads a clock: the
+/// transport layer answers only from registered data, and the storage layer keeps bytes in memory for
+/// the length of one `provide` scope.
+///
+/// The groups are named in the titles so a failure says which part broke: a completed run, the body and
+/// its accounting, the response rules, the transport, the destination, the storage failures, the body
+/// rules, and the determinism of repeated runs.
+namespace bloodflow.pipeline;
+
+/// The HTTPS source every pipeline test downloads from.
+fn https_source() -> str {
+    "https://mirror.example.org/bloodflow/download-3.bin"
+}
+
+/// The plain-HTTP source the transport test downloads from.
+fn http_source() -> str {
+    "http://mirror.example.org/bloodflow/download-3.bin"
+}
+
+/// The identifier the pipeline fixture records carry.
+fn pipeline_task() -> bloodflow.core.TaskId {
+    bloodflow.core.TaskId.from_uuid(std.Uuid.v7_from(7u64, 0u64, 7u64))
+}
+
+/// A record for `name` over `protocol` from `uri`, expecting `expected` bytes when stated.
+fn record_via(
+    move name: str,
+    protocol: bloodflow.core.Protocol,
+    move uri: str,
+    expected: Option<u64>,
+) -> bloodflow.http.DownloadRecord {
+    bloodflow.http.DownloadRecord.initial(bloodflow.http.DownloadMetadata {
+        task_id: pipeline_task(),
+        display_name: name.clone(),
+        request: bloodflow.http.HttpRequest {
+            protocol: protocol,
+            source_uri: uri,
+            destination: bloodflow.http.Destination {
+                directory: "downloads",
+                filename: .Some(name.clone()),
+            },
+            expected_length: expected,
+        },
+        content_type: .None,
+        suggested_filename: .None,
+    })
+}
+
+/// A record for `name` over HTTPS, expecting `expected` bytes when a test states them.
+fn https_record(move name: str, expected: Option<u64>) -> bloodflow.http.DownloadRecord {
+    record_via(name, .Https, https_source(), expected)
+}
+
+/// A record for `name` over plain HTTP, expecting `expected` bytes when a test states them.
+fn http_record(move name: str, expected: Option<u64>) -> bloodflow.http.DownloadRecord {
+    record_via(name, .Http, http_source(), expected)
+}
+
+/// A record whose request is unusable, so the run must refuse before anything is opened.
+fn broken_record() -> bloodflow.http.DownloadRecord {
+    bloodflow.http.DownloadRecord.initial(bloodflow.http.DownloadMetadata {
+        task_id: pipeline_task(),
+        display_name: "download-3.bin",
+        request: bloodflow.http.HttpRequest {
+            protocol: .Https,
+            source_uri: "",
+            destination: bloodflow.http.Destination {
+                directory: "downloads",
+                filename: .Some("download-3.bin"),
+            },
+            expected_length: .None,
+        },
+        content_type: .None,
+        suggested_filename: .None,
+    })
+}
+
+/// One chunk at `sequence` carrying exactly `text`.
+fn pipeline_chunk(sequence: u64, move text: str) -> bloodflow.transport.BodyChunk {
+    let data: std.bytes.Bytes = std.bytes.Bytes.new()
+    std.bytes.Bytes.push_str(mut data, text)
+    bloodflow.transport.BodyChunk.of(sequence, data)
+}
+
+/// A body of one chunk carrying `text`.
+fn single_chunk(move text: str) -> Vec<bloodflow.transport.BodyChunk> {
+    let chunks: Vec<bloodflow.transport.BodyChunk> = Vec.new()
+    chunks.push(pipeline_chunk(0u64, text))
+    chunks
+}
+
+/// A body of two chunks, `one` then `two`, numbered from zero.
+fn two_chunks(move one: str, move two: str) -> Vec<bloodflow.transport.BodyChunk> {
+    let chunks: Vec<bloodflow.transport.BodyChunk> = Vec.new()
+    chunks.push(pipeline_chunk(0u64, one))
+    chunks.push(pipeline_chunk(1u64, two))
+    chunks
+}
+
+/// A body carrying no chunk at all.
+fn no_chunks() -> Vec<bloodflow.transport.BodyChunk> {
+    let chunks: Vec<bloodflow.transport.BodyChunk> = Vec.new()
+    chunks
+}
+
+/// A response with `code` and `length`, carrying the octet-stream media type.
+fn pipeline_answer(code: u64, length: Option<u64>) -> bloodflow.transport.TransportResponse {
+    bloodflow.transport.TransportResponse {
+        status: bloodflow.transport.StatusCode.of(code),
+        headers: bloodflow.transport.Headers.empty(),
+        content_length: length,
+        content_type: .Some("application/octet-stream"),
+    }
+}
+
+/// The mock key of the HTTPS fixture source: one `GET`.
+fn https_key() -> bloodflow.transport.TransportRequest {
+    bloodflow.transport.TransportRequest.of(.Get, .Https, https_source())
+}
+
+/// The mock key of the plain-HTTP fixture source: one `GET`.
+fn http_key() -> bloodflow.transport.TransportRequest {
+    bloodflow.transport.TransportRequest.of(.Get, .Http, http_source())
+}
+
+/// One run over `record` and `chunks` under `policy`, with the default engine configuration.
+fn run_with(
+    record: bloodflow.http.DownloadRecord,
+    chunks: Vec<bloodflow.transport.BodyChunk>,
+    policy: bloodflow.storage.OverwritePolicy,
+) -> PipelineResult needs { bloodflow.transport.HttpTransport, bloodflow.storage.StorageSink } {
+    DownloadPipeline.run(record, chunks, policy, bloodflow.transport.FetchConfig.default())
+}
+
+/// One run over `record` and `chunks`, refusing to replace an existing destination.
+fn run_record(
+    record: bloodflow.http.DownloadRecord,
+    chunks: Vec<bloodflow.transport.BodyChunk>,
+) -> PipelineResult needs { bloodflow.transport.HttpTransport, bloodflow.storage.StorageSink } {
+    run_with(record, chunks, .Refuse)
+}
+
+test "a successful HTTPS run stores the body and finalizes the destination" {
+    provide { bloodflow.transport.HttpTransport.Mock, bloodflow.storage.StorageSink.Memory } {
+        let answer = pipeline_answer(200u64, .Some(8u64))
+        bloodflow.transport.MockControl.register_response(https_key(), answer)?
+        let record = https_record("download-3.bin", .Some(8u64))
+        let result = run_record(record, two_chunks("abcd", "efgh"))
+        assert result.outcome is .Completed
+        assert result.outcome.as_str() == "completed"
+        assert result.code == "completed"
+        assert PipelineOutcome.is_completed(result.outcome)
+        assert PipelineResult.is_coherent(result)
+        assert result.error is .None
+        assert result.id == pipeline_task()
+        assert result.progress.received == 8u64
+        assert result.progress.expected is .Some(8u64)
+        assert result.chunks == 2u64
+        assert result.check is .Some(_)
+        assert result.storage is .Some(_)
+        assert bloodflow.transport.MockControl.submission_count() == 1u64
+        assert bloodflow.storage.StorageControl.state() is .Finalized
+        assert bloodflow.storage.StorageControl.chunk_count() == 2u64
+        assert bloodflow.storage.StorageControl.received_bytes() == 8u64
+        let .Some(data) = bloodflow.storage.StorageControl.content() else { assert false }
+        assert std.bytes.eq(data.view_of(), b"abcdefgh")
+    }
+}
+
+test "a successful plain-HTTP run submits one GET and stores the body" {
+    provide { bloodflow.transport.HttpTransport.Mock, bloodflow.storage.StorageSink.Memory } {
+        let answer = pipeline_answer(200u64, .Some(4u64))
+        bloodflow.transport.MockControl.register_response(http_key(), answer)?
+        let result = run_record(http_record("download-3.bin", .Some(4u64)), single_chunk("abcd"))
+        assert result.outcome is .Completed
+        assert PipelineResult.is_coherent(result)
+        assert bloodflow.transport.MockControl.submission_count() == 1u64
+        let .Some(sent) = bloodflow.transport.MockControl.submission_at(0u64) else { assert false }
+        assert sent.method.as_http_str() == "GET"
+        assert sent.protocol.as_str() == "http"
+        assert sent.source_uri == http_source()
+        let .Some(data) = bloodflow.storage.StorageControl.content() else { assert false }
+        assert std.bytes.eq(data.view_of(), b"abcd")
+    }
+}
+
+test "several chunks are stored in the order the body supplied them" {
+    provide { bloodflow.transport.HttpTransport.Mock, bloodflow.storage.StorageSink.Memory } {
+        let answer = pipeline_answer(200u64, .Some(6u64))
+        bloodflow.transport.MockControl.register_response(https_key(), answer)?
+        let chunks: Vec<bloodflow.transport.BodyChunk> = Vec.new()
+        chunks.push(pipeline_chunk(0u64, "ab"))
+        chunks.push(pipeline_chunk(1u64, "cd"))
+        chunks.push(pipeline_chunk(2u64, "ef"))
+        let result = run_record(https_record("download-3.bin", .Some(6u64)), chunks)
+        assert result.outcome is .Completed
+        assert result.chunks == 3u64
+        assert bloodflow.storage.StorageControl.chunk_count() == 3u64
+        let .Some(data) = bloodflow.storage.StorageControl.content() else { assert false }
+        assert std.bytes.eq(data.view_of(), b"abcdef")
+    }
+}
+
+test "the final byte count is the body model's own measurement" {
+    provide { bloodflow.transport.HttpTransport.Mock, bloodflow.storage.StorageSink.Memory } {
+        let answer = pipeline_answer(200u64, .Some(9u64))
+        bloodflow.transport.MockControl.register_response(https_key(), answer)?
+        let chunks: Vec<bloodflow.transport.BodyChunk> = Vec.new()
+        chunks.push(pipeline_chunk(0u64, "abcd"))
+        chunks.push(pipeline_chunk(1u64, "efgh"))
+        chunks.push(pipeline_chunk(2u64, "i"))
+        let result = run_record(https_record("download-3.bin", .Some(9u64)), chunks)
+        assert result.outcome is .Completed
+        assert result.progress.received == 9u64
+        assert result.progress.expected is .Some(9u64)
+        assert bloodflow.storage.StorageControl.received_bytes() == 9u64
+    }
+}
+
+test "a finished run reports a full transfer in permille" {
+    provide { bloodflow.transport.HttpTransport.Mock, bloodflow.storage.StorageSink.Memory } {
+        let answer = pipeline_answer(200u64, .Some(8u64))
+        bloodflow.transport.MockControl.register_response(https_key(), answer)?
+        let record = https_record("download-3.bin", .Some(8u64))
+        let result = run_record(record, two_chunks("abcd", "efgh"))
+        assert result.outcome is .Completed
+        assert bloodflow.core.Progress.can_report_progress(result.progress)
+        let .Some(permille) = bloodflow.core.Progress.permille(result.progress) else { assert false }
+        assert permille == 1_000u64
+    }
+}
+
+test "the stored content is exactly the bytes the chunks carried" {
+    provide { bloodflow.transport.HttpTransport.Mock, bloodflow.storage.StorageSink.Memory } {
+        let answer = pipeline_answer(200u64, .Some(22u64))
+        bloodflow.transport.MockControl.register_response(https_key(), answer)?
+        let chunks = two_chunks("bloodflow-", "download.bin")
+        let result = run_record(https_record("download-3.bin", .Some(22u64)), chunks)
+        assert result.outcome is .Completed
+        let expected: std.bytes.Bytes = std.bytes.Bytes.new()
+        std.bytes.Bytes.push_str(mut expected, "bloodflow-download.bin")
+        let .Some(data) = bloodflow.storage.StorageControl.content() else { assert false }
+        // Ten bytes of the product name and twelve of the file name: the count follows the chunks.
+        assert data.len() == 22u64
+        assert std.bytes.eq(data.view_of(), expected.view_of())
+    }
+}
+
+test "an empty response body is reported as an unstorable transfer" {
+    provide { bloodflow.transport.HttpTransport.Mock, bloodflow.storage.StorageSink.Memory } {
+        let answer = pipeline_answer(200u64, .Some(0u64))
+        bloodflow.transport.MockControl.register_response(https_key(), answer)?
+        let result = run_record(https_record("download-3.bin", .None), no_chunks())
+        assert result.outcome is .EmptyBody
+        assert result.code == "empty_body"
+        assert PipelineResult.is_coherent(result)
+        assert !PipelineOutcome.is_completed(result.outcome)
+        assert result.chunks == 0u64
+        assert result.progress.received == 0u64
+        assert result.progress.expected is .Some(0u64)
+        let .Some(failure) = result.error else { assert false }
+        assert failure.code is .InvalidState
+        assert failure.message.contains("accepted no bytes")
+        assert bloodflow.storage.StorageControl.state() is .Aborted
+        assert bloodflow.storage.StorageControl.content() is .None
+    }
+}
+
+test "an unknown content length completes without inventing a total" {
+    provide { bloodflow.transport.HttpTransport.Mock, bloodflow.storage.StorageSink.Memory } {
+        let answer = pipeline_answer(200u64, .None)
+        bloodflow.transport.MockControl.register_response(https_key(), answer)?
+        let result = run_record(https_record("download-3.bin", .None), single_chunk("abcd"))
+        assert result.outcome is .Completed
+        assert result.progress.received == 4u64
+        assert result.progress.expected is .None
+        assert bloodflow.core.Progress.permille(result.progress) is .None
+        let .Some(data) = bloodflow.storage.StorageControl.content() else { assert false }
+        assert std.bytes.eq(data.view_of(), b"abcd")
+    }
+}
+
+test "a response that states a different length is refused before the body" {
+    provide { bloodflow.transport.HttpTransport.Mock, bloodflow.storage.StorageSink.Memory } {
+        let answer = pipeline_answer(200u64, .Some(12u64))
+        bloodflow.transport.MockControl.register_response(https_key(), answer)?
+        let result = run_record(https_record("download-3.bin", .Some(8u64)), single_chunk("abcd"))
+        assert result.outcome is .InvalidResponse
+        assert result.code == "invalid_response"
+        assert PipelineResult.is_coherent(result)
+        assert result.chunks == 0u64
+        let .Some(failure) = result.error else { assert false }
+        assert failure.code is .SourceChanged
+        assert failure.message.contains("states 12 bytes")
+        assert bloodflow.storage.StorageControl.state() is .Aborted
+        assert bloodflow.storage.StorageControl.content() is .None
+    }
+}
+
+test "a client error response is rejected and invents no error code" {
+    provide { bloodflow.transport.HttpTransport.Mock, bloodflow.storage.StorageSink.Memory } {
+        let answer = pipeline_answer(404u64, .None)
+        bloodflow.transport.MockControl.register_response(https_key(), answer)?
+        let result = run_record(https_record("download-3.bin", .None), single_chunk("abcd"))
+        assert result.outcome is .RejectedResponse
+        assert result.code == "rejected_response"
+        assert PipelineResult.is_coherent(result)
+        assert result.error is .None
+        assert result.chunks == 0u64
+        let .Some(check) = result.check else { assert false }
+        assert check.kind is .ClientError
+        assert check.status.code == 404u64
+        assert result.message.contains("404")
+        assert bloodflow.storage.StorageControl.state() is .Aborted
+        assert bloodflow.storage.StorageControl.content() is .None
+    }
+}
+
+test "a server error response is rejected with the server category" {
+    provide { bloodflow.transport.HttpTransport.Mock, bloodflow.storage.StorageSink.Memory } {
+        let answer = pipeline_answer(503u64, .None)
+        bloodflow.transport.MockControl.register_response(https_key(), answer)?
+        let result = run_record(https_record("download-3.bin", .None), no_chunks())
+        assert result.outcome is .RejectedResponse
+        let .Some(check) = result.check else { assert false }
+        assert check.kind is .ServerError
+        assert check.status.code == 503u64
+        assert result.error is .None
+        assert bloodflow.storage.StorageControl.content() is .None
+    }
+}
+
+test "a transport failure stops the run and abandons the destination" {
+    provide { bloodflow.transport.HttpTransport.Mock, bloodflow.storage.StorageSink.Memory } {
+        bloodflow.transport.MockControl.register_failure(https_key(), dropped_connection())?
+        let result = run_record(https_record("download-3.bin", .Some(8u64)), single_chunk("abcd"))
+        assert result.outcome is .TransportFailed
+        assert result.code == "transport_failed"
+        assert PipelineResult.is_coherent(result)
+        assert result.check is .None
+        assert result.chunks == 0u64
+        let .Some(failure) = result.error else { assert false }
+        assert failure.code is .Network
+        assert failure.message == "the peer dropped the connection"
+        assert bloodflow.transport.MockControl.submission_count() == 1u64
+        assert bloodflow.storage.StorageControl.state() is .Aborted
+        assert bloodflow.storage.StorageControl.content() is .None
+    }
+}
+
+test "an invalid record is refused before a destination is opened" {
+    provide { bloodflow.transport.HttpTransport.Mock, bloodflow.storage.StorageSink.Memory } {
+        let result = run_record(broken_record(), single_chunk("abcd"))
+        assert result.outcome is .InvalidRequest
+        assert result.code == "invalid_request"
+        assert PipelineResult.is_coherent(result)
+        assert result.check is .None
+        assert result.storage is .None
+        let .Some(failure) = result.error else { assert false }
+        assert failure.code is .InvalidArgument
+        assert failure.message == "source URI must not be empty"
+        assert bloodflow.transport.MockControl.submission_count() == 0u64
+        assert bloodflow.storage.StorageControl.state() is .NotOpened
+        assert bloodflow.storage.StorageControl.content() is .None
+    }
+}
+
+test "a destination that holds another download stops the second run" {
+    provide { bloodflow.transport.HttpTransport.Mock, bloodflow.storage.StorageSink.Memory } {
+        let answer = pipeline_answer(200u64, .Some(4u64))
+        bloodflow.transport.MockControl.register_response(https_key(), answer)?
+        let first = run_record(https_record("download-3.bin", .Some(4u64)), single_chunk("abcd"))
+        assert first.outcome is .Completed
+        let second = run_record(https_record("download-4.bin", .Some(4u64)), single_chunk("wxyz"))
+        assert second.outcome is .StorageOpenFailed
+        assert second.code == "storage_open_failed"
+        assert PipelineResult.is_coherent(second)
+        assert second.check is .None
+        assert second.chunks == 0u64
+        let .Some(failure) = second.error else { assert false }
+        assert failure.code is .Conflict
+        assert failure.message.contains("one scope stores one destination")
+        assert bloodflow.transport.MockControl.submission_count() == 1u64
+        let .Some(data) = bloodflow.storage.StorageControl.content() else { assert false }
+        assert std.bytes.eq(data.view_of(), b"abcd")
+    }
+}
+
+test "refusing to replace keeps the finished content readable" {
+    provide { bloodflow.transport.HttpTransport.Mock, bloodflow.storage.StorageSink.Memory } {
+        let answer = pipeline_answer(200u64, .Some(4u64))
+        bloodflow.transport.MockControl.register_response(https_key(), answer)?
+        let first = run_record(https_record("download-3.bin", .Some(4u64)), single_chunk("abcd"))
+        assert first.outcome is .Completed
+        let again = run_record(https_record("download-3.bin", .Some(4u64)), single_chunk("wxyz"))
+        assert again.outcome is .StorageOpenFailed
+        let .Some(failure) = again.error else { assert false }
+        assert failure.code is .Conflict
+        assert failure.message.contains("refuses to replace it")
+        let .Some(data) = bloodflow.storage.StorageControl.content() else { assert false }
+        assert std.bytes.eq(data.view_of(), b"abcd")
+    }
+}
+
+test "replacing an existing destination stores the second body" {
+    provide { bloodflow.transport.HttpTransport.Mock, bloodflow.storage.StorageSink.Memory } {
+        let answer = pipeline_answer(200u64, .Some(4u64))
+        bloodflow.transport.MockControl.register_response(https_key(), answer)?
+        let first = run_record(https_record("download-3.bin", .Some(4u64)), single_chunk("abcd"))
+        assert first.outcome is .Completed
+        let record = https_record("download-3.bin", .Some(4u64))
+        let replaced = run_with(record, single_chunk("wxyz"), .Replace)
+        assert replaced.outcome is .Completed
+        assert PipelineResult.is_coherent(replaced)
+        let .Some(data) = bloodflow.storage.StorageControl.content() else { assert false }
+        assert std.bytes.eq(data.view_of(), b"wxyz")
+    }
+}
+
+test "a storage write failure stops the run and counts no chunk" {
+    provide { bloodflow.transport.HttpTransport.Mock, WriteFault } {
+        let answer = pipeline_answer(200u64, .Some(8u64))
+        bloodflow.transport.MockControl.register_response(https_key(), answer)?
+        let record = https_record("download-3.bin", .Some(8u64))
+        let result = run_record(record, two_chunks("abcd", "efgh"))
+        assert result.outcome is .StorageWriteFailed
+        assert result.code == "storage_write_failed"
+        assert PipelineResult.is_coherent(result)
+        assert !PipelineOutcome.is_completed(result.outcome)
+        assert result.chunks == 0u64
+        let .Some(failure) = result.error else { assert false }
+        assert failure.code is .Filesystem
+        assert failure.message.contains("refuses every chunk")
+        let .Some(stored) = result.storage else { assert false }
+        assert stored.outcome is .WriteFailed
+        assert stored.session.state is .Failed
+    }
+}
+
+test "a storage finalization failure leaves the destination unfinalized" {
+    provide { bloodflow.transport.HttpTransport.Mock, FinalizeFault } {
+        let answer = pipeline_answer(200u64, .Some(4u64))
+        bloodflow.transport.MockControl.register_response(https_key(), answer)?
+        let result = run_record(https_record("download-3.bin", .Some(4u64)), single_chunk("abcd"))
+        assert result.outcome is .StorageFinalizeFailed
+        assert result.code == "storage_finalize_failed"
+        assert PipelineResult.is_coherent(result)
+        assert !PipelineOutcome.is_completed(result.outcome)
+        assert result.chunks == 1u64
+        let .Some(failure) = result.error else { assert false }
+        assert failure.code is .Filesystem
+        let .Some(stored) = result.storage else { assert false }
+        assert stored.outcome is .FinalizeFailed
+        assert stored.session.state is .Failed
+        assert !(stored.session.state is .Finalized)
+    }
+}
+
+test "a short body is reported as incomplete and never finalized" {
+    provide { bloodflow.transport.HttpTransport.Mock, bloodflow.storage.StorageSink.Memory } {
+        let answer = pipeline_answer(200u64, .Some(8u64))
+        bloodflow.transport.MockControl.register_response(https_key(), answer)?
+        let result = run_record(https_record("download-3.bin", .Some(8u64)), single_chunk("abcd"))
+        assert result.outcome is .IncompleteBody
+        assert result.code == "incomplete_body"
+        assert PipelineResult.is_coherent(result)
+        assert result.chunks == 1u64
+        assert result.progress.received == 4u64
+        let .Some(failure) = result.error else { assert false }
+        assert failure.code is .InvalidState
+        assert failure.message.contains("the body is incomplete")
+        assert bloodflow.storage.StorageControl.state() is .Aborted
+        assert bloodflow.storage.StorageControl.content() is .None
+    }
+}
+
+test "a chunk beyond the stated length is refused" {
+    provide { bloodflow.transport.HttpTransport.Mock, bloodflow.storage.StorageSink.Memory } {
+        let answer = pipeline_answer(200u64, .Some(4u64))
+        bloodflow.transport.MockControl.register_response(https_key(), answer)?
+        let record = https_record("download-3.bin", .Some(4u64))
+        let result = run_record(record, two_chunks("abcd", "ef"))
+        assert result.outcome is .ChunkRejected
+        assert result.code == "chunk_rejected"
+        assert PipelineResult.is_coherent(result)
+        assert result.chunks == 1u64
+        assert result.progress.received == 4u64
+        let .Some(failure) = result.error else { assert false }
+        assert failure.code is .InvalidArgument
+        assert failure.message.contains("would reach 6 of 4 bytes")
+        assert bloodflow.storage.StorageControl.state() is .Aborted
+        assert bloodflow.storage.StorageControl.content() is .None
+    }
+}
+
+test "a chunk that skips a position is refused" {
+    provide { bloodflow.transport.HttpTransport.Mock, bloodflow.storage.StorageSink.Memory } {
+        let answer = pipeline_answer(200u64, .Some(8u64))
+        bloodflow.transport.MockControl.register_response(https_key(), answer)?
+        let chunks: Vec<bloodflow.transport.BodyChunk> = Vec.new()
+        chunks.push(pipeline_chunk(1u64, "abcd"))
+        let result = run_record(https_record("download-3.bin", .Some(8u64)), chunks)
+        assert result.outcome is .ChunkRejected
+        assert result.chunks == 0u64
+        assert result.progress.received == 0u64
+        let .Some(failure) = result.error else { assert false }
+        assert failure.code is .InvalidArgument
+        assert failure.message.contains("arrived out of order")
+        assert bloodflow.storage.StorageControl.received_bytes() == 0u64
+        assert bloodflow.storage.StorageControl.content() is .None
+    }
+}
+
+test "two scopes store independently and answer the same way" {
+    let expected_message = "the destination is finalized; 4 of 4 bytes arrived"
+    provide { bloodflow.transport.HttpTransport.Mock, bloodflow.storage.StorageSink.Memory } {
+        let answer = pipeline_answer(200u64, .Some(4u64))
+        bloodflow.transport.MockControl.register_response(https_key(), answer)?
+        let first = run_record(https_record("download-3.bin", .Some(4u64)), single_chunk("abcd"))
+        assert first.outcome is .Completed
+        assert first.code == "completed"
+        assert first.chunks == 1u64
+        assert first.progress.received == 4u64
+        assert first.message == expected_message
+        let .Some(data) = bloodflow.storage.StorageControl.content() else { assert false }
+        assert std.bytes.eq(data.view_of(), b"abcd")
+        assert bloodflow.transport.MockControl.submission_count() == 1u64
+    }
+    provide { bloodflow.transport.HttpTransport.Mock, bloodflow.storage.StorageSink.Memory } {
+        let answer = pipeline_answer(200u64, .Some(4u64))
+        bloodflow.transport.MockControl.register_response(https_key(), answer)?
+        let second = run_record(https_record("download-3.bin", .Some(4u64)), single_chunk("wxyz"))
+        assert second.outcome is .Completed
+        assert second.code == "completed"
+        assert second.chunks == 1u64
+        assert second.progress.received == 4u64
+        assert second.message == expected_message
+        let .Some(data) = bloodflow.storage.StorageControl.content() else { assert false }
+        assert std.bytes.eq(data.view_of(), b"wxyz")
+        assert bloodflow.transport.MockControl.submission_count() == 1u64
+    }
+}
+
+test "repeating a failing run produces the same answer twice" {
+    provide { bloodflow.transport.HttpTransport.Mock, bloodflow.storage.StorageSink.Memory } {
+        bloodflow.transport.MockControl.register_failure(https_key(), dropped_connection())?
+        let first = run_record(https_record("download-3.bin", .Some(8u64)), no_chunks())
+        assert first.outcome is .TransportFailed
+        assert first.code == "transport_failed"
+        assert first.message == "the peer dropped the connection"
+        assert first.chunks == 0u64
+    }
+    provide { bloodflow.transport.HttpTransport.Mock, bloodflow.storage.StorageSink.Memory } {
+        bloodflow.transport.MockControl.register_failure(https_key(), dropped_connection())?
+        let second = run_record(https_record("download-3.bin", .Some(8u64)), no_chunks())
+        assert second.outcome is .TransportFailed
+        assert second.code == "transport_failed"
+        assert second.message == "the peer dropped the connection"
+        assert second.chunks == 0u64
+        assert PipelineResult.is_coherent(second)
+    }
+}
+
+/// The transport failure every failure fixture reports: the peer dropped the connection.
+fn dropped_connection() -> bloodflow.core.EngineError {
+    bloodflow.core.EngineError.new(.Network, "the peer dropped the connection")
+}

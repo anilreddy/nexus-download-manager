@@ -1,4 +1,4 @@
-# Phase 2.32 — real TCP: the `nexus.net` client foundation
+# Phase 2.32 — real TCP: the `bloodflow.net` client foundation
 
 Phase 2.32 is the workspace's first host-capability member. Everything before it was a contract, a
 deterministic fixture or an audit; this phase opens sockets, resolves names and moves bytes, and it
@@ -22,18 +22,18 @@ TLS, no file, no worker, no UI, no simulated networking anywhere in the tree.
 ## 2. The API
 
 ```
-nexus.net.Endpoint                      validated destination (host rule + port rule)
+bloodflow.net.Endpoint                      validated destination (host rule + port rule)
   Endpoint.parse(host: str, port: u16) -> Endpoint fails { NetError }
   Endpoint.host(e) / Endpoint.port(e) / Endpoint.text(e) -> str|u16
 
-nexus.net.NetError                      ten-variant failure vocabulary + mapping helpers
+bloodflow.net.NetError                      ten-variant failure vocabulary + mapping helpers
   NetError.category(e) -> str           stable snake_case family for logs and tests
   NetError.address(e) -> str            which destination failed
   NetError.detail(e) -> str             the OS name and text, or ""
   NetError.text(e) -> str               "<category>: <address> — <detail>"
   NetError.from_io(phase, address, err) / NetError.from_dns(host, port, err)
 
-nexus.net.Connection                    a `linear` open connection
+bloodflow.net.Connection                    a `linear` open connection
   Connection.open(endpoint) -> Connection needs { std.sys.Dns, std.sys.Net } fails { NetError }
   Connection.open_with_timeout(endpoint, timeout: std.os.Timespec) -> … same …
   Connection.send_all(c, bytes: [u8]) fails { NetError }
@@ -131,8 +131,8 @@ One workflow run, three runners, `blood-ci.yml` unchanged (same jobs, same check
 | `macos-latest` | `blood 0.0.30 (#76630ce8)` | `picked=615 executed=615 passed=615 failed=0 skipped=0 refused=0` |
 
 592 tests before this phase; the 23 above are the delta, and `executed == picked` everywhere. `load`,
-`check`, `lint`, `test`, `run nexus.app.main`, both determinism-diffed `run nexus.conformance.main` runs
-and `build nexus.app.main` all pass on all three.
+`check`, `lint`, `test`, `run bloodflow.app.main`, both determinism-diffed `run bloodflow.conformance.main` runs
+and `build bloodflow.app.main` all pass on all three.
 
 Platform behaviour that the matrix covers rather than assumes: Winsock2 on Windows reports refusals and
 resets with its own numbers (107/108) and its own `strerror` wording, which the classifier reads through
@@ -172,18 +172,18 @@ There is also no service seam and no test double: a socket is a value, not a pol
 
 | File | Change |
 | --- | --- |
-| `blood/nexus/net/package.blood` | new member `nexus.net`, `caps`/`test_caps` = `.Net`, no deps |
-| `blood/nexus/net/src/endpoint.blood` | new: `Endpoint`, its validation and `host:port` text |
-| `blood/nexus/net/src/error.blood` | new: `NetError`, `FailurePhase`, the errno and resolver mappings |
-| `blood/nexus/net/src/connection.blood` | new: `linear struct Connection` and its six operations |
-| `blood/nexus/net/src/endpoint_tests.blood` | new: 5 destination-rule tests |
-| `blood/nexus/net/src/error_tests.blood` | new: 9 classification tests |
-| `blood/nexus/net/src/connection_tests.blood` | new: 9 loopback TCP tests |
-| `blood/workspace.blood` | `nexus/net` registered as the twelfth member, with a one-line responsibility |
+| `blood/bloodflow/net/package.blood` | new member `bloodflow.net`, `caps`/`test_caps` = `.Net`, no deps |
+| `blood/bloodflow/net/src/endpoint.blood` | new: `Endpoint`, its validation and `host:port` text |
+| `blood/bloodflow/net/src/error.blood` | new: `NetError`, `FailurePhase`, the errno and resolver mappings |
+| `blood/bloodflow/net/src/connection.blood` | new: `linear struct Connection` and its six operations |
+| `blood/bloodflow/net/src/endpoint_tests.blood` | new: 5 destination-rule tests |
+| `blood/bloodflow/net/src/error_tests.blood` | new: 9 classification tests |
+| `blood/bloodflow/net/src/connection_tests.blood` | new: 9 loopback TCP tests |
+| `blood/workspace.blood` | `bloodflow/net` registered as the twelfth member, with a one-line responsibility |
 | `blood/docs/phase2-tcp-networking.md` | this report |
 | `blood/docs/README.md` | index entry for this report |
 
 No existing phase was edited. The Phase 2.30 pipeline and its 23 tests, every contract member, the
-drift-free `nexus.app`/`nexus.conformance` programs, the workflow and the pinned toolchain are exactly
-as they landed, and `nexus.net` is not wired into any of them: nothing that prints today changed what it
+drift-free `bloodflow.app`/`bloodflow.conformance` programs, the workflow and the pinned toolchain are exactly
+as they landed, and `bloodflow.net` is not wired into any of them: nothing that prints today changed what it
 prints. No Rust file was touched and `main` was not modified.

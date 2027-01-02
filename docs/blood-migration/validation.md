@@ -22,7 +22,7 @@ This prevents honest local Rust format/Clippy/test/build/benchmark execution and
 
 ### Exact baseline CI evidence
 
-The current baseline commit already completed [CI run 52710885853](https://github.com/anilreddy/nexus-download-manager/actions/runs/52710885853) successfully:
+The current baseline commit already completed [CI run 52710885853](https://github.com/anilreddy/BloodFlow/actions/runs/52710885853) successfully:
 
 | Job | Result |
 |---|---|

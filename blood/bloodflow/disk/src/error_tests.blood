@@ -1,0 +1,234 @@
+/// The failure vocabulary, pinned variant by variant: every `DiskError` answers one category, one
+/// phase, one outcome, one `ErrorCode`, one sentence — and names a path exactly when it has one.
+///
+/// This is a table, not a filesystem, so it holds identically on all three runners. It is what stops a
+/// later edit from quietly re-categorising "permission denied" as "write failed", or answering a success
+/// outcome for a failure: one vocabulary, shared with the in-memory backend and the capability audit.
+namespace bloodflow.disk;
+test "a destination with no directory is directory_empty" {
+    let e: DiskError = DiskError.DirectoryEmpty
+    assert DiskError.category(e) == "directory_empty"
+    assert DiskError.phase(e) is .Directory
+    assert DiskError.outcome(e) is .InvalidDestination
+    assert DiskError.code(e) is .InvalidArgument
+    assert DiskError.engine(e.clone()).code == DiskError.code(e)
+    assert DiskError.text(e).len() > 0u64
+    assert DiskError.path_of(e) is .None
+}
+
+test "a destination with no file name is name_empty" {
+    let e: DiskError = DiskError.NameEmpty
+    assert DiskError.category(e) == "name_empty"
+    assert DiskError.phase(e) is .Name
+    assert DiskError.outcome(e) is .InvalidDestination
+    assert DiskError.code(e) is .InvalidArgument
+    assert DiskError.engine(e.clone()).code == DiskError.code(e)
+    assert DiskError.text(e).len() > 0u64
+    assert DiskError.path_of(e) is .None
+}
+
+test "a remote name that is not a plain leaf is name_not_plain" {
+    let e: DiskError = DiskError.NameNotPlain { name: "CON", detail: "reserved on Windows" }
+    assert DiskError.category(e) == "name_not_plain"
+    assert DiskError.phase(e) is .Name
+    assert DiskError.outcome(e) is .InvalidDestination
+    assert DiskError.code(e) is .InvalidArgument
+    assert DiskError.engine(e.clone()).code == DiskError.code(e)
+    assert DiskError.text(e).len() > 0u64
+    assert DiskError.path_of(e) is .None
+}
+
+test "a remote name that would leave the directory is name_escapes" {
+    let e: DiskError = DiskError.NameEscapes { name: "../evil.bin", dir: "/tmp/bloodflow" }
+    assert DiskError.category(e) == "name_escapes"
+    assert DiskError.phase(e) is .Name
+    assert DiskError.outcome(e) is .InvalidDestination
+    assert DiskError.code(e) is .InvalidArgument
+    assert DiskError.engine(e.clone()).code == DiskError.code(e)
+    assert DiskError.text(e).len() > 0u64
+    assert DiskError.path_of(e) is .Some
+}
+
+test "a file already stands at the destination is already_exists" {
+    let e: DiskError = DiskError.AlreadyExists { path: "/tmp/bloodflow/kept.bin" }
+    assert DiskError.category(e) == "already_exists"
+    assert DiskError.phase(e) is .Create
+    assert DiskError.outcome(e) is .InvalidDestination
+    assert DiskError.code(e) is .Conflict
+    assert DiskError.engine(e.clone()).code == DiskError.code(e)
+    assert DiskError.text(e).len() > 0u64
+    assert DiskError.path_of(e) is .Some
+}
+
+test "the destination is already staged is already_open" {
+    let e: DiskError = DiskError.AlreadyOpen { path: "/tmp/bloodflow/twice.bin" }
+    assert DiskError.category(e) == "already_open"
+    assert DiskError.phase(e) is .Lifecycle
+    assert DiskError.outcome(e) is .Refused
+    assert DiskError.code(e) is .InvalidState
+    assert DiskError.engine(e.clone()).code == DiskError.code(e)
+    assert DiskError.text(e).len() > 0u64
+    assert DiskError.path_of(e) is .Some
+}
+
+test "the destination is not a regular file is not_a_file" {
+    let e: DiskError = DiskError.NotAFile { path: "/tmp/bloodflow/a-directory" }
+    assert DiskError.category(e) == "not_a_file"
+    assert DiskError.phase(e) is .Verify
+    assert DiskError.outcome(e) is .InvalidDestination
+    assert DiskError.code(e) is .Filesystem
+    assert DiskError.engine(e.clone()).code == DiskError.code(e)
+    assert DiskError.text(e).len() > 0u64
+    assert DiskError.path_of(e) is .Some
+}
+
+test "the directory does not exist is parent_missing" {
+    let e: DiskError = DiskError.ParentMissing { path: "/tmp/bloodflow/absent/file.bin" }
+    assert DiskError.category(e) == "parent_missing"
+    assert DiskError.phase(e) is .Create
+    assert DiskError.outcome(e) is .InvalidDestination
+    assert DiskError.code(e) is .NotFound
+    assert DiskError.engine(e.clone()).code == DiskError.code(e)
+    assert DiskError.text(e).len() > 0u64
+    assert DiskError.path_of(e) is .Some
+}
+
+test "the platform refuses permission is denied" {
+    let e: DiskError = DiskError.Denied { path: "/tmp/bloodflow/locked/file.bin" }
+    assert DiskError.category(e) == "denied"
+    assert DiskError.phase(e) is .Create
+    assert DiskError.outcome(e) is .PermissionDenied
+    assert DiskError.code(e) is .Filesystem
+    assert DiskError.engine(e.clone()).code == DiskError.code(e)
+    assert DiskError.text(e).len() > 0u64
+    assert DiskError.path_of(e) is .Some
+}
+
+test "the disk is full is no_space" {
+    let e: DiskError = DiskError.NoSpace { path: "/tmp/bloodflow/full/file.bin" }
+    assert DiskError.category(e) == "no_space"
+    assert DiskError.phase(e) is .Write
+    assert DiskError.outcome(e) is .InsufficientSpace
+    assert DiskError.code(e) is .Filesystem
+    assert DiskError.engine(e.clone()).code == DiskError.code(e)
+    assert DiskError.text(e).len() > 0u64
+    assert DiskError.path_of(e) is .Some
+}
+
+test "the staging file cannot be created is create_failed" {
+    let e: DiskError = DiskError.CreateFailed {
+        path: "/tmp/bloodflow/x.bin.bloodflow-part", detail: "EMFILE",
+    }
+    assert DiskError.category(e) == "create_failed"
+    assert DiskError.phase(e) is .Create
+    assert DiskError.outcome(e) is .InvalidDestination
+    assert DiskError.code(e) is .Filesystem
+    assert DiskError.engine(e.clone()).code == DiskError.code(e)
+    assert DiskError.text(e).len() > 0u64
+    assert DiskError.path_of(e) is .Some
+}
+
+test "the staging file is gone is missing" {
+    let e: DiskError = DiskError.Missing { path: "/tmp/bloodflow/x.bin.bloodflow-part" }
+    assert DiskError.category(e) == "missing"
+    assert DiskError.phase(e) is .Write
+    assert DiskError.outcome(e) is .WriteFailed
+    assert DiskError.code(e) is .NotFound
+    assert DiskError.engine(e.clone()).code == DiskError.code(e)
+    assert DiskError.text(e).len() > 0u64
+    assert DiskError.path_of(e) is .Some
+}
+
+test "the append failed is write_failed" {
+    let e: DiskError = DiskError.WriteFailed {
+        path: "/tmp/bloodflow/x.bin.bloodflow-part", detail: "EIO",
+    }
+    assert DiskError.category(e) == "write_failed"
+    assert DiskError.phase(e) is .Write
+    assert DiskError.outcome(e) is .WriteFailed
+    assert DiskError.code(e) is .Filesystem
+    assert DiskError.engine(e.clone()).code == DiskError.code(e)
+    assert DiskError.text(e).len() > 0u64
+    assert DiskError.path_of(e) is .Some
+}
+
+test "the flush failed is flush_failed" {
+    let e: DiskError = DiskError.FlushFailed {
+        path: "/tmp/bloodflow/x.bin.bloodflow-part", detail: "EIO",
+    }
+    assert DiskError.category(e) == "flush_failed"
+    assert DiskError.phase(e) is .Flush
+    assert DiskError.outcome(e) is .FinalizeFailed
+    assert DiskError.code(e) is .Filesystem
+    assert DiskError.engine(e.clone()).code == DiskError.code(e)
+    assert DiskError.text(e).len() > 0u64
+    assert DiskError.path_of(e) is .Some
+}
+
+test "the rename failed is publish_failed" {
+    let e: DiskError = DiskError.PublishFailed { path: "/tmp/bloodflow/x.bin", detail: "busy" }
+    assert DiskError.category(e) == "publish_failed"
+    assert DiskError.phase(e) is .Publish
+    assert DiskError.outcome(e) is .FinalizeFailed
+    assert DiskError.code(e) is .Filesystem
+    assert DiskError.engine(e.clone()).code == DiskError.code(e)
+    assert DiskError.text(e).len() > 0u64
+    assert DiskError.path_of(e) is .Some
+}
+
+test "fewer bytes landed than were written is partial_write" {
+    let e: DiskError = DiskError.PartialWrite {
+        path: "/tmp/bloodflow/x.bin.bloodflow-part", expected: 64u64, written: 12u64,
+    }
+    assert DiskError.category(e) == "partial_write"
+    assert DiskError.phase(e) is .Write
+    assert DiskError.outcome(e) is .FinalizeFailed
+    assert DiskError.code(e) is .Filesystem
+    assert DiskError.engine(e.clone()).code == DiskError.code(e)
+    assert DiskError.text(e).len() > 0u64
+    assert DiskError.path_of(e) is .Some
+}
+
+test "the length is not the promised one is length_mismatch" {
+    let e: DiskError = DiskError.LengthMismatch { expected: 64u64, written: 12u64 }
+    assert DiskError.category(e) == "length_mismatch"
+    assert DiskError.phase(e) is .Publish
+    assert DiskError.outcome(e) is .FinalizeFailed
+    assert DiskError.code(e) is .IntegrityMismatch
+    assert DiskError.engine(e.clone()).code == DiskError.code(e)
+    assert DiskError.text(e).len() > 0u64
+    assert DiskError.path_of(e) is .None
+}
+
+test "no record is open for the destination is handle_gone" {
+    let e: DiskError = DiskError.HandleGone { path: "x.bin" }
+    assert DiskError.category(e) == "handle_gone"
+    assert DiskError.phase(e) is .Lifecycle
+    assert DiskError.outcome(e) is .Refused
+    assert DiskError.code(e) is .InvalidState
+    assert DiskError.engine(e.clone()).code == DiskError.code(e)
+    assert DiskError.text(e).len() > 0u64
+    assert DiskError.path_of(e) is .Some
+}
+
+test "no published file exists is not_published" {
+    let e: DiskError = DiskError.NotPublished { path: "/tmp/bloodflow/absent.bin" }
+    assert DiskError.category(e) == "not_published"
+    assert DiskError.phase(e) is .Verify
+    assert DiskError.outcome(e) is .Refused
+    assert DiskError.code(e) is .NotFound
+    assert DiskError.engine(e.clone()).code == DiskError.code(e)
+    assert DiskError.text(e).len() > 0u64
+    assert DiskError.path_of(e) is .Some
+}
+
+test "reading the file back failed is read_failed" {
+    let e: DiskError = DiskError.ReadFailed { path: "/tmp/bloodflow/x.bin", detail: "EIO" }
+    assert DiskError.category(e) == "read_failed"
+    assert DiskError.phase(e) is .Verify
+    assert DiskError.outcome(e) is .Refused
+    assert DiskError.code(e) is .Filesystem
+    assert DiskError.engine(e.clone()).code == DiskError.code(e)
+    assert DiskError.text(e).len() > 0u64
+    assert DiskError.path_of(e) is .Some
+}

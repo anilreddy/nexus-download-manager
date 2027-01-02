@@ -1,0 +1,52 @@
+/// Phase 2.31 proofs: the scheduling layer a download engine needs — work that runs on OS threads
+/// and joins its result, and a deadline that cancels work that has blocked past it.
+///
+/// Both tests wire `std.tasks.PoolTasks`, the native work-stealing pool (OS threads on Linux,
+/// Windows and macOS), so `fork`/`join` and `with_timeout` are exercised on the real scheduler
+/// rather than the deterministic single-threaded layer a `--engine vm` run would use.
+namespace bloodflow.audit.scheduling_tests;
+
+/// The value a joined child produced, or `0` when it failed. Neither child below can fail, so a
+/// `0` here would mean the join did not round-trip a success.
+priv fn ok_or_zero(joined: std.Result<u64, std.tasks.NoError>) -> u64 {
+    match joined {
+        std.Result.Ok { value } => value,
+        std.Result.Err { .. } => 0u64,
+    }
+}
+
+/// Sleeps far past a short deadline and reports whether the deadline cancelled it.
+///
+/// The sleep fails `Cancelled` when the surrounding scope is cancelled, and `with_timeout` reports
+/// `Timeout` when its deadline expires first: both arms mean the block was interrupted rather than
+/// run to completion, which is the behaviour a stalled socket read depends on.
+priv fn deadline_cancels_blocked_work() -> bool needs { std.tasks.Tasks } {
+    try {
+        with_timeout(std.time.millis(50)) {
+            std.tasks.sleep(std.time.seconds(5))?
+        }
+        false
+    } catch {
+        std.tasks.Timeout {} => true,
+        std.tasks.Cancelled {} => true,
+    }
+}
+
+test "PoolTasks runs forks on OS threads and joins return each child's value" {
+    provide { std.tasks.PoolTasks } {
+        let total: u64 = scope {
+            let first = fork { 21u64 }
+            let second = fork { 21u64 }
+            let a: std.Result<u64, std.tasks.NoError> = std.tasks.Task.join(move first)
+            let b: std.Result<u64, std.tasks.NoError> = std.tasks.Task.join(move second)
+            ok_or_zero(a) + ok_or_zero(b)
+        }
+        assert total == 42u64
+    }
+}
+
+test "with_timeout cancels work that is still blocked at its deadline" {
+    provide { std.tasks.PoolTasks } {
+        assert deadline_cancels_blocked_work()
+    }
+}

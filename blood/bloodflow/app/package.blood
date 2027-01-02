@@ -1,0 +1,17 @@
+/// `bloodflow.app`: the foundation bootstrap program.
+///
+/// It is a program root: nothing depends on it, which is what lets its `main` wire the environment,
+/// the standard stream and a live clock. Everything it drives — the session, configuration loading,
+/// the exit codes and the diagnostics — lives in `bloodflow.session`, and the deterministic walkthrough
+/// program is `bloodflow.conformance`, so this package contains only the bootstrap.
+Package {
+    name: "bloodflow.app"
+    entry: "bloodflow.app.main"
+    caps: [.Clock, .Env, .Stdio]
+    test_caps: [.Clock, .Env, .Stdio]
+    deps: [
+        Dep { name: "bloodflow.core", caps: [] }
+        Dep { name: "bloodflow.session", caps: [.Clock, .Env, .Stdio] }
+        Dep { name: "bloodflow.runtime", caps: [.Clock, .Stdio] }
+    ]
+}

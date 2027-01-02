@@ -1,0 +1,67 @@
+/// The request this phase sends: one GET, one Host, one close.
+namespace bloodflow.download;
+
+/// The product token the request states.
+///
+/// A version stamp and nothing else: no platform, no host name, no user data, so a request cannot leak
+/// anything about the machine it came from.
+pub fn user_agent() -> str {
+    "bloodflow/0.0.30"
+}
+
+/// The bytes of a `GET` for `target`.
+///
+/// Six lines, in the order a server reads them: the request line, `Host` (required by HTTP/1.1), the
+/// product token, what the client accepts (everything, byte for byte — `identity` means the body is
+/// what the server stored, not a coded stream this phase would have to decode), `Connection: close` so
+/// the response is delimited by the framing and the connection has one life, and the blank line.
+///
+/// `Connection: close` is a decision, not a default: this phase reads one response on one connection
+/// and then closes it, so a server that keeps the connection open after the body would leave the
+/// client waiting for an end that never comes under a close-delimited framing, and a body that is
+/// *not* close-delimited is read by its own framing either way.
+///
+/// The bytes are built in one buffer: a request that is written twice is a request a peer can read
+/// half of.
+pub fn get_bytes(t: Target) -> std.bytes.Bytes {
+    let body: str = request_lines(t)
+    body.push("\r\nConnection: close\r\n\r\n")
+    std.bytes.Bytes.from_vec(std.bytes.of_str(body))
+}
+
+/// The lines every request of this phase states, up to and including `Accept-Encoding`.
+priv fn request_lines(t: Target) -> str {
+    let body: str = std.text.with_capacity(128u64 + t.path_and_query.len + t.host.len)
+    body.push("GET ")
+    body.push(t.path_and_query)
+    body.push(" HTTP/1.1\r\nHost: ")
+    body.push(host_header(t))
+    body.push("\r\nUser-Agent: ")
+    body.push(user_agent())
+    body.push("\r\nAccept: */*\r\nAccept-Encoding: identity")
+    body
+}
+
+/// The bytes of a `GET` for `target` that asks for `range`, guarded by `if_range` when one is known.
+///
+/// `If-Range` is the guard that makes a resumed download safe: a server that still holds the resource
+/// this partial came from answers `206` with the rest of it, and a server holding something else answers
+/// `200` with the whole of the new resource, which this phase treats as a restart rather than as a
+/// continuation. A strong entity tag is the value that can be compared byte for byte; a modification
+/// date is the weaker fallback the same header defines.
+pub fn get_range_bytes(
+    t: Target, range: RangeRequest, if_range: Option<str>,
+) -> std.bytes.Bytes {
+    let body: str = request_lines(t)
+    body.push("\r\nRange: ")
+    body.push(RangeRequest.header_value(range))
+    match if_range {
+        .None => (),
+        .Some(value) => {
+            body.push("\r\nIf-Range: ")
+            body.push(value)
+        }
+    }
+    body.push("\r\nConnection: close\r\n\r\n")
+    std.bytes.Bytes.from_vec(std.bytes.of_str(body))
+}

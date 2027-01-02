@@ -28,19 +28,19 @@ only question left was how much of it could be honestly claimed. The answer is i
 
 ## 2. Three packages, each with one job
 
-The rendering layer sits **above** `nexus.window`, not inside it. `nexus.window`'s `Scene` is a *layout
+The rendering layer sits **above** `bloodflow.window`, not inside it. `bloodflow.window`'s `Scene` is a *layout
 and draw list* — fifty-odd rectangles and text runs for one window at one size — and it stays that: its
 counts and its tests are unchanged by this phase. What a screen needs in addition to a draw list is a
-vocabulary of paint, and that is a different responsibility with a different dependency (`nexus.ui`'s
+vocabulary of paint, and that is a different responsibility with a different dependency (`bloodflow.ui`'s
 colour roles and type scale).
 
 | Package | Capabilities | Responsibility |
 | --- | --- | --- |
-| `nexus.render` | none | The paint list (`Area`, `Paint`, `Tally`, `coverage`), the four glass layers, the effect levels and their fallback order, damage tracking, and the eleven components the window is assembled from. Pure geometry: no clock, no file, no window. |
-| `nexus.raster` | none | The CPU reference backend: a paint list evaluated into an RGB image, plus a PNG encoder written against `std.bytes`. Pure functions, no capability, no temporary directory. |
-| `nexus.plates` | `.Fs`, `.Stdio` | The program root. It builds the design's models, renders seven frames through the two packages above, and writes them into `dist/plates/`. A program, because writing files needs a capability and the renderer must not. |
+| `bloodflow.render` | none | The paint list (`Area`, `Paint`, `Tally`, `coverage`), the four glass layers, the effect levels and their fallback order, damage tracking, and the eleven components the window is assembled from. Pure geometry: no clock, no file, no window. |
+| `bloodflow.raster` | none | The CPU reference backend: a paint list evaluated into an RGB image, plus a PNG encoder written against `std.bytes`. Pure functions, no capability, no temporary directory. |
+| `bloodflow.plates` | `.Fs`, `.Stdio` | The program root. It builds the design's models, renders seven frames through the two packages above, and writes them into `dist/plates/`. A program, because writing files needs a capability and the renderer must not. |
 
-The split matters: it is what lets `nexus.raster` be tested without touching a filesystem, and what keeps
+The split matters: it is what lets `bloodflow.raster` be tested without touching a filesystem, and what keeps
 the *pixel* claims in one package and the *geometry* claims in another.
 
 ## 3. The paint list
@@ -57,7 +57,7 @@ A frame is a `Vec<Paint>`, built in draw order, holding five kinds of command:
 
 Three properties are deliberate:
 
-1. **A command names a role, never a colour.** `Fill` carries a `nexus.ui.Role`; the theme answers the
+1. **A command names a role, never a colour.** `Fill` carries a `bloodflow.ui.Role`; the theme answers the
    hex. That is why the same paint list produces the light frame and the dark one with no branch in any
    component.
 2. **The list is countable.** `Tally.of(paints)` reports how many of each kind a frame holds, and the
@@ -112,7 +112,7 @@ The window is assembled from a closed set, each one a function from a model to a
    *dropped* rather than crushed when the window is too narrow, the same rule the layout already applies.
 6. **Download row** — name, source line, progress track, status dot and label, hairline underneath. A row
    of unknown size draws the track and **no fill**: a percentage invented for a response that never stated
-   its length is the fabrication `nexus.ui.Row` exists to prevent.
+   its length is the fabrication `bloodflow.ui.Row` exists to prevent.
 7. **Progress indicator** — the track, and a fill in the status's own colour and never past 1000‰.
 8. **Status indicator** — a dot in the status colour and a caption beside it.
 9. **Button** — accent fill, or a raised surface with an edge; hovered, pressed, focused (a ring outside the
@@ -128,7 +128,7 @@ rather than moving, that every command stays inside the window.
 
 ## 6. The reference backend, and exactly what it cannot do
 
-`nexus.raster` evaluates a paint list **as a pure function**: for each pixel, start at the theme's canvas
+`bloodflow.raster` evaluates a paint list **as a pure function**: for each pixel, start at the theme's canvas
 and composite every command that covers it, in order. There is no framebuffer, so there is nothing to
 corrupt and nothing to stale; the same list produces the same bytes on Linux, Windows and macOS.
 
@@ -151,7 +151,7 @@ evidence about layout and colour, and evidence about nothing else.
 
 ## 7. A PNG encoder written here
 
-`std` ships no image format, so `nexus/raster/src/png.blood` writes one: the eight-byte signature, `IHDR`,
+`std` ships no image format, so `bloodflow/raster/src/png.blood` writes one: the eight-byte signature, `IHDR`,
 one `IDAT`, `IEND`, and the two checksums the format requires — CRC-32 over each chunk's type and data,
 Adler-32 over the uncompressed stream.
 
@@ -166,7 +166,7 @@ and height, bit depth, colour type, the last twelve bytes as `IEND` — and they
 
 ## 8. The plates, and why they are deterministic
 
-`nexus.plates` renders seven frames from `nexus.ui`'s own models over **synthetic sample rows**:
+`bloodflow.plates` renders seven frames from `bloodflow.ui`'s own models over **synthetic sample rows**:
 
 | Plate | Size | Shows |
 | --- | --- | --- |
@@ -184,7 +184,7 @@ frame cannot travel without its limits attached.
 
 Because every frame is a pure function of a model, two runs produce identical bytes. CI checks that
 literally: it renders seven frames, moves them aside, renders again, and compares the files with `cmp`.
-The frames from the second run are published as the `nexus-plates` artifact.
+The frames from the second run are published as the `bloodflow-plates` artifact.
 
 ## 9. What was verified, and what is still only planned
 
@@ -199,13 +199,13 @@ The run that verified this code is `53264708544` on `8aaa7fd`, all three runners
 
 `blood check --all-errors`, `lint`, `test` (`listed=0 picked=982 executed=982 passed=982 failed=0
 skipped=0 refused=0` across the whole workspace; the phase adds 38 assertions in two suites — 24 in
-`nexus.render`, 14 in `nexus.raster` — plus 6 in `nexus.ui` for the brand tokens), the two existing
+`bloodflow.render`, 14 in `bloodflow.raster` — plus 6 in `bloodflow.ui` for the brand tokens), the two existing
 programs run twice byte-identically, `build`, and the new plate step.
 
 | Claim | State |
 | --- | --- |
 | The paint list, glass layers, damage tracking and components type-check and pass their tests on all three runners | **Verified** — 24 tests. |
-| Seven frames render, are PNGs, and reproduce byte for byte on two runs on each host | **Verified in CI**: seven files per host, each with the PNG signature `89 50 4E 47 0D 0A 1A 0A`, byte-identical between the two runs, and published as the `nexus-plates` artifact. |
+| Seven frames render, are PNGs, and reproduce byte for byte on two runs on each host | **Verified in CI**: seven files per host, each with the PNG signature `89 50 4E 47 0D 0A 1A 0A`, byte-identical between the two runs, and published as the `bloodflow-plates` artifact. |
 | The frames differ when the model differs, and carry the geometry they were asked for | **Verified in CI**: the dark frame is not byte-identical to the light one, and the `IHDR` header of a 1180×760 plate and of the 800×560 one is read back out of the file and compared. This check is what caught macOS's `od` wrapping its output: the assertion failed there, the bytes are now squeezed into one record, and the same three hosts agree. |
 | The reference backend's pixel arithmetic, including corner coverage and clipping | **Verified** — 14 tests. |
 | A GPU backend exists | **No.** Nothing here calls `ui`, wgpu, Metal or D3D12, and no runner has a GPU. |
@@ -222,8 +222,8 @@ cd blood
 mkdir -p dist/plates
 blood check                       # the geometry, the backend, the encoder and the components
 blood test                        # the render, raster and plate test suites
-blood run nexus.plates.main       # seven frames into dist/plates/
-blood run nexus.plates.main       # again: compare the two runs with cmp
+blood run bloodflow.plates.main       # seven frames into dist/plates/
+blood run bloodflow.plates.main       # again: compare the two runs with cmp
 ```
 
 The workflow does exactly that on Linux, Windows and macOS, and publishes the frames. The numbers this
@@ -235,7 +235,7 @@ stored-deflate stream costs exactly the pixels it carries.
 
 Recorded because a phase that only reports what worked is not a report:
 
-- **A namespace collision.** `at` existed twice in `nexus.raster` — the pixel reader and a test helper —
+- **A namespace collision.** `at` existed twice in `bloodflow.raster` — the pixel reader and a test helper —
   and Blood has no overloading, so the loader refused the whole member.
 - **A method on a type that did not exist.** `Glass.surface` hung off a `Glass` type that was never
   declared; it is a free function now.

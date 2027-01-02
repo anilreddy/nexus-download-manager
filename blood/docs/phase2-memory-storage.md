@@ -12,9 +12,9 @@ descriptor is created, opened or read; the member still declares `caps: []`, so 
 
 | File | Change |
 | --- | --- |
-| `blood/nexus/storage/src/memory.blood` | new: `StorageSink.Memory` (the backend) and `StorageControl` (its read-only test API), plus the private store they share |
-| `blood/nexus/storage/src/memory_tests.blood` | new: 18 tests |
-| `blood/nexus/storage/package.blood` | documentation only: the backend named in the module list |
+| `blood/bloodflow/storage/src/memory.blood` | new: `StorageSink.Memory` (the backend) and `StorageControl` (its read-only test API), plus the private store they share |
+| `blood/bloodflow/storage/src/memory_tests.blood` | new: 18 tests |
+| `blood/bloodflow/storage/package.blood` | documentation only: the backend named in the module list |
 
 The contract, the byte-chunk model, the engine, the domain and every earlier suite are untouched, and no
 workflow was added or edited.
@@ -24,7 +24,7 @@ workflow was added or edited.
 ```blood
 pub layer StorageSink.Memory(): StorageSink, StorageControl {
     fn open(session: StorageSession) -> StorageResult
-    fn write(session: StorageSession, chunk: nexus.transport.BodyChunk) -> StorageResult
+    fn write(session: StorageSession, chunk: bloodflow.transport.BodyChunk) -> StorageResult
     fn finalize(session: StorageSession) -> StorageResult
     fn abort(session: StorageSession) -> StorageResult
     // --- StorageControl ---

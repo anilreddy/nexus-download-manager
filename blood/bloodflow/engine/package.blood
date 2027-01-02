@@ -1,0 +1,14 @@
+/// `bloodflow.engine`: the language-native download engine contract.
+///
+/// Blood has no trait objects, so the contract is a `service`: the core application declares
+/// `needs { bloodflow.engine.DownloadEngine }` and the root supplies exactly one `layer`, which is
+/// resolved at compile time. An HTTP provider, a BitTorrent provider and the deterministic
+/// fixture are therefore interchangeable without a dynamic dispatch or a pointer in sight.
+///
+/// The package itself holds no host capability: the contract and its fixture are pure.
+Package {
+    name: "bloodflow.engine"
+    caps: []
+    test_caps: []
+    deps: [Dep { name: "bloodflow.core", caps: [] }]
+}

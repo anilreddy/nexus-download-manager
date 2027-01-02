@@ -1,0 +1,17 @@
+/// `bloodflow.windowhost`: the desktop host, executed as a program.
+///
+/// It is a program root because a state machine that is only asserted in tests is a state machine
+/// nobody has run as a program. It opens no window — no runner in this repository has a display, and
+/// the toolkit that could is a fetched `[ffi]` package this workspace cannot adopt — and it draws no
+/// frame. It drives `bloodflow.window` the way a platform adapter would, prints what happened, and exits
+/// non-zero if the window layer did something the phase claims it cannot do.
+Package {
+    name: "bloodflow.windowhost"
+    entry: "bloodflow.windowhost.main"
+    caps: [.Stdio]
+    test_caps: [.Stdio]
+    deps: [
+        Dep { name: "bloodflow.window", caps: [] }
+        Dep { name: "bloodflow.ui", caps: [] }
+    ]
+}

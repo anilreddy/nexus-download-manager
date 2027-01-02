@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Render the BloodFlow colour sheet from the tokens in `nexus/ui/src/theme.blood`.
+"""Render the BloodFlow colour sheet from the tokens in `bloodflow/ui/src/theme.blood`.
 
 This writes an HTML page that shows the palettes, the controls they produce and the measured contrast of
 every text pair. It parses the Blood source so the sheet cannot drift from the code, and it prints
@@ -184,8 +184,8 @@ def main() -> int:
     root = pathlib.Path(__file__).resolve().parents[2]
     parser.add_argument("--out", default=str(root / "docs" / "bloodflow-theme-preview.html"))
     args = parser.parse_args()
-    source = (root / "nexus" / "ui" / "src" / "theme.blood").read_text(encoding="utf-8")
-    product_source = (root / "nexus" / "ui" / "src" / "product.blood").read_text(
+    source = (root / "bloodflow" / "ui" / "src" / "theme.blood").read_text(encoding="utf-8")
+    product_source = (root / "bloodflow" / "ui" / "src" / "product.blood").read_text(
         encoding="utf-8")
     product = parse_product(product_source)
     light = parse_palette(source, "light")
@@ -239,7 +239,7 @@ def main() -> int:
 </style></head><body>
 __BRAND__
 <div class="notice"><b>Colour sheet, not a screenshot.</b> Every value below is parsed from
-<code>nexus/ui/src/theme.blood</code> at the commit this file was generated from, and the contrast
+<code>bloodflow/ui/src/theme.blood</code> at the commit this file was generated from, and the contrast
 column is computed with the WCAG 2.4 curve. No window exists in this build: nothing here was captured
 from a running application, and nothing here is a claim that one runs.</div>
 %s

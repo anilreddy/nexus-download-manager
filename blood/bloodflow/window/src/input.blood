@@ -1,0 +1,157 @@
+/// Input as intents: what a pointer or a key means to the application, decided once, above the
+/// platform and below the interface.
+///
+/// There are three things a window does with an event, and they are separated here because each one
+/// goes somewhere different:
+///
+/// - a **lifecycle signal** (a resize, a lost focus) belongs to `lifecycle.blood`, and `Event.signal`
+///   is how an adapter hands it over;
+/// - an **intent** is what the shell acts on: hover, press, scroll, move focus;
+/// - a **key** is handed up untouched, because the application's shortcut map already exists in
+///   `bloodflow.desktop.shortcut` and a second key table here would be a second place to be wrong.
+///
+/// The focus rule is the point of the module. A window that does not hold the focus still receives
+/// key events on some platforms, and a shell that acts on them edits a download while the user is
+/// typing in another application. Such a key is dropped with a stated reason rather than silently
+/// ignored, so the behaviour can be tested instead of assumed.
+namespace bloodflow.window;
+
+/// A pointer event, in logical pixels from the window's top-left corner.
+@derive(std.Eq, Copy, Show)
+pub enum Pointer {
+    /// The pointer moved to a point.
+    Moved { x: u64, y: u64 },
+    /// A button went down at a point.
+    Pressed { x: u64, y: u64 },
+    /// A button came up at a point.
+    Released { x: u64, y: u64 },
+    /// The pointer left the window.
+    Exited,
+}
+
+/// One event from the platform's input queue.
+pub enum Event {
+    /// A pointer event.
+    Pointer { at: Pointer },
+    /// A key went down, with the modifiers the platform reported and the key's own text.
+    Key { primary: bool, shift: bool, key: str },
+    /// The wheel turned in whole steps.
+    Wheel { up: bool, steps: u64 },
+    /// The window was resized, in logical pixels.
+    Resize { width: u64, height: u64 },
+    /// The keyboard focus left this window.
+    FocusLost,
+}
+
+/// What the application should do about an event.
+pub enum Intent {
+    /// The pointer is over a point.
+    Hover { x: u64, y: u64 },
+    /// A button went down at a point.
+    Press { x: u64, y: u64 },
+    /// A button came up at a point.
+    Release { x: u64, y: u64 },
+    /// The pointer left the window.
+    PointerExit,
+    /// The wheel turned.
+    Scroll { up: bool, steps: u64 },
+    /// The focus moves to the next control in the order.
+    FocusNext,
+    /// The focus moves to the previous control in the order.
+    FocusBack,
+    /// A key the window does not consume: the application's shortcut map decides.
+    Key { primary: bool, shift: bool, key: str },
+    /// A key that arrived while the window did not hold the focus, so it was dropped.
+    Dropped { reason: str },
+    /// Nothing the application handles, and nothing wrong.
+    Unhandled,
+}
+
+/// The name an intent is reported under.
+pub fn Intent.key(i: Intent) -> str {
+    match i {
+        .Hover { .. } => "hover",
+        .Press { .. } => "press",
+        .Release { .. } => "release",
+        .PointerExit => "pointer-exit",
+        .Scroll { .. } => "scroll",
+        .FocusNext => "focus-next",
+        .FocusBack => "focus-back",
+        .Key { .. } => "key",
+        .Dropped { .. } => "dropped",
+        .Unhandled => "unhandled",
+    }
+}
+
+/// The reason an intent reports, empty when it reports none.
+pub fn Intent.reason(i: Intent) -> str {
+    match i {
+        .Dropped { reason } => reason.clone(),
+        _ => "",
+    }
+}
+
+/// The lifecycle signal an event carries, if it carries one.
+///
+/// A platform adapter has a single event channel, so a resize and a lost focus arrive here with the
+/// input; they are lifecycle signals and are routed to `apply` rather than interpreted as intents.
+pub fn Event.signal(e: Event) -> Option<Signal> {
+    match e {
+        .Resize { width, height } => .Some(Signal.Resize { width: width, height: height }),
+        .FocusLost => .Some(Signal.FocusLost),
+        _ => .None,
+    }
+}
+
+/// What `e` means to a window in `s`.
+///
+/// Two gates, both of them about visibility: a pointer cannot rest on a window that is not drawn, and
+/// a key is dropped unless the window holds the focus.
+pub fn interpret(s: State, e: Event) -> Intent {
+    match e {
+        .Pointer { at } => pointer_intent(s, at),
+        .Wheel { up, steps } => {
+            if steps == 0u64 {
+                Intent.Unhandled
+            } else if !State.can_draw(s) {
+                Intent.Unhandled
+            } else {
+                Intent.Scroll { up: up, steps: steps }
+            }
+        }
+        .Key { primary, shift, key } => key_intent(s, primary, shift, key),
+        .Resize { .. } => Intent.Unhandled,
+        .FocusLost => Intent.Unhandled,
+    }
+}
+
+/// The intent a pointer event carries, or nothing when the window is not on screen.
+priv fn pointer_intent(s: State, at: Pointer) -> Intent {
+    if !State.can_draw(s) {
+        return Intent.Unhandled
+    }
+    match at {
+        .Moved { x, y } => Intent.Hover { x: x, y: y },
+        .Pressed { x, y } => Intent.Press { x: x, y: y },
+        .Released { x, y } => Intent.Release { x: x, y: y },
+        .Exited => Intent.PointerExit,
+    }
+}
+
+/// The intent a key event carries.
+///
+/// The window keeps exactly one key for itself — Tab, and Shift+Tab with it — because focus order is
+/// the window's own responsibility and the platform may hand a visible window keys it does not hold
+/// the focus for.
+priv fn key_intent(s: State, primary: bool, shift: bool, key: str) -> Intent {
+    if s.stage != Stage.Focused {
+        return Intent.Dropped { reason: "the window does not hold the focus" }
+    }
+    if key == "tab" {
+        if shift {
+            return Intent.FocusBack
+        }
+        return Intent.FocusNext
+    }
+    Intent.Key { primary: primary, shift: shift, key: key.clone() }
+}

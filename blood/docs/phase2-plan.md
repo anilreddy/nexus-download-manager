@@ -1,6 +1,6 @@
 # Phase 2 plan — a production Blood HTTP/HTTPS engine
 
-Phase 1 built the seam. Phase 2 fills it: one real provider, `nexus.engine.Http`, that implements
+Phase 1 built the seam. Phase 2 fills it: one real provider, `bloodflow.engine.Http`, that implements
 the contract Phase 1 fixed and is measured against the same conformance cases the fixture passes
 today.
 
@@ -121,14 +121,14 @@ contiguous, survivors keep their order, and priority is never consulted. A retry
 [`phase2-queue-retry.md`](phase2-queue-retry.md) records both, and the limitation.
 
 **Phase 2.22 has landed:** verification, not behaviour — fourteen end-to-end domain scenarios in
-`nexus/http/src/integration_tests.blood` that join the modules the unit suites test one at a time, with the
+`bloodflow/http/src/integration_tests.blood` that join the modules the unit suites test one at a time, with the
 collection's invariant report and the snapshot-versus-queue check run after every mutation. No production
 file changed, no test was weakened, and the domain needed no correction.
 [`phase2-integration.md`](phase2-integration.md) records the groups, the cross-module interactions and the
 scenarios the domain cannot support yet.
 
 **Phase 2.23 has landed:** the transport interface, and nothing behind it. A new member,
-`nexus.transport`, states the request (method, protocol, source URI, headers), the response (status,
+`bloodflow.transport`, states the request (method, protocol, source URI, headers), the response (status,
 headers, optional content length, optional content type), the answer (a response or a structured
 `EngineError`) and one operation — `HttpTransport.submit` — whose only compiled layer refuses every
 request with `provider_unavailable`. The URI rule is not restated: `HttpRequest.uri_issues` was extracted
@@ -148,18 +148,18 @@ reset and isolation. [`phase2-mock-transport.md`](phase2-mock-transport.md) reco
 key and the limits.
 
 **Phase 2.25 has landed:** the rules that decide whether a response is usable for a download.
-`ResponseCheck` reads one `TransportResponse` against one `nexus.http.HttpRequest` and the method used,
+`ResponseCheck` reads one `TransportResponse` against one `bloodflow.http.HttpRequest` and the method used,
 and answers with a category (`downloadable`, `client_error`, `server_error`, `unexpected`), the metadata
 the response contributed, and the first reason it may not be used. The status policy is a stated table —
 `200` and `206` only — and it reuses Phase 2.23's response rules rather than restating them; the
 content-length comparison is `.source_changed` and never invents a total; a `Content-Disposition` file
-name is a suggestion that must pass `nexus.core.is_safe_filename` and can never become a path. The
+name is a suggestion that must pass `bloodflow.core.is_safe_filename` and can never become a path. The
 bridge to Phase 2.3 progress and Phase 2.4 metadata is two small functions, and neither model gained a
 second rule. No body is read, no request is made and no file is touched.
 [`phase2-response-validation.md`](phase2-response-validation.md) records the policy and the limits.
 
 **Phase 2.26 has landed:** the first orchestration layer. `HttpFetch.run` takes one
-`nexus.http.DownloadRecord` and one `FetchConfig`, validates the record through the domain's own rules,
+`bloodflow.http.DownloadRecord` and one `FetchConfig`, validates the record through the domain's own rules,
 submits a single `GET` through an injected `HttpTransport`, validates the response with Phase 2.25's
 `ResponseCheck`, and answers with a `FetchResult` in Phase 2.16's shape — five outcomes, a stable code, a
 message that is the error's message, the check when a response was received, and the error when something
@@ -178,7 +178,7 @@ the storage-neutral consumer contract, with an absent default and an in-memory s
 No socket, no file: the phase processes chunks in memory only.
 [`phase2-body-stream.md`](phase2-body-stream.md) records the rules and the limits.
 
-**Phase 2.28 has landed:** the storage contract, with no storage in it. `nexus.storage` is the ninth
+**Phase 2.28 has landed:** the storage contract, with no storage in it. `bloodflow.storage` is the ninth
 member and declares no capability: `StorageTarget` is Phase 2.4's destination plus the plain file name and
 an explicit `Refuse`/`Replace` policy, `StorageSession` walks `NotOpened → Opened → Writing → Finalized`
 (or `Aborted`, or `Failed`), and every attempt answers with a `StorageResult` that carries the session
@@ -202,8 +202,8 @@ bytes. [`phase2-memory-storage.md`](phase2-memory-storage.md) records the API, t
 limits.
 
 **Phase 2.30 has landed:** the first phase in which a byte moves — a byte of a simulated transfer. The new
-`nexus.pipeline` member joins the components the earlier phases built and adds no rule of its own: a record
-is validated by `nexus.http.DownloadMetadata.issues`, the destination is described by Phase 2.28's
+`bloodflow.pipeline` member joins the components the earlier phases built and adds no rule of its own: a record
+is validated by `bloodflow.http.DownloadMetadata.issues`, the destination is described by Phase 2.28's
 `StorageTarget` and opened through `StorageSink`, the exchange is Phase 2.26's single `HttpFetch.run` — so
 the request rules, the response rules and the status classification stay where they already live — the body
 is Phase 2.27's `BodyStream`, which orders the chunks, counts the bytes and refuses an overshoot, and the
@@ -227,13 +227,13 @@ making Blood the default provider.
 
 ## 2. What Phase 1 already gives this phase
 
-- `nexus.engine.DownloadEngine` — the contract, unchanged by Phase 2 except for the additions in
+- `bloodflow.engine.DownloadEngine` — the contract, unchanged by Phase 2 except for the additions in
   §5.
 - `CommandResult` with `Applied` / `AlreadyApplied` / `Accepted` / `Rejected`, so an asynchronous
   accept is expressible without inventing a second answer type.
 - `ShutdownReport` with per-task `Settlement`, so a shutdown that leaves a worker writing bytes is
   a contract violation rather than a judgement call.
-- `nexus.runtime.Bus` (bounded, lossy, counted) and `TaskSnapshot` as the authoritative state.
+- `bloodflow.runtime.Bus` (bounded, lossy, counted) and `TaskSnapshot` as the authoritative state.
 - The deterministic harness pattern: `DownloadEngine.Memory` + `MemoryControl`, and
   `Clock.Fixed` + counter identifiers, which the conformance suite already drives.
 
@@ -254,7 +254,7 @@ not a summary.
 
 | # | Milestone | Exit criteria |
 | --- | --- | --- |
-| M1 | `nexus.engine.Http.Skeleton`: initialize, create, start, cancel, status, statistics, shutdown — no bytes yet, one worker that immediately completes a zero-byte body | all Phase 1 conformance tests run against it, unchanged, with `DownloadEngine.Memory` removed from the file |
+| M1 | `bloodflow.engine.Http.Skeleton`: initialize, create, start, cancel, status, statistics, shutdown — no bytes yet, one worker that immediately completes a zero-byte body | all Phase 1 conformance tests run against it, unchanged, with `DownloadEngine.Memory` removed from the file |
 | M2 | Single-stream GET with a loopback test server (`pkg/http` server in-process, byte-range scripted) | deterministic tests for: content length, chunked body, truncation, connection reset, 404/500, redirect chain, timeout, and cancel mid-stream; no test reaches a public host |
 | M3 | Ranges + segments: probe `Accept-Ranges`, plan segments, N workers through one `scope` | one worker per task invariant proven; segment boundaries and remainder bytes covered by scripted ranges; `max_connections` honoured |
 | M4 | Resume + integrity: checkpoint file, SHA-256 verification, retry with backoff, `pause(deadline_ms)` durability | kill -9 between every write pair leaves a resumable or cleanly-failed task, never a corrupt output; retry respects the category's retryability |
@@ -262,7 +262,7 @@ not a summary.
 
 ## 5. Contract additions Phase 2 must justify
 
-Any change to `nexus.engine` is a contract version bump (`CONTRACT_MAJOR`/`CONTRACT_MINOR`), and
+Any change to `bloodflow.engine` is a contract version bump (`CONTRACT_MAJOR`/`CONTRACT_MINOR`), and
 `ProviderInfo.is_compatible` already refuses an unknown major. Anticipated additions, each added
 only when a test needs it:
 
@@ -287,7 +287,7 @@ Three options, in order of preference; the decision must be recorded before any 
    and `Capabilities.is_production_ready` already treats "HTTP only, no TLS" as the only
    production-ready combination it will claim.
 
-Until a decision exists, `nexus.engine.Http` must report `https: false` and refuse an `https`
+Until a decision exists, `bloodflow.engine.Http` must report `https: false` and refuse an `https`
 registration with `UnsupportedProtocol`. A silent downgrade to plain HTTP is never acceptable.
 
 ## 7. Test strategy (Phase 1's rules, carried forward)

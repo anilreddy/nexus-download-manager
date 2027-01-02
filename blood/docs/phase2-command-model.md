@@ -1,6 +1,6 @@
 # Phase 2.15 — the typed download command model
 
-Phase 2.15 adds `nexus.http.DownloadCommand`: eight typed variants describing what a caller wants to
+Phase 2.15 adds `bloodflow.http.DownloadCommand`: eight typed variants describing what a caller wants to
 change, and one pure function that says whether the collection could accept it.
 
 **Commands are declarative data.** Nothing handles, executes, dispatches or applies one. There is no
@@ -39,7 +39,7 @@ that first issue. Both are pure: they read the collection (a value) and return a
 
 | Rule | Where it comes from |
 | --- | --- |
-| identifier | `nexus.core.TaskId.is_nil` — the identifier type's own promise |
+| identifier | `bloodflow.core.TaskId.is_nil` — the identifier type's own promise |
 | `Add` | `record.issues()` (metadata, progress, integrity, failure consistency), then `conflict` if the id is held |
 | `Remove` | `not_found` when the id is not held |
 | `Pause` | `DownloadState.validate_transition(state, paused)` — the lifecycle table |
@@ -81,7 +81,7 @@ and this model's job ends at "coherent" or "here is why not".
 
 ## 5. Tests
 
-`nexus/http/src/command_tests.blood`, 15 cases:
+`bloodflow/http/src/command_tests.blood`, 15 cases:
 
 - all eight variants constructed, each naming its download through `target`;
 - a valid `Add` accepted; a duplicate refused as `conflict` with the exact message and `describe()`; an

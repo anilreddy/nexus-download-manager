@@ -13,16 +13,16 @@ what Phase 2.3 actually shipped.
 
 | Concern | Where | Notes |
 | --- | --- | --- |
-| Measurement | `nexus.core.Progress` | `received: u64`, `expected: Option<u64>`, `Copy`, immutable |
+| Measurement | `bloodflow.core.Progress` | `received: u64`, `expected: Option<u64>`, `Copy`, immutable |
 | Initial value | `Progress.initial(expected)` | nothing received; the total as the caller knows it |
 | Total known? | `Progress.is_total_known(p)` | false while the size is unknown — never a sentinel |
 | Complete? | `Progress.is_complete(p)` | `received == expected`, including `0 == 0` |
 | Reportable? | `Progress.can_report_progress(p)` | total known **and** `received <= expected` |
 | Percentage | `Progress.permille(p)` | `Option<u64>` in `0..=1000`; `None` when none can be derived |
 | Validation | `Progress.issues(p)`, `Progress.validate(p)` | the Phase 2.1 convention: report everything, fail with the first |
-| Reused Phase 1 types | `nexus.core.EngineError`, `nexus.core.ErrorCode` | no second error model |
+| Reused Phase 1 types | `bloodflow.core.EngineError`, `bloodflow.core.ErrorCode` | no second error model |
 
-`nexus.core` still declares no capability and depends on nothing, so the model cannot reach a host
+`bloodflow.core` still declares no capability and depends on nothing, so the model cannot reach a host
 service by accident. Phase 2.1's request contract and Phase 2.2's state model are untouched.
 
 ## 2. Numeric representation and precision
@@ -94,7 +94,7 @@ timer in the model, so "how fast" is not a question it can be asked.
 
 ## 6. Tests
 
-`nexus/core/src/progress_tests.blood`, 11 cases:
+`bloodflow/core/src/progress_tests.blood`, 11 cases:
 
 - **initial state** with a known total and with an unknown one, including that an unknown total is
   valid but unreportable;
