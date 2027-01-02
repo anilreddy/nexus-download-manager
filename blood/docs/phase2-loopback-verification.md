@@ -1,9 +1,11 @@
 # Phase 2.42b — the queue proven end to end, and the audit that came first
 
 Question this phase answers: **does the application layer that Phase 2.42 built actually download
-something, or does it only agree with the engine's type signatures?** The answer is now measured, not
-argued: seven tests in `nexus/desktop/src/loopback_tests.blood` drive a real socket and a real file
-through `Controller.add`, `Controller.start` and `Controller.complete`, on Ubuntu, Windows and macOS.
+something, or does it only agree with the engine's type signatures?** The answer is measured, not
+argued: thirteen tests in `nexus/desktop/src/loopback_tests.blood` drive a real socket and a real file
+through the queue, on Ubuntu, Windows and macOS — seven for the basic paths and six for the ones that
+had to be wired before they could be tested: resume, cancellation, a server error and a server that
+answers nothing at all.
 
 Nothing here is a new feature. No engine file was rewritten, no second engine exists, and the
 `https` refusal is untouched and still tested.
@@ -57,10 +59,17 @@ against bytes read back from the disk afterwards.
 | the queue refuses to start a paused download and starts it again after resume | a paused row is unstartable, holds no queue position, still leaves capacity, and is startable again after `resume`; an unknown id is refused the same way |
 | one slot runs one transfer, and the slot is taken from the entries themselves | with `max_concurrent = 1`, the second row is not startable **and does not dial**, queue positions are 1 and 2, and the slot frees when the first transfer completes |
 | stopping a running transfer is the queue's intent; the engine's answer still lands | `stop_all` marks the running row paused and counts it, and the engine's real answer still arrives at `complete` — the limitation is stated, not hidden |
+| a dropped transfer keeps its staging file and resumes at the byte it stopped at | two real exchanges on one listener: the first promises 896 bytes and delivers 89, the row records `written == 89`, and a staging file of **exactly 89 bytes** and its recovery record are on disk; `resume` re-queues it, the second leg asks for `89..`, gets a `206`, and the published file equals the payload byte for byte, with `resumed_from == 89` |
+| a server error fails the row, and the next attempt finishes it | a `500` is `.StatusRejected` with a non-empty reason and nothing on disk; `resume` re-queues it and a second exchange on the same port completes with the correct bytes |
+| a server that answers nothing fails the row and leaves the disk clean | accepted, drained, closed with no bytes: the row fails with 0 written, no file, no staging file, `failed == 1`, `running == 0`, and `remove` leaves an empty queue |
+| cancelling keeps the staged bytes when the policy keeps them | after a dropped leg, `cancel(id, KeepPartials)` empties the queue, reports `discarded == false`, and leaves both the staging file and the recovery record on disk |
+| cancelling discards the staged bytes and the record when the policy says so | the same setup with `DiscardPartials`: `discarded == true`, and neither the staging file nor the record survives |
+| a cancelled row is not brought back by the answer that arrives afterwards | cancelling while the answer is already on the wire drops the row; the exchange is still closed through `complete`, and its result is recorded nowhere — counts stay at zero |
 
-Overall: `blood test` reports `listed=0 picked=869 executed=869 passed=869 failed=0 skipped=0
+Overall: `blood test` reports `listed=0 picked=876 executed=876 passed=876 failed=0 skipped=0
 refused=0` on `ubuntu-latest`, `windows-latest` and `macos-latest`; `check`, `lint`, `load`, `build`,
-the bootstrap run and both conformance runs are green.
+the bootstrap run and both conformance runs are green, and `.github/workflows/blood-ci.yml` is
+byte-identical to the branch base.
 
 ## 4. What the tests found
 
@@ -71,7 +80,20 @@ way — it asked to start a second row with the single slot in use, the queue di
 ever going to answer that socket. `start` now refuses at capacity, before opening anything, and the
 rule is stated in its documentation.
 
-That is the second defect of this kind in the member. The first, in Phase 2.42, was `https`: the engine
+**A second defect: the queue deleted a file that was never written.** `partial_path` built the staging
+name as `name + ".part"`, while `nexus.disk` — the layer that actually writes it — uses `staging_name`,
+which is `name + ".nexus-part"`. `shutdown(DiscardPartials)` and `cancel` therefore removed a path that
+did not exist, and reported success while doing it. The helper now asks `nexus.disk.staging_name` for
+the leaf, and a unit test pins the name so the two cannot drift apart again.
+
+**A third: the resumable engine was unreachable from the application.** Phase 2.38 built
+`begin_resume` / `finish_resume` — 33 tests, a recovery record, `206` validation — and Phase 2.42's
+queue never called them. `start_resumed` and `complete_resumed` now carry the pair to the queue, and the
+resume test above is the first time a *queue* row has continued from a byte it stopped at. Recording is one function
+(`record`) for both exchange shapes, so a resumed download and a fresh one
+cannot disagree about what "completed" writes into the queue.
+
+That is the third defect of this kind in the member. The first, in Phase 2.42, was `https`: the engine
 accepts the URL and refuses at dial time, so a naive queue would show a row as queued and fail it a
 second later. Both were found by an assertion about behaviour, not by reading the code.
 
@@ -83,7 +105,7 @@ second later. Both were found by an assertion about behaviour, not by reading th
 | progress **during** a transfer | same seam: no callback, so the only intermediate accounting reachable from outside is what a *failed* transfer carries out (`§3`, third row) | a progress sink on `finish`, or a worker thread that polls |
 | two transfers running at the same instant | the tests are sequential by construction (one thread plays server too); `max_concurrent` is verified as a *decision*, not as two sockets open together | threads, or a server that can outlive one exchange |
 | `https` | unchanged Phase 2.33/2.42 position: no audited TLS at 0.0.30 | a TLS stack that can be integrated and tested |
-| resuming a failed row from its partial file | `begin_resume`/`finish_resume` exist and are tested in `nexus.download` (Phase 2.38), but the queue does not call them yet | wiring the queue to the resumable pair, and a test that fails a body mid-way and resumes it |
+| a resumed row **interrupted twice** | the queue path is tested for one interruption and one continuation; the engine's own 2.38 tests cover two in a row | a third leg at the controller level |
 
 An untested seam is not a working feature, so none of the five is claimed anywhere else in the docs.
 
@@ -112,3 +134,20 @@ blood test 'nexus.desktop.'
 The tests bind `127.0.0.1` on an ephemeral port and use the host's temp directory, so they need no
 network, no fixture and no privileges. They take the whole workspace's `blood test` time and add
 nothing measurable to it.
+
+## 8. The toolchain questions this phase asked, and the answers
+
+Phase 2.41 established that `ui` is a first-party `[ffi]` package this workspace cannot adopt. This
+phase asked the pinned compiler three more questions, from a temporary CI step that was reverted in the
+same phase; the workflow is byte-identical to the branch base.
+
+| Question | Answer | Evidence |
+| --- | --- | --- |
+| Is there a first-party thread or channel package? | **no** — `blood pkg search thread` and `… sync` both report *no first-party packages match* | probe annotations |
+| Does the runtime know what a thread is? | **yes** — the compiler offers `--tsan` on `test`/`build` and `profile --threads LIST` | `blood --help-all` |
+| Is there a GPU package? | **yes, `[pure]`**: `gpu — building blocks for GPU hosts, with a simulator for tests`; and `abi [pure] — C, Metal, WGSL and HLSL headers from Blood structs` | `blood pkg search gpu`, `… sys` |
+| Is there a native window anywhere in the catalogue? | **only through FFI**: `ui [ffi]`, `ui.desktop [ffi]`, and `vt [pure]` as a windowless renderer | `blood pkg search window` |
+| Can the standard library be listed? | **not as text**: the store is a packed binary (`std.pack`, `std.names`, `std.catalog.index`); module paths such as `std/sys/process.blood`, `std/os/fd/cpath.blood`, `std/draw.blood` appear inside it, and a thread or channel module could not be confirmed by name | probe annotations |
+
+The last row is the honest limit of this audit: it says what could **not** be established, which is the
+reason the worker thread stays out of scope rather than being designed around an assumption.
