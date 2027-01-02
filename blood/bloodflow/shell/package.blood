@@ -27,7 +27,10 @@ Package {
     test_caps: [.Env, .Stdio]
     deps: [
         Dep { name: "bloodflow.config", caps: [] }
-        Dep { name: "bloodflow.platform", caps: [] }
+        Dep { name: "bloodflow.platform", caps: [], allow_ffi: true }
         Dep { name: "bloodflow.ui", caps: [] }
     ]
+    // No C symbols of its own: this line is what lets the program's `main` provide the X11 service
+    // it reaches through `bloodflow.platform`, which is the dep above marked `allow_ffi`.
+    ffi: Ffi {}
 }

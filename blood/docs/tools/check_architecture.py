@@ -118,6 +118,14 @@ def package_files(workspace_dir: pathlib.Path) -> dict[str, dict]:
         caps = re.search(r"^\s*caps:\s*\[([^\]]*)\]", text, re.M)
         entry = re.search(r'^\s*entry:\s*"([^"]+)"', text, re.M)
         ffi = re.search(r"^\s*ffi:\s*(?!\.None)", text, re.M)
+        # A package may carry an *empty* `ffi: Ffi {}` to mark that something below it reaches C, which
+        # is what `allow_ffi` on its dep is for; listed symbols are what makes it a host adapter.
+        ffi_symbols = []
+        if ffi:
+            block = text[ffi.start():]
+            listed = re.search(r"symbols:\s*\[(.*?)\]", block, re.S)
+            if listed:
+                ffi_symbols = re.findall(r'"([^"]+)"', listed.group(1))
         caps_declared = re.search(r"^\s*caps:\s*\[", text, re.M) is not None
         packages[name.group(1)] = {
             "dir": manifest.parent,
@@ -126,6 +134,7 @@ def package_files(workspace_dir: pathlib.Path) -> dict[str, dict]:
             "caps": [c.strip() for c in (caps.group(1) if caps else "").split(",") if c.strip()],
             "entry": entry.group(1) if entry else None,
             "ffi": ffi is not None,
+            "ffi_symbols": ffi_symbols,
             "caps_declared": caps_declared,
         }
     return packages
@@ -257,11 +266,11 @@ def main() -> int:
     for name, meta in packages.items():
         if name in PURE and meta["caps"]:
             failures.append(f"{name}: is pure and must declare no capability, found {meta['caps']}")
-        if name in HOST_FFI and not meta["ffi"]:
+        if name in HOST_FFI and not meta["ffi_symbols"]:
             failures.append(f"{name}: is in HOST_FFI but declares no `ffi` block")
-        if meta["ffi"] and name not in HOST_FFI:
+        if meta["ffi_symbols"] and name not in HOST_FFI:
             failures.append(
-                f"{name}: declares `ffi`, and only {', '.join(HOST_FFI)} may: a native call is the "
+                f"{name}: lists C symbols, and only {', '.join(HOST_FFI)} may: a native call is the "
                 "platform package's job, not a package's own"
             )
         if name in HOST_FFI and meta["caps_declared"]:
