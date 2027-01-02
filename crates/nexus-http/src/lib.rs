@@ -1,4 +1,4 @@
-//! HTTP/HTTPS download engine for NEXUS Phase 2.
+//! HTTP/HTTPS download engine for BloodFlow Phase 2.
 //!
 //! The engine implements `nexus_core::DownloadEngine`: single-stream and
 //! segmented transfers, pause/resume/cancel, retry with backoff, and

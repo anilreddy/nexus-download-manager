@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Create or verify NEXUS signed update metadata using only Python + OpenSSL.
+"""Create or verify BloodFlow signed update metadata using only Python + OpenSSL.
 
 The private key is read from a file and is never printed or embedded in the
 metadata. The signature covers canonical JSON payload bytes, matching
@@ -235,7 +235,7 @@ def create_metadata(args: argparse.Namespace) -> None:
         and not path.name.endswith((".txt", ".json"))
     )
     if not files:
-        raise ValueError(f"no NEXUS package files found in {assets_dir}")
+        raise ValueError(f"no BloodFlow package files found in {assets_dir}")
     assets = []
     seen = set()
     for path in files:
@@ -261,7 +261,7 @@ def create_metadata(args: argparse.Namespace) -> None:
         "minimum_version": version,
         "assets": assets,
         "notes": [
-            f"NEXUS {version} {args.channel} release. Review and install packages manually."
+            f"BloodFlow {version} {args.channel} release. Review and install packages manually."
         ],
     }
     validate_payload(payload, version)

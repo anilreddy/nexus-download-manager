@@ -1,6 +1,6 @@
-# NEXUS Blood foundation (migration Phase 1)
+# BloodFlow Blood foundation (migration Phase 1)
 
-This directory is the Blood-native foundation for NEXUS Download Manager. It is a separate
+This directory is the Blood-native foundation for BloodFlow Download Manager. It is a separate
 workspace from the Rust workspace at the repository root: nothing here is compiled into the
 shipping beta, and nothing under `crates/` has been removed, edited for Blood's benefit, or given
 a new dependency.
@@ -75,7 +75,7 @@ error, or a database.
   workaround status per host, with no unvalidated support claim.
 - [`phase1-storage-compatibility.md`](phase1-storage-compatibility.md) — the SQLite schema and the
   no-destructive-migration rule.
-- [`phase1-desktop-ui-feasibility.md`](phase1-desktop-ui-feasibility.md) — whether a native NEXUS
+- [`phase1-desktop-ui-feasibility.md`](phase1-desktop-ui-feasibility.md) — whether a native BloodFlow
   window can be Blood, what blocks it, and why GPUI stays for now.
 - [`rust-migration-register.md`](rust-migration-register.md) — the per-component register:
   current implementation, intended Blood replacement, required capabilities, dependencies,
@@ -209,10 +209,16 @@ error, or a database.
   against the capabilities Blood `0.0.30` was verified to have — and an explicit statement that none of
   it is implemented.
 
+- [`phase2-branding-bloodflow.md`](phase2-branding-bloodflow.md) — Phase 2.44: the branding migration
+  — NEXUS Download Manager becomes BloodFlow Download Manager, powered by Blood: the identity module
+  and its five tests, the mark and the seven-entry icon regenerated from geometry with no image
+  library, the Blood palette ported to the Rust interface and the one contrast assertion that changed
+  shape (accent is a fill, its label keeps 4.5:1), the identifiers the rename refuses to touch, the
+  package-naming decision and the three-step recipe for it, and every remaining `NEXUS` in the tree.
 - [`phase2-theme-blood-palette.md`](phase2-theme-blood-palette.md) — Phase 2.43: the Blood palette —
   the language's red as the one accent, the four brief tokens that were refined because they measured
   below 4.5:1, the contrast floors CI now enforces in integers, the two named motions, and
-  [`nexus-theme-preview.html`](nexus-theme-preview.html), a colour sheet generated from the source and
+  [`bloodflow-theme-preview.html`](bloodflow-theme-preview.html), a colour sheet generated from the source and
   labelled as not a screenshot.
 
 ## Invariants this phase keeps

@@ -45,7 +45,7 @@ impl NexusView {
                 .child(
                     v_flex()
                         .gap_0()
-                        .child(div().font_bold().text_lg().child("NEXUS"))
+                        .child(div().font_bold().text_lg().child("BloodFlow"))
                         .child(
                             div()
                                 .text_xs()

@@ -14,7 +14,7 @@ members = [
 resolver = "2"
 # The vendored rqbit libraries have their own upstream workspace manifest.
 # Exclude them here so workspace-inherited dependencies do not resolve against
-# NEXUS's manifest instead.
+# BloodFlow's manifest instead.
 exclude = ["vendor/rqbit"]
 
 [workspace.package]
@@ -81,7 +81,7 @@ strip = "debuginfo"
 zbus = { path = "vendor/zbus/zbus" }
 # librqbit 9.1.0 does not expose live per-torrent limiters. Keep the upstream
 # sources and add that API without changing the peer/tracker implementation.
-# Patch the internal crates too so NEXUS's direct bencode/core dependencies and
+# Patch the internal crates too so BloodFlow's direct bencode/core dependencies and
 # librqbit itself use identical Rust types.
 librqbit = { path = "vendor/rqbit/crates/librqbit" }
 librqbit-bencode = { path = "vendor/rqbit/crates/bencode" }

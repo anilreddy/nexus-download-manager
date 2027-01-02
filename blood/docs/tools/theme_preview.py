@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Render the NEXUS colour sheet from the tokens in `nexus/ui/src/theme.blood`.
+"""Render the BloodFlow colour sheet from the tokens in `nexus/ui/src/theme.blood`.
 
 This writes an HTML page that shows the palettes, the controls they produce and the measured contrast of
 every text pair. It parses the Blood source so the sheet cannot drift from the code, and it prints
@@ -66,6 +66,38 @@ def parse_palette(source: str, name: str) -> dict:
             raise SystemExit("role %s missing from Theme.%s" % (role, name))
         found[role] = "#%02X%02X%02X" % tuple(int(part) for part in match.groups())
     return found
+
+
+def parse_product(source: str) -> dict:
+    """The product's names, read from `product.blood` so the sheet cannot invent its own."""
+    found = {}
+    for function in ("product_name", "product_short", "product_tagline"):
+        match = re.search(
+            r'pub fn %s\(\) -> str \{\s*"([^"]+)"' % function, source)
+        if not match:
+            raise SystemExit("%s missing from product.blood" % function)
+        found[function] = match.group(1)
+    return found
+
+
+def brand_header(product: dict, dark: dict) -> str:
+    """The wordmark the sheet opens with: the mark, the name, the tagline. Not a screenshot."""
+    return f"""
+<div class="brand" style="background:{dark['canvas']};color:{dark['text_primary']}">
+  <svg width="30" height="30" viewBox="0 0 256 256" aria-hidden="true">
+    <path d="M128 32C128 32 196 104 196 146A68 68 0 0 1 60 146C60 104 128 32 128 32Z"
+          fill="{dark['focus']}"/>
+    <path d="M96 110L128 142L160 110V139L128 171L96 139Z" fill="{dark['canvas']}"/>
+  </svg>
+  <div>
+    <div class="brand-name">{product['product_name']}</div>
+    <div class="brand-tag" style="color:{dark['focus']}">{product['product_tagline']}</div>
+  </div>
+  <div class="brand-note" style="color:{dark['text_secondary']}">
+    Mark, name and tagline read from <code>product.blood</code>; every colour below from
+    <code>theme.blood</code>.
+  </div>
+</div>"""
 
 
 def swatch(role: str, value: str) -> str:
@@ -150,17 +182,24 @@ def contrast_table(light: dict, dark: dict) -> str:
 def main() -> int:
     parser = argparse.ArgumentParser()
     root = pathlib.Path(__file__).resolve().parents[2]
-    parser.add_argument("--out", default=str(root / "docs" / "nexus-theme-preview.html"))
+    parser.add_argument("--out", default=str(root / "docs" / "bloodflow-theme-preview.html"))
     args = parser.parse_args()
     source = (root / "nexus" / "ui" / "src" / "theme.blood").read_text(encoding="utf-8")
+    product_source = (root / "nexus" / "ui" / "src" / "product.blood").read_text(
+        encoding="utf-8")
+    product = parse_product(product_source)
     light = parse_palette(source, "light")
     dark = parse_palette(source, "dark")
     page = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
-<title>NEXUS — Blood palette preview</title>
+<title>BloodFlow — Blood palette preview</title>
 <style>
   :root { color-scheme: light dark; }
   body { margin:0; font:15px/1.5 -apple-system, "Segoe UI", Roboto, sans-serif; background:#EFEFF3; }
+  .brand { display:flex; align-items:center; gap:14px; padding:20px 24px 16px; }
+  .brand-name { font-size:17px; font-weight:650; letter-spacing:.2px; }
+  .brand-tag { font-size:12px; font-weight:600; letter-spacing:.06em; text-transform:uppercase; }
+  .brand-note { margin-left:auto; font-size:12px; max-width:46ch; }
   .notice { padding:14px 20px; background:#101014; color:#F5F5F7; font-size:13px; }
   .notice b { color:#F04452; }
   .panel { padding:24px; margin:0; }
@@ -198,6 +237,7 @@ def main() -> int:
   .fail { color:#A80E28; font-weight:700; }
   .motion { display:flex; gap:24px; flex-wrap:wrap; font-size:13px; }
 </style></head><body>
+__BRAND__
 <div class="notice"><b>Colour sheet, not a screenshot.</b> Every value below is parsed from
 <code>nexus/ui/src/theme.blood</code> at the commit this file was generated from, and the contrast
 column is computed with the WCAG 2.4 curve. No window exists in this build: nothing here was captured
@@ -224,6 +264,7 @@ from a running application, and nothing here is a claim that one runs.</div>
 </body></html>
 """
     page = (page
+            .replace("__BRAND__", brand_header(product, dark))
             .replace("__LIGHT__", panel("Light", light, "light"))
             .replace("__DARK__", panel("Dark", dark, "dark"))
             .replace("__TABLE__", contrast_table(light, dark)))

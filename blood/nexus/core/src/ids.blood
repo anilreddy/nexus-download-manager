@@ -1,4 +1,4 @@
-/// Identifier newtypes shared by every NEXUS Blood package.
+/// Identifier newtypes shared by every BloodFlow package.
 namespace nexus.core;
 
 /// Stable identifier of one download task.

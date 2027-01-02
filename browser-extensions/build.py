@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build and statically validate the NEXUS browser extensions."""
+"""Build and statically validate the BloodFlow browser extensions."""
 
 from __future__ import annotations
 
@@ -67,7 +67,7 @@ def build(output: Path) -> None:
             (destination / "background.js").write_text(
                 common + "\n" + background, encoding="utf-8"
             )
-    print(f"Built and validated NEXUS extensions in {output}")
+    print(f"Built and validated BloodFlow extensions in {output}")
 
 
 def main() -> None:

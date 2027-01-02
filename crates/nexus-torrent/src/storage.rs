@@ -1,7 +1,7 @@
-//! Filesystem storage with NEXUS path and lifecycle safeguards.
+//! Filesystem storage with BloodFlow path and lifecycle safeguards.
 //!
 //! `librqbit` supplies the piece scheduler and peer protocol. This module
-//! supplies its storage interface, but keeps all path decisions at the NEXUS
+//! supplies its storage interface, but keeps all path decisions at the BloodFlow
 //! boundary. Paths are validated before any directory or file is created,
 //! existing symlinks below the destination are rejected, and positioned I/O
 //! lets the same handles be handed between live and paused torrent states.
@@ -109,7 +109,7 @@ impl StorageFactory for NexusStorageFactory {
 
     fn is_type_id(&self, type_id: TypeId) -> bool {
         // JSON fastresume deliberately recognizes the upstream filesystem
-        // backend. The NEXUS wrapper preserves that contract while adding
+        // backend. The BloodFlow wrapper preserves that contract while adding
         // validation around every operation.
         StorageFactory::is_type_id(&FilesystemStorageFactory::default(), type_id)
     }

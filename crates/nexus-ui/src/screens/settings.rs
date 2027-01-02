@@ -829,7 +829,10 @@ impl NexusView {
                 .child(
                     div()
                         .text_sm()
-                        .child(format!("NEXUS {}", env!("CARGO_PKG_VERSION"))),
+                        .child(format!(
+                            "BloodFlow {} — Powered by Blood",
+                            env!("CARGO_PKG_VERSION")
+                        )),
                 )
                 .child(
                     div()

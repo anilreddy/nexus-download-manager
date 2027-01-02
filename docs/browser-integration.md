@@ -24,7 +24,7 @@ permissions and the wire protocol.
 
 ## Connection details and secret handling
 
-The desktop worker keeps the bridge token in `browser-token` below the NEXUS
+The desktop worker keeps the bridge token in `browser-token` below the BloodFlow
 application data directory. When the listener starts, it writes
 `browser-connection.json` in the same directory with this shape:
 

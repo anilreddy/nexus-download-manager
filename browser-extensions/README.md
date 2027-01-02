@@ -1,6 +1,6 @@
-# NEXUS browser extensions
+# BloodFlow browser extensions
 
-The extension packages can intercept actual HTTP/HTTPS browser download events and submit them to NEXUS when interception is enabled. They also provide an explicit context-menu action. Chrome and Edge use the
+The extension packages can intercept actual HTTP/HTTPS browser download events and submit them to BloodFlow when interception is enabled. They also provide an explicit context-menu action. Chrome and Edge use the
 same Manifest V3 package; Firefox uses a separate Manifest V2 package.
 
 ## Build and validate
@@ -26,7 +26,7 @@ The generated `browser-extensions/dist/` directory is ignored by Git.
 
 Enable **Browser integration** in the desktop settings. The worker writes the
 actual loopback port and generated token to `browser-connection.json` below the
-NEXUS application data directory (alongside `browser-token`). Copy those two
+BloodFlow application data directory (alongside `browser-token`). Copy those two
 values into the extension popup once. The connection file is separate from
 Phase 4 settings JSON and must be treated as a secret; it is removed when the
 listener stops. If Automatic port selection is used, the connection file contains
@@ -34,9 +34,9 @@ the OS-assigned port rather than zero.
 
 ## Permissions and data flow
 
-- `downloads` observes actual browser download creation events. When interception is enabled, the extension submits the URL and suggested filename to NEXUS, then cancels the browser transfer only after NEXUS accepts the submission.
+- `downloads` observes actual browser download creation events. When interception is enabled, the extension submits the URL and suggested filename to BloodFlow, then cancels the browser transfer only after BloodFlow accepts the submission.
 - If the local bridge is unavailable or rejects a submission, the browser download is left running.
-- `contextMenus` provides the explicit **Send link to NEXUS** action.
+- `contextMenus` provides the explicit **Send link to BloodFlow** action.
 - `storage` stores bridge settings in the extension only.
 - Host permissions allow capture of HTTP/HTTPS pages and requests to the
   loopback bridge. The native bridge binds only to `127.0.0.1`; it is never

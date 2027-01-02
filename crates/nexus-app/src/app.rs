@@ -88,7 +88,7 @@ pub fn run() -> anyhow::Result<()> {
         .worker_threads(2)
         .enable_all()
         .build()
-        .context("could not create the NEXUS worker runtime")?;
+        .context("could not create the BloodFlow worker runtime")?;
     let worker = std::thread::Builder::new()
         .name("nexus-worker".to_owned())
         .spawn(move || {
@@ -100,7 +100,7 @@ pub fn run() -> anyhow::Result<()> {
                 browser_command_sender,
             ));
         })
-        .context("could not start the NEXUS worker")?;
+        .context("could not start the BloodFlow worker")?;
 
     let app_bridge = bridge.clone();
     let view_bridge = bridge.clone();
@@ -139,7 +139,7 @@ pub fn run() -> anyhow::Result<()> {
                 ..Default::default()
             };
             gpui_kit::open_window(options, cx, move |window, cx| {
-                window.set_window_title("NEXUS");
+                window.set_window_title("BloodFlow Download Manager");
                 let bridge = view_bridge.clone();
                 let initial_snapshot = snapshot_receiver.borrow().clone();
                 cx.new(move |cx| {
@@ -621,7 +621,7 @@ async fn worker_session(
     remote_runtime.stop().await;
     let _ = engine.shutdown().await;
     database.close().await;
-    tracing::info!("NEXUS worker shut down");
+    tracing::info!("BloodFlow worker shut down");
     WorkerSessionExit::Shutdown
 }
 
@@ -1036,7 +1036,7 @@ async fn run_update_download(
     {
         Ok(staged) => {
             let message = format!(
-                "Package verified at {}. Install it manually; NEXUS has not replaced the running app.",
+                "Package verified at {}. Install it manually; BloodFlow has not replaced the running app.",
                 staged.path.display()
             );
             state.pending_update = None;

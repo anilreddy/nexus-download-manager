@@ -1,6 +1,6 @@
-//! Asynchronous NEXUS adapter for the maintained `librqbit` engine.
+//! Asynchronous BloodFlow adapter for the maintained `librqbit` engine.
 //!
-//! The adapter owns NEXUS task identity, SQLite snapshots, bounded events,
+//! The adapter owns BloodFlow task identity, SQLite snapshots, bounded events,
 //! and lifecycle operations. `librqbit` owns tracker/DHT discovery, peer wire
 //! protocol, piece verification/scheduling, and upload traffic.
 
@@ -189,7 +189,7 @@ impl TorrentEngine {
             concurrent_init_limit: Some(config.disk_io_concurrency as usize),
             peer_limit: Some(config.max_peer_connections as usize),
             ratelimits: limits_config(&config)?,
-            client_name_and_version: Some("NEXUS/0.1".to_owned()),
+            client_name_and_version: Some("BloodFlow/0.1".to_owned()),
             ipv4_only: offline,
             ..Default::default()
         };
@@ -268,7 +268,7 @@ impl TorrentEngine {
         result
     }
 
-    /// Restore NEXUS task records to handles already restored by the session,
+    /// Restore BloodFlow task records to handles already restored by the session,
     /// adding missing nonterminal torrents in a paused state. Active records
     /// are never started automatically during recovery. Missing terminal
     /// records remain saved without creating a new upstream torrent. Saved
@@ -624,7 +624,7 @@ impl TorrentEngine {
             .any(|existing| existing.info_hash() == handle.info_hash())
         {
             // Do not delete an AlreadyManaged handle: it may belong to a
-            // different NEXUS task or to an earlier recovery attempt.
+            // different BloodFlow task or to an earlier recovery attempt.
             return Err(EngineError::InvalidState);
         }
         self.handles.write().await.insert(task.id, handle.clone());
@@ -1194,7 +1194,7 @@ async fn prepare_session_persistence(
             TorrentEngineError::Start("persisted session has no torrent map".to_owned())
         })?;
     let mut changed = false;
-    // `rqbit` restores every session entry before NEXUS can apply its own
+    // `rqbit` restores every session entry before BloodFlow can apply its own
     // recovery policy. Remove known terminal/cancelled tasks before that
     // happens; unknown legacy entries are retained and forced paused below.
     let previous_len = torrents.len();

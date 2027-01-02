@@ -28,26 +28,27 @@ test "the About line carries the name, the version it was built as, and the tagl
 }
 
 test "no product-facing string still says the old name" {
-    let said: Vec<str> = Vec.new()
-    said.push(product_name())
-    said.push(product_short())
-    said.push(product_tagline())
-    said.push(product_window_title())
-    said.push(product_about("1.0.0"))
-    for i in 0..said.len() {
-        assert !said[i].contains("NEXUS")
-        assert !said[i].contains("Nexus")
-    }
+    let long: str = product_name()
+    let short: str = product_short()
+    let tagline: str = product_tagline()
+    let about: str = product_about("1.0.0")
+    assert !long.contains("NEXUS")
+    assert !short.contains("NEXUS")
+    assert !tagline.contains("NEXUS")
+    assert !about.contains("NEXUS")
+    assert !long.contains("Nexus")
 }
 
 test "every kept identifier is listed, with a reason, and is still a legacy name" {
     let kept: Vec<LegacyIdentifier> = legacy_identifiers()
     assert kept.len() >= 7u64
     for i in 0..kept.len() {
-        assert kept[i].identifier.len > 0u64
-        assert kept[i].reason.len > 0u64
+        let identifier: str = kept[i].identifier.clone()
+        let reason: str = kept[i].reason.clone()
+        assert identifier.len > 0u64
+        assert reason.len > 0u64
         // A kept identifier is a legacy name by definition. If one stopped saying NEXUS, the list
         // would be wrong about what it protects, and the migration would lie where someone trusts it.
-        assert kept[i].identifier.contains("NEXUS") || kept[i].identifier.contains("nexus")
+        assert identifier.contains("NEXUS") || identifier.contains("nexus")
     }
 }

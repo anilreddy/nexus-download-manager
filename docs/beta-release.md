@@ -1,6 +1,6 @@
 # Beta desktop release pipeline
 
-The beta pipeline builds NEXUS from the Rust workspace using the native GPUI
+The beta pipeline builds BloodFlow from the Rust workspace using the native GPUI
 application. It does not introduce Electron, Tauri, or a second runtime.
 
 ## Build and validation triggers
@@ -37,7 +37,7 @@ run ID from the URL and open **Actions → Publish validated beta → Run workfl
 Provide that build run ID and the exact version used for the build.
 
 The publish-only workflow downloads the four existing `beta-*` artifacts from
-that run, verifies that the source run is a successful NEXUS beta build, checks
+that run, verifies that the source run is a successful BloodFlow beta build, checks
 the package matrix and SHA-256 checksums again, and creates or updates the
 GitHub prerelease. It does not compile Rust or rerun the platform packaging
 jobs. If publishing fails, rerun only the publish-only workflow with the same

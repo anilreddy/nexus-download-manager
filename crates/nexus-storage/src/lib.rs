@@ -1,4 +1,4 @@
-//! Asynchronous SQLite persistence for NEXUS metadata and user settings.
+//! Asynchronous SQLite persistence for BloodFlow metadata and user settings.
 //!
 //! File contents are never stored here. All queries use bound parameters and
 //! all database calls are async so callers can keep them off the UI thread.

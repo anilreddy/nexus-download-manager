@@ -1,4 +1,4 @@
-/// Transfer protocols the NEXUS engine contract names.
+/// Transfer protocols the BloodFlow engine contract names.
 namespace nexus.core;
 
 /// A transfer protocol a download engine implements.
@@ -38,7 +38,7 @@ pub fn Protocol.matches_uri(p: Protocol, uri: str) -> bool {
     }
 }
 
-/// The protocol whose scheme `uri` names, or `None` when the scheme is not one NEXUS opens.
+/// The protocol whose scheme `uri` names, or `None` when the scheme is not one BloodFlow opens.
 pub fn Protocol.from_uri(uri: str) -> Option<Protocol> {
     if uri.starts_with("https://") {
         return .Some(.Https)

@@ -29,7 +29,7 @@ acceptance remain outstanding.
 
 - Upstream unresolved-metadata deletion in `librqbit` still contains an
   `expect` panic hazard at `crates/librqbit/src/session.rs:1465` in the pinned
-  source. NEXUS has a guard and reconciliation logic, but that behavior has not
+  source. BloodFlow has a guard and reconciliation logic, but that behavior has not
   been exercised in a real-network recovery test.
 - Persistence tests do not yet fully cover companion-cleanup failure paths or
   metadata rollback. Successful migrations and ordinary metadata tests do not

@@ -1,4 +1,4 @@
-/// `nexus.core`: provider-neutral domain models for the Blood-native NEXUS foundation.
+/// `nexus.core`: provider-neutral domain models for the Blood-native BloodFlow foundation.
 ///
 /// Identifiers, protocol and lifecycle enums, structured errors, the create request, the download's
 /// own state, transition table and progress measurement, status and statistics snapshots, engine

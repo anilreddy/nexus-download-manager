@@ -79,7 +79,7 @@ pub struct ApplicationConfig {
 impl Default for ApplicationConfig {
     fn default() -> Self {
         Self {
-            name: "NEXUS".to_owned(),
+            name: "BloodFlow".to_owned(),
             theme: ThemePreference::System,
             start_minimized: false,
             launch_at_login: false,
@@ -724,7 +724,7 @@ mod tests {
 
     const VALID: &str = r#"
 [application]
-name = "NEXUS"
+name = "BloodFlow"
 theme = "dark"
 start_minimized = true
 

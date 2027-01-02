@@ -2,7 +2,7 @@
 
 ## Scope
 
-NEXUS Phase 3 implements HTTP/HTTPS and BitTorrent download engines on the
+BloodFlow Phase 3 implements HTTP/HTTPS and BitTorrent download engines on the
 Phase 1 foundation. `nexus-http` implements single-stream and segmented HTTP
 transfers, while `nexus-torrent` adapts the pinned `librqbit` engine for strict
 BitTorrent v1 metainfo and magnet parsing. Both engines support lifecycle
@@ -91,7 +91,7 @@ acceptance on each target desktop; CI compilation is not proof of delivery.
 preference is applied at startup (default `info`). Storage failures retain
 error details in logs and produce short, non-sensitive UI errors. `thiserror`
 defines domain and adapter errors; `anyhow` handles application startup and
-worker orchestration. No `unsafe` code is used in NEXUS crates.
+worker orchestration. No `unsafe` code is used in BloodFlow crates.
 
 ## Engine contracts
 

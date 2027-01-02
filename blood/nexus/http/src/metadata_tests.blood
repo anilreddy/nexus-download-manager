@@ -11,7 +11,7 @@ priv fn fixed_id() -> nexus.core.TaskId {
 priv fn complete(uri: str) -> DownloadMetadata {
     DownloadMetadata {
         task_id: fixed_id(),
-        display_name: "NEXUS release archive",
+        display_name: "BloodFlow release archive",
         request: HttpRequest {
             protocol: nexus.core.Protocol.Http,
             source_uri: uri.clone(),
@@ -49,7 +49,7 @@ priv fn refusal(m: DownloadMetadata) -> Option<nexus.core.EngineError> {
 
 test "complete metadata is accepted as stated" {
     let m = complete("http://example.invalid/releases/release.tar")
-    assert m.display_name == "NEXUS release archive"
+    assert m.display_name == "BloodFlow release archive"
     assert m.content_type is .Some(_)
     assert m.suggested_filename is .Some(_)
     assert m.request.expected_length is .Some(_)

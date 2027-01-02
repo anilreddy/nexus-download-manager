@@ -26,7 +26,7 @@ fn embed_windows_icon() {
         .expect("Windows Resource Compiler (rc.exe) is required");
     assert!(
         compiled.success(),
-        "could not compile the NEXUS Windows icon resource"
+        "could not compile the BloodFlow Windows icon resource"
     );
     println!("cargo:rustc-link-arg-bin=nexus={}", res.display());
 }

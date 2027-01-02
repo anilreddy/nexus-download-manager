@@ -1,8 +1,10 @@
-# NEXUS Download Manager
+# BloodFlow Download Manager
+
+**Powered by Blood.**
 
 A desktop download manager for Windows, macOS and Linux, built with Rust and GPUI.
 
-NEXUS supports HTTP/HTTPS downloads and BitTorrent v1 transfers in one application.
+BloodFlow supports HTTP/HTTPS downloads and BitTorrent v1 transfers in one application.
 
 ## Features
 
@@ -18,7 +20,7 @@ NEXUS supports HTTP/HTTPS downloads and BitTorrent v1 transfers in one applicati
 
 Visit the [GitHub Releases](https://github.com/anilreddy/nexus-download-manager/releases) page for available builds.
 
-NEXUS is currently in beta. Please report problems through [GitHub Issues](https://github.com/anilreddy/nexus-download-manager/issues). Include your operating system and steps to reproduce the issue.
+BloodFlow is currently in beta. Please report problems through [GitHub Issues](https://github.com/anilreddy/nexus-download-manager/issues). Include your operating system and steps to reproduce the issue.
 
 ## Build from source
 
@@ -53,6 +55,19 @@ cargo test --workspace --all-targets
 - [BitTorrent engine](docs/torrent-engine.md)
 - [Configuration](docs/configuration.md)
 - [Testing guide](docs/testing.md)
+
+## Coming from NEXUS
+
+BloodFlow is the same application under a new name. Nothing you already have moves: the data
+directory keeps its name, `nexus.db` keeps its name, `NEXUS_DATA_DIR` still points at your data, and
+an existing configuration file keeps the `application.name` it was written with. The package names an
+installed updater already looks for (`NEXUS-<version>-<platform>.<ext>`, `NEXUS.exe`,
+`Contents/MacOS/NEXUS`) are unchanged for this release, so update checking keeps working.
+
+What changed is what the product is called and how it looks: the window title, the sidebar, onboarding,
+the About line, the download engine's user agent, the browser extension titles and descriptions, the
+icons, and these documents. The full list — and every reference the rename deliberately left in place
+— is in [the branding migration record](blood/docs/phase2-branding-bloodflow.md).
 
 ## License
 

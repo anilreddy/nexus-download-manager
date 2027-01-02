@@ -30,7 +30,7 @@ reports the problem instead of starting with an invalid configuration.
 |---|---|---|---|---|
 | `torrent.max_peer_connections` | u32 | 512 | 1–4,096 | Default upstream peer limit; not a global cross-torrent connection cap |
 | `torrent.max_connections_per_torrent` | u32 | 64 | 1–256 | Per-torrent limit used for newly added torrents |
-| `torrent.max_concurrent_torrents` | u32 | 4 | 1–64 | Maximum active NEXUS transfers; new and resumed transfers check this limit |
+| `torrent.max_concurrent_torrents` | u32 | 4 | 1–64 | Maximum active BloodFlow transfers; new and resumed transfers check this limit |
 | `torrent.max_upload_speed_bps` | u64 | 0 | any | 0 = unlimited; session limiter and future torrents |
 | `torrent.max_download_speed_bps` | u64 | 0 | any | 0 = unlimited; session limiter and future torrents |
 | `torrent.enable_dht` | bool | true | — | DHT at session construction; changes apply after restart |

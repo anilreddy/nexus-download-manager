@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Exercise the real NEXUS window on a private X11 server. This is a graphical
+# Exercise the real BloodFlow window on a private X11 server. This is a graphical
 # smoke test, not a substitute for manual validation on every shipped OS.
 set -euo pipefail
 
@@ -40,7 +40,7 @@ cleanup() {
         wait "$wm_pid" 2>/dev/null || true
     fi
     if [[ $status -ne 0 && -f "$artifacts/app.log" ]]; then
-        echo '--- NEXUS application log ---' >&2
+        echo '--- BloodFlow application log ---' >&2
         cat "$artifacts/app.log" >&2
     fi
     exit "$status"
@@ -58,24 +58,24 @@ app_pid=$!
 window_id=''
 for ((attempt = 0; attempt < 120; attempt++)); do
     if ! kill -0 "$app_pid" 2>/dev/null; then
-        echo 'NEXUS exited before creating a visible window.' >&2
+        echo 'BloodFlow exited before creating a visible window.' >&2
         exit 1
     fi
-    window_id="$(xdotool search --onlyvisible --name 'NEXUS' 2>/dev/null | head -n 1 || true)"
+    window_id="$(xdotool search --onlyvisible --name 'BloodFlow' 2>/dev/null | head -n 1 || true)"
     if [[ -n "$window_id" ]]; then
         break
     fi
     sleep 0.25
 done
 if [[ -z "$window_id" ]]; then
-    echo 'NEXUS did not create a visible window within 30 seconds.' >&2
+    echo 'BloodFlow did not create a visible window within 30 seconds.' >&2
     exit 1
 fi
 window_ns="$(date +%s%N)"
 startup_ms=$(( (window_ns - start_ns) / 1000000 ))
 window_title="$(xdotool getwindowname "$window_id")"
-if [[ "$window_title" != *NEXUS* ]]; then
-    echo "Unexpected NEXUS window title: $window_title" >&2
+if [[ "$window_title" != *BloodFlow* ]]; then
+    echo "Unexpected BloodFlow window title: $window_title" >&2
     exit 1
 fi
 xdotool windowactivate --sync "$window_id" 2>/dev/null || true
@@ -107,7 +107,7 @@ for ((attempt = 0; attempt < 40; attempt++)); do
     sleep 0.25
 done
 if kill -0 "$app_pid" 2>/dev/null; then
-    echo 'NEXUS did not shut down after the native window close request.' >&2
+    echo 'BloodFlow did not shut down after the native window close request.' >&2
     exit 1
 fi
 set +e
@@ -118,7 +118,7 @@ app_pid=''
 shutdown_ns="$(date +%s%N)"
 shutdown_ms=$(( (shutdown_ns - close_ns) / 1000000 ))
 if [[ $app_status -ne 0 ]]; then
-    echo "NEXUS exited with status $app_status during the smoke test." >&2
+    echo "BloodFlow exited with status $app_status during the smoke test." >&2
     exit "$app_status"
 fi
 

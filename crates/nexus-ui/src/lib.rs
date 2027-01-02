@@ -1,4 +1,4 @@
-//! NEXUS native GPUI Kit presentation layer.
+//! BloodFlow native GPUI Kit presentation layer.
 //!
 //! This crate depends on the platform-independent core, never on SQLite or a
 //! download engine. Background services communicate through bounded snapshots

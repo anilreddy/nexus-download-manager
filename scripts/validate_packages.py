@@ -53,7 +53,7 @@ def check_archives(dist: Path) -> None:
     for pattern in (REQUIRED["macos-arm64-zip"], REQUIRED["macos-x64-zip"]):
         with zipfile.ZipFile(one(dist, pattern)) as archive:
             names = set(archive.namelist())
-            if not any(name.endswith("Contents/MacOS/NEXUS") for name in names):
+            if not any(name.endswith("Contents/MacOS/BloodFlow") for name in names):
                 raise ValueError(f"macOS ZIP has no app executable: {pattern}")
     with tarfile.open(one(dist, REQUIRED["linux-x64-tar"]), "r:gz") as archive:
         if not any(name.endswith("usr/bin/nexus") for name in archive.getnames()):

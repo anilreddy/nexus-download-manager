@@ -1,4 +1,4 @@
-//! Optional, authenticated remote management for NEXUS.
+//! Optional, authenticated remote management for BloodFlow.
 //!
 //! This crate is a transport and lifecycle boundary. Download orchestration,
 //! persistence and filesystem policy remain in the application and existing

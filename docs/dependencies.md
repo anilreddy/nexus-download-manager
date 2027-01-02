@@ -42,7 +42,7 @@ the patch with an advisory ignore. See [Security](security.md) and
 `vendor/rqbit` contains the library crates from `rqbit` `v9.1.0` (commit
 `4309d38769ef93f6ee4f01a1ab147009a197fa8f`). The focused backport stores one
 shared limiter per managed torrent and exposes live rate updates, including
-after pause/resume. The root patch entries keep NEXUS's direct bencode/core
+after pause/resume. The root patch entries keep BloodFlow's direct bencode/core
 dependencies on the same crate identities. See
 [`vendor/rqbit/BACKPORT.md`](../vendor/rqbit/BACKPORT.md); the Apache-2.0 license
 is retained in that directory.

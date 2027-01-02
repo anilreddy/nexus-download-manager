@@ -1,4 +1,4 @@
-# Contributing to NEXUS
+# Contributing to BloodFlow
 
 Thank you for contributing. Phase 1 is intentionally limited to the native
 shell, domain contracts, persistence, and tests; network transfer engines are

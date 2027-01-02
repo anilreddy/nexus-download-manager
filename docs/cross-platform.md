@@ -1,6 +1,6 @@
 # Cross-platform support
 
-NEXUS targets Windows 10/11, Linux and macOS. Hosted-runner results are not a
+BloodFlow targets Windows 10/11, Linux and macOS. Hosted-runner results are not a
 substitute for validation on each shipped OS version or a manual graphical UI
 review.
 

@@ -126,7 +126,7 @@ pub fn validate_source_policy(source: &TorrentSource, strict: bool) -> Result<()
             ))
         }
         TorrentSource::Magnet(magnet) if !magnet.trackers.is_empty() => {
-            // The pinned tracker client does not use NEXUS's validated DNS or
+            // The pinned tracker client does not use BloodFlow's validated DNS or
             // redirect transport. Reject tracker-bearing strict sources rather
             // than silently falling back to that compatibility network path.
             Err(SourceError::InvalidSource(
@@ -317,7 +317,7 @@ async fn read_url_source_bytes(mut response: reqwest::Response) -> Result<Vec<u8
 }
 
 /// Parse and validate v1 metainfo, including the exact info dictionary hash
-/// computed by `librqbit` and safe file/piece metadata for NEXUS.
+/// computed by `librqbit` and safe file/piece metadata for BloodFlow.
 pub fn parse_metainfo(bytes: &[u8]) -> Result<ParsedMetainfo, SourceError> {
     if bytes.is_empty() || bytes.len() > MAX_METAINFO_BYTES {
         return Err(SourceError::InvalidMetainfo(

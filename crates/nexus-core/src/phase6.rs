@@ -407,7 +407,7 @@ pub fn builtin_extension_manifests() -> Vec<ExtensionManifest> {
     vec![ExtensionManifest {
         id: "nexus.desktop".to_owned(),
         version: EXTENSION_MANIFEST_VERSION,
-        name: "NEXUS desktop capabilities".to_owned(),
+        name: "BloodFlow desktop capabilities".to_owned(),
         capabilities: vec![
             ExtensionCapability::DownloadListing,
             ExtensionCapability::DownloadControl,

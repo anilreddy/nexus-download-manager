@@ -1,4 +1,4 @@
-# NEXUS interface audit
+# BloodFlow interface audit
 
 ## Scope and method
 
@@ -10,7 +10,7 @@ those skills were executed.
 
 ## Fixes applied
 
-- Registered an original SVG/PNG NEXUS application icon with GPUI's X11 window
+- Registered an original SVG/PNG BloodFlow application icon with GPUI's X11 window
   icon API and added light/dark documentation marks.
 - Added a 960×600 minimum window size to protect the dense table columns.
 - Made the toolbar search field flexible instead of fixing it at 260px.
@@ -33,7 +33,7 @@ release validation remain outstanding.
 ## BoltTorrent-inspired workspace refresh
 
 The Phase 4 UI follow-up changes the native workspace toward the supplied
-BoltTorrent reference while retaining NEXUS's own identity and existing
+BoltTorrent reference while retaining BloodFlow's own identity and existing
 GPUI Kit components:
 
 - A compact status-oriented sidebar with live counts for all, active, queued,
