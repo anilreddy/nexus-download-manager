@@ -262,7 +262,7 @@ and Control elsewhere, and the path rules are tested against both Windows and PO
 
 ### Testing
 
-`blood test` runs the whole workspace — 991 cases in 76 suites — on all three runners. The bias is towards tests
+`blood test` runs the whole workspace — 993 cases in 76 suites — on all three runners. The bias is towards tests
 that would fail if the behaviour were wrong: real sockets with a real server on the other end, real
 files with a real rename, refusals asserted by code and message, and deterministic programs whose
 output is diffed between two runs to catch non-determinism. Where a test cannot be honest — a window, a
@@ -322,7 +322,7 @@ in [browser-extensions/README.md](browser-extensions/README.md).
 
 ```
 blood/                     the active implementation
-├── workspace.blood          23 members, the pinned toolchain, no fetched packages
+├── workspace.blood          25 members, the pinned toolchain, no fetched packages
 ├── bloodflow/
 │   ├── core/                domain types, validation, identifiers, capability set (no dependency)
 │   ├── config/              the configuration tree, its rules, BLOODFLOW_* overrides (no dependency)
@@ -342,6 +342,8 @@ blood/                     the active implementation
 │   ├── raster/              the CPU reference backend: paint list to pixels, and a PNG encoder
 │   ├── plates/              the program that renders the design's screens to PNG files
 │   ├── session/ runtime/    configuration, the event bus, shutdown, the log sink
+│   ├── platform/            the window interface and its X11 adapter (the only file naming a C symbol)
+│   ├── shell/               the desktop program root: a real window, a blocking event loop
 │   ├── app/                 the bootstrap program root
 │   ├── conformance/         the deterministic end-to-end program
 │   └── audit/               capability proofs for the pinned compiler (tests only)
@@ -361,11 +363,11 @@ does not exist.
 
 | | Windows | macOS | Linux |
 | --- | --- | --- | --- |
-| Load, check, lint, test (`991` cases) | **Tested**, `windows-latest` | **Tested**, `macos-latest` | **Tested**, `ubuntu-latest` |
+| Load, check, lint, test (`993` cases) | **Tested**, `windows-latest` | **Tested**, `macos-latest` | **Tested**, `ubuntu-latest` |
 | Build the program root (`blood build`) | **Tested** | **Tested** | **Tested** |
 | Real files: staging, `fsync`, rename | **Tested** (Windows flush) | **Tested** (`F_FULLFSYNC`) | **Tested** (POSIX rename) |
 | Shortcut conventions | **Tested** as a model | **Tested** as a model | **Tested** as a model |
-| Native window and event loop | **Planned** | **Planned** | **Planned** |
+| Native window and event loop | **Not implemented** — no adapter; the program builds and exits `3` | **Not implemented** — no adapter; the program builds and exits `3` | **Tested** — real X11 window under Xvfb, resized/focused/closed from a second process |
 | Installers (`setup.exe`, `.dmg`, `.AppImage`/`.deb`/`.rpm`) | **Planned** | **Planned** | **Planned** |
 | Auto-update | **Planned** | **Planned** | **Planned** |
 | Tray icon, notifications delivered to the OS | **Planned** | **Planned** | **Planned** |
