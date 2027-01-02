@@ -1,0 +1,130 @@
+/// The draw list: that its size is decided by the window and not by the work, that every row stays
+/// inside the clip that will cut it, and that a narrow window gives something up instead of squeezing.
+///
+/// These are the only rendering claims this phase makes, and they are claims about counts and
+/// rectangles, not about pixels. Nothing here shows a frame on a screen; nothing here claims to.
+namespace nexus.window;
+
+/// An ordinary window: wide enough for labels and source lines.
+priv fn nominal() -> Display {
+    Display.of(1100u64, 700u64)
+}
+
+/// The rectangle the sidebar is filled with, which is the second draw in every scene with a sidebar.
+priv fn sidebar_of(s: Scene) -> Rect {
+    match s.draws[1] {
+        .Fill { rect, .. } => rect,
+        _ => Rect { x: 0u64, y: 0u64, width: 0u64, height: 0u64 },
+    }
+}
+
+/// The first clip in `s`, or an empty rectangle when there is none.
+priv fn clip_of(s: Scene) -> Rect {
+    let found: Rect = Rect { x: 0u64, y: 0u64, width: 0u64, height: 0u64 }
+    let i: u64 = 0u64
+    while i < s.draws.len() {
+        match s.draws[i] {
+            .Clip { rect } => {
+                found = rect
+            }
+            _ => {}
+        }
+        i = i + 1u64
+    }
+    found
+}
+
+test "a hundred thousand downloads draw no more than ten, because the list is clipped to what fits" {
+    let d: Display = nominal()
+    let l: nexus.ui.Layout = Display.layout(d)
+    let ten: Scene = skeleton(d, nexus.ui.Screen.Content, 10u64)
+    let many: Scene = skeleton(d, nexus.ui.Screen.Content, 100000u64)
+    assert l.visible_rows < 10u64
+    assert many.draws.len() == ten.draws.len()
+    let per_row: u64 = if l.show_source { 3u64 } else { 2u64 }
+    assert many.draws.len() == 4u64 + l.visible_rows * per_row
+}
+
+test "the list is clipped to the pane it belongs to, and the clip ends at the window" {
+    let d: Display = nominal()
+    let l: nexus.ui.Layout = Display.layout(d)
+    let s: Scene = skeleton(d, nexus.ui.Screen.Content, 5u64)
+    let clip: Rect = clip_of(s)
+    assert Scene.clips(s) == 1u64
+    assert clip.width == nexus.ui.Layout.content_width(l)
+    assert clip.height == l.list_height
+    assert clip.y + l.list_height == l.height
+}
+
+test "every row that is drawn sits inside the clip that will cut it" {
+    let d: Display = nominal()
+    let l: nexus.ui.Layout = Display.layout(d)
+    let s: Scene = skeleton(d, nexus.ui.Screen.Content, 100u64)
+    let clip: Rect = clip_of(s)
+    let inside: bool = true
+    let i: u64 = 0u64
+    while i < s.draws.len() {
+        match s.draws[i] {
+            .Text { rect, .. } => {
+                if rect.y < clip.y {
+                    inside = false
+                }
+                if rect.y + rect.height > clip.y + clip.height {
+                    inside = false
+                }
+            }
+            _ => {}
+        }
+        i = i + 1u64
+    }
+    assert inside
+    assert l.visible_rows > 0u64
+    // Two text runs per row while the source column is drawn: the file name, and where it came from.
+    let per_row: u64 = if l.show_source { 2u64 } else { 1u64 }
+    assert Scene.texts(s) == l.visible_rows * per_row
+}
+
+test "a compact window drops the source column instead of shrinking it" {
+    let compact: Display = Display.of(800u64, 600u64)
+    let l: nexus.ui.Layout = Display.layout(compact)
+    assert l.class == nexus.ui.WindowClass.Compact
+    assert !l.show_source
+    let s: Scene = skeleton(compact, nexus.ui.Screen.Content, 100u64)
+    assert Scene.texts(s) == l.visible_rows
+    assert s.draws.len() == 4u64 + l.visible_rows * 2u64
+}
+
+test "a compact window draws a narrower rail than a regular one" {
+    let wide: Scene = skeleton(nominal(), nexus.ui.Screen.Content, 0u64)
+    let compact: Scene = skeleton(Display.of(800u64, 600u64), nexus.ui.Screen.Content, 0u64)
+    let wide_rail: Rect = sidebar_of(wide)
+    let rail: Rect = sidebar_of(compact)
+    assert rail.width < wide_rail.width
+    assert rail.x == 0u64
+    assert wide_rail.x == 0u64
+    assert rail.height == 600u64
+    assert wide_rail.height == 700u64
+}
+
+test "a placeholder replaces the pane rather than covering a list that is not there" {
+    let s: Scene = skeleton(nominal(), nexus.ui.Screen.Empty, 5u64)
+    assert Scene.clips(s) == 0u64
+    assert Scene.texts(s) == 1u64
+    assert Scene.fills(s) == 4u64
+}
+
+test "a scene below the minimum window is laid out at the minimum, and says so" {
+    let s: Scene = skeleton(Display.of(10u64, 10u64), nexus.ui.Screen.Content, 0u64)
+    let minimum: nexus.ui.Layout = nexus.ui.Layout.minimum()
+    assert s.size.width == minimum.width
+    assert s.size.height == minimum.height
+    assert Scene.clips(s) == 1u64
+    assert Scene.texts(s) == 0u64
+}
+
+test "an empty list is still a list: a clip and a canvas, and not one row" {
+    let s: Scene = skeleton(nominal(), nexus.ui.Screen.Content, 0u64)
+    assert Scene.clips(s) == 1u64
+    assert Scene.texts(s) == 0u64
+    assert s.draws.len() == 4u64
+}

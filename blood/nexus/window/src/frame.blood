@@ -1,0 +1,146 @@
+/// The frame pump: one call drains a bounded number of host signals, decides whether a frame may be
+/// drawn, and never queues drawing work without a limit.
+///
+/// A native event loop is two loops that must not fight. The platform delivers events as fast as the
+/// user produces them; the GPU finishes a frame some time after it was handed over. If the first loop
+/// draws on every event, a resize drag hands the device more frames than it can retire, and the window
+/// falls behind the pointer it is following. If the second loop is ignored, a frame is rewritten while
+/// the device still reads it.
+///
+/// So the pump has two budgets. `max_events` bounds one call, so a flood of input cannot starve
+/// painting. `max_in_flight` bounds the frames outstanding, so a redraw request that arrives while the
+/// budget is full is *coalesced* — counted, not queued — because a second draw of the same state would
+/// produce the same pixels.
+///
+/// Closing stops the drain. Once a close request is accepted, the remaining signals are deferred rather
+/// than applied, because the surface they would draw into is being released.
+namespace nexus.window;
+
+/// What one pump call may spend.
+@derive(std.Eq, Copy, Show)
+pub struct Budget {
+    /// Host signals handled in one call, at least one.
+    pub max_events: u64,
+    /// Frames the device may still be reading, at least one.
+    pub max_in_flight: u64,
+}
+
+/// The budget a desktop window runs at: a short drain per frame, and double buffering.
+pub fn Budget.default() -> Budget {
+    Budget { max_events: 64u64, max_in_flight: 2u64 }
+}
+
+/// `b` with every zero replaced by one, so a pump can never spin without making progress.
+pub fn Budget.sane(b: Budget) -> Budget {
+    Budget {
+        max_events: if b.max_events == 0u64 { 1u64 } else { b.max_events },
+        max_in_flight: if b.max_in_flight == 0u64 { 1u64 } else { b.max_in_flight },
+    }
+}
+
+/// What the pump has spent since the window opened.
+@derive(std.Eq, Copy, Show)
+pub struct Pump {
+    /// Frames handed to the device and not yet presented.
+    pub in_flight: u64,
+    /// Frames drawn.
+    pub drawn: u64,
+    /// Redraw requests that found the budget full and were folded into the next frame.
+    pub coalesced: u64,
+    /// Host signals handled.
+    pub handled: u64,
+}
+
+/// A pump that has spent nothing.
+pub fn Pump.start() -> Pump {
+    Pump { in_flight: 0u64, drawn: 0u64, coalesced: 0u64, handled: 0u64 }
+}
+
+/// The result of one pump call.
+pub struct Frame {
+    /// The window after the signals that were applied.
+    pub state: State,
+    /// The pump after the call.
+    pub pump: Pump,
+    /// Whether the host must draw now.
+    pub drew: bool,
+    /// Whether the host must release surface and device resources now.
+    pub released: bool,
+    /// Whether the window has begun closing, after which it must not be drawn.
+    pub closing: bool,
+    /// Signals left for the next call: postponed, never dropped.
+    pub deferred: u64,
+    /// Refusals, in the order they arrived, so an adapter can log its own bugs.
+    pub refusals: Vec<str>,
+}
+
+/// Drains up to `budget.max_events` of `signals` into `s`, and returns the frame the host must draw.
+///
+/// A refusal is recorded and the drain continues: a platform adapter reporting one impossible event
+/// should not also lose the thirty legal ones behind it.
+pub fn pump(s: State, p: Pump, signals: Vec<Signal>, budget: Budget) -> Frame {
+    let b: Budget = Budget.sane(budget)
+    let state: State = s
+    let spent: Pump = p
+    let want_draw: bool = false
+    let want_release: bool = false
+    let refusals: Vec<str> = Vec.new()
+    let i: u64 = 0u64
+    let stop: bool = false
+    while i < signals.len() && i < b.max_events && !stop {
+        let step: Step = apply(state, signals[i])
+        state = step.state
+        match step.action {
+            .Redraw => {
+                want_draw = true
+            }
+            .Release => {
+                want_release = true
+            }
+            .Refused { reason } => {
+                refusals.push(reason.clone())
+            }
+            .Idle => {}
+        }
+        spent.handled = spent.handled + 1u64
+        i = i + 1u64
+        if state.is_closing() {
+            stop = true
+        }
+    }
+    let deferred: u64 = signals.len() - i
+    let drew: bool = false
+    if want_release {
+        // Releasing the surface is what a close does: nothing may still be in flight afterwards.
+        spent.in_flight = 0u64
+    } else if want_draw && State.can_draw(state) {
+        if spent.in_flight < b.max_in_flight {
+            spent.in_flight = spent.in_flight + 1u64
+            spent.drawn = spent.drawn + 1u64
+            drew = true
+        } else {
+            spent.coalesced = spent.coalesced + 1u64
+        }
+    }
+    Frame {
+        state: state,
+        pump: spent,
+        drew: drew,
+        released: want_release,
+        closing: state.is_closing(),
+        deferred: deferred,
+        refusals: refusals,
+    }
+}
+
+/// Accounts for a frame the device has finished reading, so the next draw has budget again.
+///
+/// The host calls this after presenting, which is the only moment a frame is known to be retired.
+pub fn present(p: Pump) -> Pump {
+    Pump {
+        in_flight: if p.in_flight > 0u64 { p.in_flight - 1u64 } else { 0u64 },
+        drawn: p.drawn,
+        coalesced: p.coalesced,
+        handled: p.handled,
+    }
+}

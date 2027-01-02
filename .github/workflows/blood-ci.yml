@@ -352,11 +352,36 @@ jobs:
           blood_step build build nexus.app.main
           printf '::notice title=Blood build (%s)::%s\n' "${{ matrix.os }}" "$(tail -n 3 build.log | tr '\n' ' ')"
 
+          # Phase 2.45: the native desktop foundation, executed rather than described. No runner here
+          # has a display and the toolkit that could open a window is a fetched `[ffi]` package this
+          # workspace cannot adopt, so what is checked is the window layer itself: the scripted feed
+          # runs, the window ends closed, a key arrives on an unfocused window and is dropped, a draw
+          # that finds the frame budget full is coalesced, and two runs print the same bytes.
+          blood_step windowhost_1 run nexus.windowhost.main
+          blood_step windowhost_2 run nexus.windowhost.main
+          if ! diff -u windowhost_1.log windowhost_2.log > windowhost.diff; then
+            annotate "window host output is not deterministic (${{ matrix.os }})" "$(head -c 6000 windowhost.diff)"
+            failures=$((failures + 1))
+          fi
+          for expected in \
+            "window: host=none windows_open=0 toolkit=unavailable" \
+            "window: script steps=6 final_stage=inactive refusals=0" \
+            "window: focus_gate=dropped" \
+            "window: pump handled=2 drew=yes in_flight=1 deferred=0" \
+            "coalesced=1" \
+            "window: closed stage=closed windows_open=0" \
+            "window: status=ok"; do
+            if ! grep -qF "$expected" windowhost_1.log; then
+              annotate "window host did not report: $expected (${{ matrix.os }})" "$(head -c 6000 windowhost_1.log)"
+              failures=$((failures + 1))
+            fi
+          done
+
           if [ "$failures" -ne 0 ]; then
             printf '::error title=Blood foundation (%s)::%s Blood check(s) failed on %s. This job is red on purpose: passing checks are not claimed to cover the failing ones.\n' "${{ matrix.os }}" "$failures" "${{ matrix.os }}"
             exit 1
           fi
-          printf '::notice::Blood (%s): load, check, lint, test, bootstrap, deterministic conformance and build all passed.\n' "${{ matrix.os }}"
+          printf '::notice::Blood (%s): load, check, lint, test, bootstrap, deterministic conformance, build and the window host run all passed.\n' "${{ matrix.os }}"
 
       - name: Report the outcome
         if: always()
