@@ -248,6 +248,18 @@ The program exits non-zero if the layer behaves differently — a refusal in the
 should have been coalesced, or a window that did not finish closing — so the job is red for a
 regression, not merely for a compile error.
 
+The run these lines were asserted in:
+[`53260591502`](https://github.com/anilreddy/BloodFlow/actions/runs/53260591502), on commit `1a6059c` —
+`ok listed=0 picked=938 executed=938 passed=938 failed=0 skipped=0 refused=0`, with the window host
+step green on `ubuntu-latest`, `windows-latest` and `macos-latest`.
+
+**What the first run of the new step caught.** The suite was green except for one assertion of this
+phase's own: the scene test that walks the draw list inside its clip multiplied the row count by three,
+counting the row's hairline as a text run. It failed at `18 != 27`. The draw list was right and the
+expectation was wrong — the compact-window test already asserted the same shape with one text run per
+row — and it was fixed in `1a6059c`. That is the failure worth having: it cost one run and left a test
+that counts what a renderer will actually receive.
+
 ## 8. Platform status
 
 | Host | Compiles and tests | Executes the host feed | Opens a window | Can it, today? |
