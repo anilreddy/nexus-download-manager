@@ -57,10 +57,11 @@ test "a variable still set under its retired NEXUS name is read" {
 }
 
 test "the BloodFlow name wins when both spellings are set" {
-    let environment = std.sys.EnvMap.empty()
-    environment.set(LEGACY_MAX_CONCURRENT_ENV.clone(), "7")?
-    environment.set(MAX_CONCURRENT_ENV.clone(), "3")?
-    provide { std.sys.Env.Fixed(move environment) } {
+    // `set` takes the map and returns it, so two overrides are two bindings.
+    let empty = std.sys.EnvMap.empty()
+    let with_retired = empty.set(LEGACY_MAX_CONCURRENT_ENV.clone(), "7")?
+    let with_both = with_retired.set(MAX_CONCURRENT_ENV.clone(), "3")?
+    provide { std.sys.Env.Fixed(move with_both) } {
         let config = from_env(bloodflow.core.Config.default())?
         assert config.downloads.max_concurrent_downloads == 3u64
     }
