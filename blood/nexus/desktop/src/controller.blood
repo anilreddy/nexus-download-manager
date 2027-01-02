@@ -1,0 +1,697 @@
+/// The queue in front of the real engine: what the application holds, what it starts, and what it does
+/// with the answer.
+///
+/// There is no second download engine here. `start` calls `nexus.download.begin` — which validates the
+/// URL, dials, and writes the request — and `complete` calls `nexus.download.finish`, which reads the
+/// response, streams it into storage and publishes the file. The split exists because it is the only
+/// shape in which one blocking thread can be both the client and the server in a test, and it is also
+/// the shape a window needs: the queue knows which entry it may start, and the transfer is a separate
+/// step it can time.
+///
+/// Every operation returns a new [[Controller]] rather than changing the one it was given. That is not
+/// a stylistic preference: it is what makes the queue testable without a renderer, and it is what makes
+/// "the interface agrees with the engine" a property a test can check instead of a hope.
+namespace nexus.desktop;
+
+/// One download as the application holds it.
+///
+/// Every measurement is optional exactly where the engine is optional about it: a download that has not
+/// started has no speed, one of unknown length has no percentage, and one that has not failed has no
+/// error.
+pub struct Entry {
+    pub id: u64,
+    pub url: str,
+    pub directory: str,
+    pub filename: str,
+    pub status: nexus.ui.Status,
+    pub written: u64,
+    pub expected: Option<u64>,
+    pub error: Option<str>,
+    pub order: u64,
+}
+
+/// The application's queue and the settings it runs under.
+pub struct Controller {
+    pub settings: Settings,
+    pub entries: Vec<Entry>,
+    pub next_id: u64,
+}
+
+/// What happened to a request to add a download.
+pub enum Added {
+    /// It is in the queue.
+    Queued {
+        /// The identifier the queue gave it.
+        id: u64,
+        /// The queue with the download in it.
+        controller: Controller,
+    },
+    /// It was refused before anything was attempted, with a sentence to show.
+    Refused {
+        /// What is wrong with the request.
+        reason: str,
+    },
+}
+
+/// A controller with nothing in it, running under `settings`.
+pub fn Controller.open(settings: Settings) -> Controller {
+    let empty: Vec<Entry> = Vec.new()
+    Controller { settings: settings.clone(), entries: empty, next_id: 1u64 }
+}
+
+/// How many downloads are running right now.
+pub fn Controller.running(c: Controller) -> u64 {
+    let count: u64 = 0u64
+    for i in 0..c.entries.len() {
+        if c.entries[i].status is .Downloading {
+            count = count + 1u64
+        }
+    }
+    count
+}
+
+/// Whether the queue may start another download.
+pub fn Controller.has_capacity(c: Controller) -> bool {
+    Controller.running(c) < c.settings.max_concurrent
+}
+
+/// The first entry waiting for a slot, when the queue may use one.
+pub fn Controller.next_ready(c: Controller) -> Option<u64> {
+    if !Controller.has_capacity(c) {
+        return .None
+    }
+    for i in 0..c.entries.len() {
+        if c.entries[i].status is .Queued {
+            return .Some(c.entries[i].id)
+        }
+    }
+    .None
+}
+
+/// The entry `id`, when the queue holds it.
+pub fn Controller.entry(c: Controller, id: u64) -> Option<Entry> {
+    for i in 0..c.entries.len() {
+        if c.entries[i].id == id {
+            return .Some(copy_of(c.entries[i]))
+        }
+    }
+    .None
+}
+
+/// An owned copy of `e`, so a caller cannot reach into the queue through it.
+pub fn copy_of(e: Entry) -> Entry {
+    Entry {
+        id: e.id,
+        url: e.url.clone(),
+        directory: e.directory.clone(),
+        filename: e.filename.clone(),
+        status: e.status,
+        written: e.written,
+        expected: e.expected,
+        error: match e.error {
+            .None => .None,
+            .Some(detail) => .Some(detail.clone()),
+        },
+        order: e.order,
+    }
+}
+
+/// The position `id` holds among the queued downloads, counting from one.
+pub fn Controller.queue_position(c: Controller, id: u64) -> Option<u64> {
+    let seen: u64 = 0u64
+    for i in 0..c.entries.len() {
+        if c.entries[i].status is .Queued {
+            seen = seen + 1u64
+            if c.entries[i].id == id {
+                return .Some(seen)
+            }
+        }
+    }
+    .None
+}
+
+/// Whether `name` is a file name the destination rule accepts: a leaf, not a path, not a device name.
+pub fn safe_filename(name: str) -> bool {
+    if name.len == 0u64 || name.len > 255u64 {
+        return false
+    }
+    for i in 0..name.len {
+        let b: u8 = name.byte(i)
+        if b == 47u8 || b == 92u8 || b == 0u8 {
+            return false
+        }
+        if b < 32u8 {
+            return false
+        }
+    }
+    if name == "." || name == ".." {
+        return false
+    }
+    true
+}
+
+/// The file name a URL suggests, when it suggests a safe one.
+pub fn suggested_name(url: str) -> Option<str> {
+    let last: u64 = 0u64
+    let i: u64 = 0u64
+    while i < url.len {
+        if url.byte(i) == 47u8 {
+            last = i + 1u64
+        }
+        i = i + 1u64
+    }
+    if last >= url.len {
+        return .None
+    }
+    let tail: str = url[last..url.len].clone()
+    if !safe_filename(tail) {
+        return .None
+    }
+    .Some(tail)
+}
+
+/// Adds a download to the queue, or says why it will not be added.
+///
+/// The URL is validated by the engine's own parser before it reaches this queue, so a request the
+/// transfer would refuse is refused here, in the engine's own words, and nothing is queued that cannot
+/// start.
+pub fn Controller.add(c: Controller, url: str) -> Added {
+    if c.settings.directory.len == 0u64 {
+        return Added.Refused { reason: "Choose a folder to download into first." }
+    }
+    let parsed: std.Result<nexus.download.Target, str> = try {
+        let target: nexus.download.Target = nexus.download.Target.parse(url.clone())?
+        std.Result.Ok { value: target }
+    } catch {
+        err => std.Result.Err { error: nexus.download.FetchError.text(err) },
+    }
+    let target: nexus.download.Target = match parsed {
+        .Ok { value } => value,
+        .Err { error } => return Added.Refused { reason: error },
+    }
+    if target.secure {
+        return Added.Refused {
+            reason: "This build has no TLS, so https links cannot be downloaded yet.",
+        }
+    }
+    let filename: str = match target.leaf {
+        .None => return Added.Refused { reason: "The link does not name a file to save." },
+        .Some(leaf) => leaf.clone(),
+    }
+    if !safe_filename(filename.clone()) {
+        return Added.Refused { reason: "The link names a file that cannot be saved here." }
+    }
+    let id: u64 = c.next_id
+    let order: u64 = c.entries.len()
+    let grown: Vec<Entry> = Vec.new()
+    for i in 0..c.entries.len() {
+        grown.push(copy_of(c.entries[i]))
+    }
+    grown.push(Entry {
+        id: id,
+        url: url.clone(),
+        directory: c.settings.directory.clone(),
+        filename: filename,
+        status: nexus.ui.Status.Queued,
+        written: 0u64,
+        expected: .None,
+        error: .None,
+        order: order,
+    })
+    let next: Controller = Controller {
+        settings: c.settings.clone(),
+        entries: grown,
+        next_id: id + 1u64,
+    }
+    Added.Queued { id: id, controller: next }
+}
+
+/// `e` with a different status, copied field by field.
+///
+/// A separate function on purpose: the copy happens once per call, not once per field inside whatever
+/// loop the caller is running, which is the difference between a list that redraws and a list that
+/// allocates its way through a redraw.
+priv fn with_status(e: Entry, status: nexus.ui.Status) -> Entry {
+    Entry {
+        id: e.id,
+        url: e.url.clone(),
+        directory: e.directory.clone(),
+        filename: e.filename.clone(),
+        status: status,
+        written: e.written,
+        expected: e.expected,
+        error: match e.error {
+            .None => .None,
+            .Some(detail) => .Some(detail.clone()),
+        },
+        order: e.order,
+    }
+}
+
+/// The staging path of `e`, built once per call rather than inside a loop.
+priv fn partial_of(e: Entry) -> str {
+    partial_path(e.directory, e.filename)
+}
+
+/// The index of `id` in the queue, or the queue's length when it is not there.
+priv fn index_of(c: Controller, id: u64) -> u64 {
+    for i in 0..c.entries.len() {
+        if c.entries[i].id == id {
+            return i
+        }
+    }
+    c.entries.len()
+}
+
+/// `c` with the entry at `at` replaced by `replacement`.
+priv fn replaced(c: Controller, at: u64, replacement: Entry) -> Controller {
+    let kept: Vec<Entry> = Vec.new()
+    for i in 0..c.entries.len() {
+        if i == at {
+            kept.push(copy_of(replacement))
+        } else {
+            kept.push(copy_of(c.entries[i]))
+        }
+    }
+    Controller { settings: c.settings.clone(), entries: kept, next_id: c.next_id }
+}
+
+/// The destination the engine is given for `e`.
+pub fn destination_of(e: Entry) -> nexus.http.Destination {
+    nexus.http.Destination {
+        directory: e.directory.clone(),
+        filename: .Some(e.filename.clone()),
+    }
+}
+
+/// The overwrite policy the settings ask for.
+pub fn policy_of(s: Settings) -> nexus.storage.OverwritePolicy {
+    match s.conflict {
+        .Refuse => nexus.storage.OverwritePolicy.Refuse,
+        .Replace => nexus.storage.OverwritePolicy.Replace,
+    }
+}
+
+/// What starting a download produced: the engine's own handle, and the queue that now says it is running.
+pub struct Started {
+    /// The queue, with the entry marked as downloading.
+    pub controller: Controller,
+    /// The engine's handle: pass it to [[Controller.complete]].
+    pub begun: nexus.download.Begun,
+}
+
+/// Starts the download `id`, or `None` when it is not startable.
+///
+/// The engine's own `begin` is called: it validates again, dials and writes the request. A refusal comes
+/// back in the engine's own vocabulary, and the entry records it — the queue never claims a transfer is
+/// running when no socket was opened.
+///
+/// Two things make an entry unstartable: it is not queued, and the queue has no free slot. The slot is
+/// checked here rather than only in [[Controller.next_ready]] because `max_concurrent` is a setting a
+/// person chose — a caller that picks an entry itself must not be able to exceed it. A loopback test
+/// found this the honest way: it asked to start a second row with one slot in use, the queue dialled,
+/// and nothing was there to answer the socket it had opened.
+pub fn Controller.start(c: Controller, id: u64) -> Option<Started>
+    needs { std.sys.Dns, std.sys.Net } {
+    let at: u64 = index_of(c, id)
+    if at >= c.entries.len() {
+        return .None
+    }
+    if !(c.entries[at].status is .Queued) {
+        return .None
+    }
+    if !Controller.has_capacity(c) {
+        return .None
+    }
+    let entry: Entry = copy_of(c.entries[at])
+    let begun: nexus.download.Begun = nexus.download.begin(
+        entry.url.clone(),
+        destination_of(entry),
+        policy_of(c.settings),
+        nexus.wire.Limits.standard(),
+        nexus.download.default_window(),
+    )
+    let updated: Entry = Entry {
+        id: entry.id,
+        url: entry.url.clone(),
+        directory: entry.directory.clone(),
+        filename: entry.filename.clone(),
+        status: nexus.ui.Status.Downloading,
+        written: entry.written,
+        expected: entry.expected,
+        error: .None,
+        order: entry.order,
+    }
+    return .Some(Started { controller: replaced(c, at, updated), begun: begun })
+}
+
+/// What finishing a download produced.
+pub struct Finished {
+    /// The queue, with the engine's answer recorded.
+    pub controller: Controller,
+    /// The engine's own result.
+    pub result: nexus.download.DownloadResult,
+}
+
+/// Finishes a started download with the engine's answer.
+pub fn Controller.complete(c: Controller, id: u64, move begun: nexus.download.Begun) -> Finished
+    needs { std.sys.Net, nexus.storage.StorageSink } {
+    let result: nexus.download.DownloadResult = nexus.download.finish(move begun)
+    record(c, id, move result)
+}
+
+/// Records the engine's answer on the row `id`, whatever produced it.
+///
+/// One function for both shapes of exchange, so a resumed download and a fresh one cannot disagree about
+/// what "completed" writes into the queue.
+fn record(c: Controller, id: u64, move result: nexus.download.DownloadResult) -> Finished {
+    let at: u64 = index_of(c, id)
+    if at >= c.entries.len() {
+        return Finished { controller: c.clone(), result: result }
+    }
+    let entry: Entry = copy_of(c.entries[at])
+    let done: bool = result.is_completed()
+    let detail: str = match result.error {
+        .None => result.message.clone(),
+        .Some(cause) => cause.message.clone(),
+    }
+    let updated: Entry = Entry {
+        id: entry.id,
+        url: entry.url.clone(),
+        directory: entry.directory.clone(),
+        filename: entry.filename.clone(),
+        status: if done { nexus.ui.Status.Completed } else { nexus.ui.Status.Failed },
+        written: result.progress.written,
+        expected: result.progress.expected,
+        error: if done { .None } else { .Some(detail) },
+        order: entry.order,
+    }
+    Finished { controller: replaced(c, at, updated), result: result }
+}
+
+/// Stops a download that has not started: a queued one is simply held.
+pub fn Controller.pause(c: Controller, id: u64) -> Controller {
+    let at: u64 = index_of(c, id)
+    if at >= c.entries.len() {
+        return c.clone()
+    }
+    if !(c.entries[at].status is .Queued) {
+        return c.clone()
+    }
+    let entry: Entry = copy_of(c.entries[at])
+    replaced(c, at, Entry {
+        id: entry.id,
+        url: entry.url.clone(),
+        directory: entry.directory.clone(),
+        filename: entry.filename.clone(),
+        status: nexus.ui.Status.Paused,
+        written: entry.written,
+        expected: entry.expected,
+        error: entry.error,
+        order: entry.order,
+    })
+}
+
+/// Returns a paused or failed download to the queue.
+pub fn Controller.resume(c: Controller, id: u64) -> Controller {
+    let at: u64 = index_of(c, id)
+    if at >= c.entries.len() {
+        return c.clone()
+    }
+    let status: nexus.ui.Status = c.entries[at].status
+    if !(status is .Paused) && !(status is .Failed) {
+        return c.clone()
+    }
+    let entry: Entry = copy_of(c.entries[at])
+    replaced(c, at, Entry {
+        id: entry.id,
+        url: entry.url.clone(),
+        directory: entry.directory.clone(),
+        filename: entry.filename.clone(),
+        status: nexus.ui.Status.Queued,
+        written: entry.written,
+        expected: entry.expected,
+        error: .None,
+        order: entry.order,
+    })
+}
+
+/// Removes a download from the list.
+///
+/// A file that was published is never deleted by this: removing a download from a list is not the same
+/// as deleting what a person downloaded, and the two are separate actions everywhere else too.
+pub fn Controller.remove(c: Controller, id: u64) -> Controller {
+    let at: u64 = index_of(c, id)
+    if at >= c.entries.len() {
+        return c.clone()
+    }
+    let kept: Vec<Entry> = Vec.new()
+    for i in 0..c.entries.len() {
+        if i != at {
+            kept.push(copy_of(c.entries[i]))
+        }
+    }
+    Controller { settings: c.settings.clone(), entries: kept, next_id: c.next_id }
+}
+
+/// What clearing the finished downloads produced.
+pub struct Cleared {
+    /// The queue with the finished entries gone.
+    pub controller: Controller,
+    /// How many were removed.
+    pub removed: u64,
+}
+
+/// Removes every finished download from the list.
+pub fn Controller.clear_completed(c: Controller) -> Cleared {
+    let kept: Vec<Entry> = Vec.new()
+    let removed: u64 = 0u64
+    for i in 0..c.entries.len() {
+        if c.entries[i].status is .Completed {
+            removed = removed + 1u64
+        } else {
+            kept.push(copy_of(c.entries[i]))
+        }
+    }
+    let next: Controller = Controller {
+        settings: c.settings.clone(),
+        entries: kept,
+        next_id: c.next_id,
+    }
+    Cleared { controller: next, removed: removed }
+}
+
+/// The counts the sidebar shows, taken from the entries themselves.
+pub fn Controller.counts(c: Controller) -> nexus.ui.Counts {
+    let downloading: u64 = 0u64
+    let queued: u64 = 0u64
+    let completed: u64 = 0u64
+    let paused: u64 = 0u64
+    let failed: u64 = 0u64
+    for i in 0..c.entries.len() {
+        let status: nexus.ui.Status = c.entries[i].status
+        if status is .Downloading {
+            downloading = downloading + 1u64
+        } else if status is .Queued {
+            queued = queued + 1u64
+        } else if status is .Completed {
+            completed = completed + 1u64
+        } else if status is .Paused {
+            paused = paused + 1u64
+        } else {
+            failed = failed + 1u64
+        }
+    }
+    nexus.ui.Counts {
+        downloading: downloading,
+        queued: queued,
+        completed: completed,
+        paused: paused,
+        failed: failed,
+    }
+}
+
+/// What closing the application produced.
+pub struct ShutDown {
+    /// The queue, with every running entry stopped.
+    pub controller: Controller,
+    /// How many transfers were stopped.
+    pub stopped: u64,
+}
+
+/// Stops everything that is running and keeps every partial file, without touching the disk.
+///
+/// This is the policy that needs no filesystem: a window closing stops the transfers it knows about, and
+/// whether their partial files survive is decided by [[Controller.shutdown]], which is the only version
+/// that deletes anything.
+pub fn Controller.stop_all(c: Controller) -> ShutDown {
+    let stopped: u64 = 0u64
+    let rebuilt: Vec<Entry> = Vec.new()
+    for i in 0..c.entries.len() {
+        let entry: Entry = copy_of(c.entries[i])
+        if entry.status is .Downloading {
+            stopped = stopped + 1u64
+            rebuilt.push(with_status(entry, nexus.ui.Status.Paused))
+        } else {
+            rebuilt.push(entry)
+        }
+    }
+    ShutDown {
+        controller: Controller {
+            settings: c.settings.clone(), entries: rebuilt, next_id: c.next_id,
+        },
+        stopped: stopped,
+    }
+}
+
+/// Stops everything that is running, as the policy asks, and says how many it stopped.
+///
+/// The policy is stated rather than assumed: every running transfer is stopped, and whether its partial
+/// file survives is the person's choice. Nothing is left claiming to run after this returns.
+pub fn Controller.shutdown(c: Controller, policy: ShutdownPolicy) -> ShutDown
+    needs { std.sys.Fs } {
+    let stopped: u64 = 0u64
+    let rebuilt: Vec<Entry> = Vec.new()
+    for i in 0..c.entries.len() {
+        let entry: Entry = copy_of(c.entries[i])
+        if entry.status is .Downloading {
+            stopped = stopped + 1u64
+            if policy is .DiscardPartials {
+                nexus.disk.remove_quiet(partial_of(entry))
+            }
+            rebuilt.push(with_status(entry, nexus.ui.Status.Paused))
+        } else {
+            rebuilt.push(entry)
+        }
+    }
+    let next: Controller = Controller {
+        settings: c.settings.clone(),
+        entries: rebuilt,
+        next_id: c.next_id,
+    }
+    ShutDown { controller: next, stopped: stopped }
+}
+
+/// What starting a resumable exchange produced: the engine's handle and the queue that says it runs.
+pub struct Resumed {
+    /// The queue, with the entry marked as downloading.
+    pub controller: Controller,
+    /// The engine's resumable handle: pass it to [[Controller.complete_resumed]].
+    pub begun: nexus.download.ResumeBegun,
+}
+
+/// Starts `id` as a resumable exchange: it continues the partial file beside it when one is there.
+///
+/// This is the pair Phase 2.38 built — `begin_resume` inspects the staging file and its recovery record
+/// before it dials, asks for exactly the offset the file ends at, and refuses to continue when the two
+/// disagree. The queue chooses it, rather than the caller, because "does this row have something to
+/// continue" is a fact about the disk beside the destination, not about the interface.
+///
+/// The same two rules make a row unstartable here as in [[Controller.start]]: it must be queued, and the
+/// queue must have a free slot. A resume that opened a socket at full capacity would defeat the setting
+/// just as surely as a fresh start would.
+pub fn Controller.start_resumed(c: Controller, id: u64) -> Option<Resumed>
+    needs { std.sys.Dns, std.sys.Fs, std.sys.Net } {
+    let at: u64 = index_of(c, id)
+    if at >= c.entries.len() {
+        return .None
+    }
+    if !(c.entries[at].status is .Queued) {
+        return .None
+    }
+    if !Controller.has_capacity(c) {
+        return .None
+    }
+    let entry: Entry = copy_of(c.entries[at])
+    let begun: nexus.download.ResumeBegun = nexus.download.begin_resume(
+        entry.url.clone(),
+        destination_of(entry),
+        policy_of(c.settings),
+        nexus.wire.Limits.standard(),
+        nexus.download.default_window(),
+    )
+    let updated: Entry = with_status(entry, nexus.ui.Status.Downloading)
+    .Some(Resumed { controller: replaced(c, at, updated), begun: begun })
+}
+
+/// Finishes a resumable exchange with the engine's answer, recorded the same way as [[Controller.complete]].
+pub fn Controller.complete_resumed(
+    c: Controller,
+    id: u64,
+    move begun: nexus.download.ResumeBegun,
+) -> Finished needs { std.sys.Fs, std.sys.Net } {
+    let result: nexus.download.DownloadResult = nexus.download.finish_resume(move begun)
+    record(c, id, move result)
+}
+
+/// What cancelling a download produced.
+pub struct Cancelled {
+    /// The queue without the entry.
+    pub controller: Controller,
+    /// Whether a staging file was deleted with it.
+    pub discarded: bool,
+}
+
+/// Removes `id` from the queue, and its staging file when the policy says to.
+///
+/// Cancelling is the queue's act, not the engine's: an exchange already inside `finish` cannot be
+/// interrupted — the body loop has no cancel hook — so a cancelled row is simply gone, and the answer
+/// that arrives afterwards is recorded nowhere. That is stated rather than hidden, and it is why the
+/// policy is a parameter: whether the bytes already stored survive the decision belongs to the person.
+///
+/// The recovery record goes with the file it describes. A record with no staging file beside it is a
+/// promise about bytes that do not exist, and the next resume would refuse the row for the right reason
+/// but with the wrong story.
+pub fn Controller.cancel(c: Controller, id: u64, policy: ShutdownPolicy) -> Cancelled
+    needs { std.sys.Fs } {
+    let at: u64 = index_of(c, id)
+    if at >= c.entries.len() {
+        return Cancelled { controller: c.clone(), discarded: false }
+    }
+    let entry: Entry = copy_of(c.entries[at])
+    let staging: str = partial_of(entry)
+    let record_path: str = record_of(entry)
+    let kept: Vec<Entry> = Vec.new()
+    for i in 0..c.entries.len() {
+        if i != at {
+            kept.push(copy_of(c.entries[i]))
+        }
+    }
+    let had_bytes: bool = present(staging.clone())
+    let discarded: bool = if policy is .DiscardPartials {
+        nexus.disk.remove_quiet(staging.clone())
+        nexus.disk.remove_quiet(record_path.clone())
+        had_bytes
+    } else {
+        false
+    }
+    let next: Controller = Controller {
+        settings: c.settings.clone(), entries: kept, next_id: c.next_id,
+    }
+    Cancelled { controller: next, discarded: discarded }
+}
+
+/// The staging file a download of `name` in `directory` is written to.
+///
+/// The leaf is `nexus.disk.staging_name`'s, not a name invented here: the queue deletes what it intends
+/// to delete, and a helper that spelled the staging file `.part` while the storage layer wrote
+/// `.nexus-part` would delete nothing at all and say it had. It takes a directory and a name rather than
+/// a resolved path, so it is the same string the storage layer builds for a plain destination.
+pub fn partial_path(directory: str, name: str) -> str {
+    std.path.join(directory, nexus.disk.staging_name(name))
+}
+
+/// The recovery record a resumable download of `entry` keeps beside its staging file.
+fn record_of(e: Entry) -> str {
+    std.path.join(e.directory, nexus.download.record_name(e.filename))
+}
+
+/// Whether `path` exists, with a failed question read as absence.
+fn present(path: str) -> bool needs { std.sys.Fs } {
+    let answer: bool = try {
+        std.sys.Fs.exists(path)?
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    answer
+}

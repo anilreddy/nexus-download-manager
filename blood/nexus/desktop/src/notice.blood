@@ -1,0 +1,155 @@
+/// Which events become notifications, what they say, and when they are not worth saying.
+///
+/// No desktop notification is delivered here, because this toolchain offers no window and no
+/// notification API this workspace can call (Phase 2.41). What is implemented is the decision a
+/// notifier makes before it hands anything to a host: is this event worth a notification, is the person
+/// listening, and is the last one still on the screen.
+namespace nexus.desktop;
+
+/// Something worth telling a person about.
+@derive(std.Eq, Copy, Show)
+pub enum Notice {
+    /// A download finished and its file was published.
+    Completed,
+    /// A download failed.
+    Failed,
+    /// A download was stopped before it finished.
+    Cancelled,
+    /// The request was invalid before anything was attempted.
+    InvalidRequest,
+    /// The storage could not take the bytes.
+    StorageError,
+    /// The network could not deliver them.
+    NetworkError,
+}
+
+/// The name a notice is reported under.
+pub fn Notice.key(n: Notice) -> str {
+    match n {
+        .Completed => "completed",
+        .Failed => "failed",
+        .Cancelled => "cancelled",
+        .InvalidRequest => "invalid_request",
+        .StorageError => "storage_error",
+        .NetworkError => "network_error",
+    }
+}
+
+/// The heading a notification shows.
+pub fn Notice.title(n: Notice) -> str {
+    match n {
+        .Completed => "Download complete",
+        .Failed => "Download failed",
+        .Cancelled => "Download cancelled",
+        .InvalidRequest => "That download could not be started",
+        .StorageError => "The file could not be written",
+        .NetworkError => "The server could not be reached",
+    }
+}
+
+/// The line under the heading: the file's name and the reason, when there is one.
+pub fn Notice.body(n: Notice, name: str, detail: str) -> str {
+    let out: str = std.text.with_capacity(96u64 + name.len + detail.len)
+    out.push(name.clone())
+    if detail.len > 0u64 {
+        out.push(": ")
+        out.push(detail.clone())
+    }
+    match n {
+        .Completed => out.push(" is ready."),
+        .Failed => out.push(" stopped before it finished."),
+        .Cancelled => out.push(" was cancelled."),
+        .InvalidRequest => out.push(" was not started."),
+        .StorageError => out.push(" could not be saved."),
+        .NetworkError => out.push(" could not be reached."),
+    }
+    out
+}
+
+/// The notice an engine outcome code becomes, or `None` when it is not an event a person needs to be
+/// told about.
+///
+/// The mapping is by the code's own family, which is the vocabulary `nexus.download` publishes, so a new
+/// code inside a known family is classified without this function changing.
+pub fn notice_for(code: str, succeeded: bool) -> Option<Notice> {
+    if succeeded {
+        return .Some(Notice.Completed)
+    }
+    if code.len == 0u64 {
+        return .None
+    }
+    if std.text.starts_with(code.clone(), "invalid_") {
+        return .Some(Notice.InvalidRequest)
+    }
+    if std.text.starts_with(code.clone(), "unsafe_") {
+        return .Some(Notice.InvalidRequest)
+    }
+    if std.text.starts_with(code.clone(), "disk_") {
+        return .Some(Notice.StorageError)
+    }
+    if std.text.starts_with(code.clone(), "storage_") {
+        return .Some(Notice.StorageError)
+    }
+    if std.text.starts_with(code.clone(), "network_") {
+        return .Some(Notice.NetworkError)
+    }
+    if std.text.starts_with(code.clone(), "dns_") {
+        return .Some(Notice.NetworkError)
+    }
+    if std.text.starts_with(code.clone(), "tls_") {
+        return .Some(Notice.NetworkError)
+    }
+    if std.text.starts_with(code.clone(), "connect_") {
+        return .Some(Notice.NetworkError)
+    }
+    if std.text.starts_with(code.clone(), "cancelled") {
+        return .Some(Notice.Cancelled)
+    }
+    if std.text.starts_with(code.clone(), "empty_body") {
+        return .Some(Notice.Failed)
+    }
+    .Some(Notice.Failed)
+}
+
+/// Whether notifications are wanted, and how close together two of them may be.
+pub struct NoticePolicy {
+    /// Whether the person wants notifications at all.
+    pub enabled: bool,
+    /// The shortest gap between two notifications, in milliseconds. A burst of six failed downloads is
+    /// one notification, not six.
+    pub gap_ms: u64,
+}
+
+/// The policy a person who has not changed anything has.
+pub fn NoticePolicy.neutral() -> NoticePolicy {
+    NoticePolicy { enabled: true, gap_ms: 1500u64 }
+}
+
+/// Whether a notification raised at `now_ms` may be shown, given when the last one was shown.
+///
+/// A disabled policy shows nothing, whatever the event. An enabled one shows a notification when none
+/// has been shown yet, or when the gap has passed.
+pub fn NoticePolicy.accepts(p: NoticePolicy, now_ms: u64, last_ms: Option<u64>) -> bool {
+    if !p.enabled {
+        return false
+    }
+    match last_ms {
+        .None => true,
+        .Some(last) => now_ms >= last + p.gap_ms,
+    }
+}
+
+/// Whether this kind of notice is worth interrupting for when the application is in the foreground.
+///
+/// A completed download is announced by the row itself and does not need a banner; a failure does,
+/// because the person is about to wonder why nothing is happening.
+pub fn Notice.is_urgent(n: Notice) -> bool {
+    match n {
+        .Failed => true,
+        .InvalidRequest => true,
+        .StorageError => true,
+        .NetworkError => true,
+        .Completed => false,
+        .Cancelled => false,
+    }
+}

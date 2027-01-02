@@ -1,6 +1,6 @@
 /// NEXUS Blood-native foundation workspace (migration Phase 1).
 ///
-/// Fourteen members, each with one responsibility:
+/// Seventeen members, each with one responsibility:
 ///
 /// - `nexus.core`     provider-neutral models, validation and configuration; no capabilities.
 /// - `nexus.engine`   the `DownloadEngine` service contract and its deterministic fixture.
@@ -33,6 +33,14 @@
 /// - `nexus.disk`     real files — the `StorageSink` port over the host filesystem, with the path
 ///                    rule, the staging file and the publish-by-rename
 ///                    (Phase 2.35: file storage only, no orchestration, no resume, no ranges).
+/// - `nexus.ui`       the interface as a design system and a state model — tokens, themes, the
+///                    navigation model, the download row, search and order, responsive layout and
+///                    the empty/loading/error rule — with no window, because this toolchain's `ui`
+///                    package is a fetched FFI dependency this workspace cannot adopt
+///                    (Phase 2.41: no renderer, no FFI, no capability, no fabricated statistics).
+/// - `nexus.download` one real HTTP download, executed: the URL rule, the GET request, a real
+///                    connection, the response streamed into storage and the file finalized
+///                    (Phase 2.36: http only, no TLS, no redirect, no resume, no range).
 ///
 /// The Phase 1 reports explain why platform and UI are not members yet, and what a future database
 /// layer must satisfy: `blood/docs/phase1-storage-compatibility.md` and
@@ -59,6 +67,9 @@ Workspace {
         "nexus/net",
         "nexus/wire",
         "nexus/disk",
+        "nexus/download",
+        "nexus/ui",
+        "nexus/desktop",
     ]
     toolchain: "0.0.30"
 }

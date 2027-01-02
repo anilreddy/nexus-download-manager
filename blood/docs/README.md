@@ -166,6 +166,48 @@ error, or a database.
   own outcomes, the file as the counter of record, and 52 tests (48 of them against the host's
   filesystem) green on Linux, Windows and macOS, plus an explicit list of what is still unsupported:
   no resume, no ranges, no free-space precheck, no directory sync, no cross-process lock.
+- [`phase2-http-download.md`](phase2-http-download.md) — Phase 2.36: the first real end-to-end
+  download — a URL and a destination in, a validated and published file out, through a real TCP
+  connection, the 2.34 response stream and the 2.35 disk backend; the twelve-step pipeline, the status
+  and redirect rules, progress counted in stored bytes, fourteen outcomes, twenty-six tests (fourteen
+  of them against a loopback server) green on Linux, Windows and macOS, and an explicit list of what it
+  does not prove: no TLS, no redirect following, no resume, no ranges, no remote host measured.
+- [`phase2-range-resume.md`](phase2-range-resume.md) — Phase 2.38: HTTP range requests and interrupted
+  download recovery — `Accept-Ranges`, `Range: bytes=`, `Content-Range` parsed and validated against
+  the offset that was asked for, `If-Range` guarded by a strong entity tag or a modification date, a
+  strict recovery record written beside the partial file, and the eight-step decision that either
+  continues at the right offset or refuses with a reason; a real loopback interruption, a real `206`
+  continuation, byte-for-byte verification of the published file, and the list of what it still does
+  not prove: no concurrent or segmented download, no checksum that was not computed, no retry.
+- [`blood-beta-readiness.md`](blood-beta-readiness.md) — Phase 2.40: the beta assessment — the
+  implementation audit of Phases 2.1–2.39, the seventeen lifecycle steps with the evidence behind
+  each, the functional matrix (including the cases that are refused by design), the reliability and
+  security audit, the honest absence of performance numbers, the three-platform validation, and the
+  decision: **not ready**, with the seven things beta requires.
+- [`blood-supported-features.md`](blood-supported-features.md) — what works, what is partial, what is
+  unsupported, in the present tense rather than phase by phase.
+- [`blood-known-limitations.md`](blood-known-limitations.md) — the limitations grouped by their
+  reason: the 0.0.30 ecosystem, the deliberate scope of the download member, the unwired queue, the
+  refusals, the platform differences and the limits of this phase's evidence.
+- [`phase2-desktop-ui.md`](phase2-desktop-ui.md) — Phase 2.41: the desktop UI foundation, and the
+  window that is not there — the capability audit asked of the pinned toolchain in CI (a `ui` package
+  exists, `[ffi]`, and this workspace cannot adopt it), the four options weighed, the design system and
+  interface state model built instead (`nexus.ui`, 79 tests, no capability, no renderer), and the
+  honest absence of screenshots.
+- [`phase2-desktop-integration.md`](phase2-desktop-integration.md) — Phase 2.42: the application layer
+  without the window — the queue over the real engine, settings persisted and validated, shortcuts,
+  interactions and notice policy, the https-at-the-door defect the tests found, and the parts no
+  renderer exists to exercise.
+
+- [`phase2-loopback-verification.md`](phase2-loopback-verification.md) — Phase 2.42b/d: the queue proven
+  end to end over a real socket and a real file — thirteen loopback tests through `add`/`start`/
+  `complete`/`start_resumed`/`cancel`, the three defects they found (concurrency not enforced, a staging
+  name that deleted nothing, a resumable engine the queue never called), and the five things they cannot
+  prove (mid-transfer cancel, live progress, two simultaneous transfers, TLS, a twice-interrupted row).
+- [`phase2-desktop-window-architecture.md`](phase2-desktop-window-architecture.md) — Phase 2.42c: the
+  minimum architecture for a native window, event loop and renderer on the three platforms, written
+  against the capabilities Blood `0.0.30` was verified to have — and an explicit statement that none of
+  it is implemented.
 
 ## Invariants this phase keeps
 

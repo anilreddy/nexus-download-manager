@@ -1,0 +1,124 @@
+/// The palettes: that every role resolves, that the two appearances really differ, and that text keeps
+/// its distance from the surface behind it.
+///
+/// These are the assertions a design system can make without a renderer, and they catch the two
+/// mistakes a palette actually suffers from: a role nobody filled in, and a theme that was copied from
+/// the other one and half-edited.
+namespace nexus.ui;
+
+/// The roles text is drawn with, and the surface each is meant to sit on.
+priv fn text_on(t: Theme, text: Role) -> u64 {
+    Theme.separation(t, text, Role.Surface)
+}
+
+test "a colour knows its own brightness, and black and white are the ends of it" {
+    assert Color.luma(Color.rgb(0u8, 0u8, 0u8)) == 0u64
+    assert Color.luma(Color.rgb(255u8, 255u8, 255u8)) == 1000u64
+    assert Color.luma(Color.rgb(128u8, 128u8, 128u8)) == 502u64
+}
+
+test "green is brighter than red, and red is brighter than blue, at the same value" {
+    let red: u64 = Color.luma(Color.rgb(200u8, 0u8, 0u8))
+    let green: u64 = Color.luma(Color.rgb(0u8, 200u8, 0u8))
+    let blue: u64 = Color.luma(Color.rgb(0u8, 0u8, 200u8))
+    assert green > red
+    assert red > blue
+}
+
+test "a colour is written in the notation a design tool exports" {
+    assert Color.hex_text(Color.rgb(37u8, 99u8, 235u8)) == "#2563EB"
+    assert Color.hex_text(Color.rgb(0u8, 0u8, 0u8)) == "#000000"
+    assert Color.hex_text(Color.rgb(255u8, 255u8, 255u8)) == "#FFFFFF"
+    assert Color.hex_text(Color.rgb(12u8, 10u8, 9u8)) == "#0C0A09"
+}
+
+test "separation is a magnitude, so the order of its arguments never matters" {
+    let ink: Color = Color.rgb(28u8, 25u8, 23u8)
+    let paper: Color = Color.rgb(250u8, 250u8, 249u8)
+    assert Color.separation(ink, paper) == Color.separation(paper, ink)
+    assert Color.separation(ink, ink) == 0u64
+    assert Color.separation(ink, paper) > 200u64
+}
+
+test "black is dark and white is not, and the middle is decided once" {
+    assert Color.is_dark(Color.rgb(0u8, 0u8, 0u8))
+    assert !Color.is_dark(Color.rgb(255u8, 255u8, 255u8))
+    assert !Color.is_dark(Color.rgb(128u8, 128u8, 128u8))
+}
+
+test "every role has a colour in both appearances, and no role is left unfilled" {
+    let light: Theme = Theme.light()
+    let dark: Theme = Theme.dark()
+    let roles: Vec<Role> = Role.every()
+    assert roles.len() == 14u64
+    for i in 0..roles.len() {
+        assert Role.key(roles[i]).len > 0u64
+        let in_light: Color = Theme.role(light, roles[i])
+        let in_dark: Color = Theme.role(dark, roles[i])
+        assert Color.hex_text(in_light).len == 7u64
+        assert Color.hex_text(in_dark).len == 7u64
+    }
+}
+
+test "the two appearances are different palettes rather than one with a swapped name" {
+    let light: Theme = Theme.light()
+    let dark: Theme = Theme.dark()
+    assert Theme.is_light(light)
+    assert !Theme.is_light(dark)
+    assert light.appearance is .Light
+    assert dark.appearance is .Dark
+    assert Color.separation(light.canvas, dark.canvas) > 150u64
+    assert Color.separation(light.text_primary, dark.text_primary) > 150u64
+}
+
+test "the dark theme is dark and the light theme is light, from their own canvases" {
+    assert !Color.is_dark(Theme.light().canvas)
+    assert Color.is_dark(Theme.dark().canvas)
+    assert !Color.is_dark(Theme.light().surface)
+    assert Color.is_dark(Theme.dark().surface)
+}
+
+test "primary, secondary and tertiary text all keep their distance from the surface" {
+    let light: Theme = Theme.light()
+    let dark: Theme = Theme.dark()
+    assert text_on(light, Role.TextPrimary) > TEXT_SEPARATION_FLOOR
+    assert text_on(light, Role.TextSecondary) > TEXT_SEPARATION_FLOOR
+    assert text_on(dark, Role.TextPrimary) > TEXT_SEPARATION_FLOOR
+    assert text_on(dark, Role.TextSecondary) > TEXT_SEPARATION_FLOOR
+    assert text_on(light, Role.TextTertiary) >= 100u64
+    assert text_on(dark, Role.TextTertiary) >= 100u64
+}
+
+test "tertiary text is quieter than primary text in both appearances" {
+    let light: Theme = Theme.light()
+    let dark: Theme = Theme.dark()
+    assert text_on(light, Role.TextPrimary) > text_on(light, Role.TextTertiary)
+    assert text_on(dark, Role.TextPrimary) > text_on(dark, Role.TextTertiary)
+}
+
+test "a border is visible against the surface without competing with text" {
+    let light: Theme = Theme.light()
+    let dark: Theme = Theme.dark()
+    assert Theme.separation(light, Role.Border, Role.Surface) >= BORDER_SEPARATION_FLOOR
+    assert Theme.separation(dark, Role.Border, Role.Surface) >= BORDER_SEPARATION_FLOOR
+    let plain: u64 = Theme.separation(light, Role.Border, Role.Surface)
+    let strong: u64 = Theme.separation(light, Role.BorderStrong, Role.Surface)
+    assert strong > plain
+}
+
+test "text drawn on the accent is legible against it, in both appearances" {
+    let light: Theme = Theme.light()
+    let dark: Theme = Theme.dark()
+    assert Color.separation(light.accent, light.accent_text) > 120u64
+    assert Color.separation(dark.accent, dark.accent_text) > 120u64
+}
+
+test "a preference of System follows the desktop, and an explicit one does not" {
+    assert Preference.resolve(Preference.Light, true) is .Light
+    assert Preference.resolve(Preference.Dark, false) is .Dark
+    assert Preference.resolve(Preference.System, true) is .Dark
+    assert Preference.resolve(Preference.System, false) is .Light
+    assert Theme.resolve(Preference.System, true).appearance is .Dark
+    assert Theme.resolve(Preference.Light, true).appearance is .Light
+    assert Theme.of(Appearance.Dark).appearance is .Dark
+}

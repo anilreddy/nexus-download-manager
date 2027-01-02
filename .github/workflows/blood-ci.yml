@@ -219,6 +219,33 @@ jobs:
           version="$(blood --version 2>&1 | head -n 1)"
           printf '::notice title=Blood compiler (%s)::%s\n' "${{ matrix.os }}" "$version"
 
+      - name: Probe the toolchain's own surface
+        # TEMPORARY (Phase 2.42d): the questions this phase has to answer — is there a thread, a channel,
+        # a GPU surface, any window verb — are answered by the pinned compiler or not at all. Read back
+        # from check-run annotations, then reverted.
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          set +e
+          e() { printf '::notice title=probe %s::%s\n' "$1" "$(printf '%s' "$2" | head -c 4000 | tr '\n' ' | ')"; }
+          e verbs "$(blood --help-all 2>&1)"
+          e search-thread "$(blood pkg search thread 2>&1)"
+          e search-sync "$(blood pkg search sync 2>&1)"
+          e search-gpu "$(blood pkg search gpu 2>&1)"
+          e search-window "$(blood pkg search window 2>&1)"
+          e search-sys "$(blood pkg search sys 2>&1)"
+          e stdstore "$(ls -1 "${BLOOD_STD_STORE:-/nonexistent}" 2>&1)"
+          e stddocs "$(ls -1 "${BLOOD_STD_STORE:-/nonexistent}"/docs 2>&1 | head -60)"
+          names="$(find "${BLOOD_STD_STORE:-/nonexistent}" -name 'std.names' | head -1)"
+          catalog="$(find "${BLOOD_STD_STORE:-/nonexistent}" -name 'std.catalog.index' | head -1)"
+          e names-grep "$(tr -d '\000' < "$names" 2>/dev/null | grep -aiE 'thread|sync|channel|spawn|async|task|sched' | head -40)"
+          e names-head "$(tr -d '\000' < "$names" 2>/dev/null | head -c 3000)"
+          e catalog "$(tr -d '\000' < "$catalog" 2>/dev/null | head -c 2000)"
+          e gpu-search "$(blood pkg show gpu 2>&1 | head -c 2000)"
+          ( cd "${WORKSPACE_DIR:-blood}" && blood lint 2>&1 | grep -a 'warning lint' | head -6 | cut -c1-240 ) > /tmp/warns.txt || true
+          e warnings "$(cat /tmp/warns.txt)"
+          exit 0
+
       - name: Run the Blood checks
         shell: bash
         working-directory: ${{ env.WORKSPACE_DIR }}
@@ -255,7 +282,7 @@ jobs:
             if [ "$rc" -ne 0 ]; then
               printf '   FAILED (exit %s): %s\n' "$rc" "$name"
               # Compiler diagnostics and test verdicts, without the surrounding source excerpts.
-              annotate "blood $* (${{ matrix.os }}): diagnostics" "$(grep -aE '^\[(check|lint)\]|^error|^ *--> |fail cases=|assert failed|^blood ' "$name.log" | head -c 24000)"
+              annotate "blood $* (${{ matrix.os }}): diagnostics" "$(grep -aE '^\[(check|lint)\]|^error|^ *--> |warning lint|fail cases=|assert failed|^blood ' "$name.log" | head -c 24000)"
               annotate "blood $* (${{ matrix.os }}): tail" "$(tail -c 3000 "$name.log")"
               failures=$((failures + 1))
               if [ "$diagnosed" -eq 0 ]; then

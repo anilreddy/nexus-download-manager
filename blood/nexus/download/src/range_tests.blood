@@ -1,0 +1,177 @@
+/// The byte-range arithmetic: what a client asks, what a server says it sent, whether they agree.
+///
+/// Every assertion here is text or arithmetic, so it holds identically on Linux, Windows and macOS, and
+/// none of it needs a socket. The exchange that uses these rules against a real loopback server is in
+/// `resume_tests.blood`.
+namespace nexus.download;
+
+/// What `ContentRange.parse` answers for `text`: the range it read, spelled back, or the failure's code.
+priv fn range_trial(text: str) -> str {
+    let attempt: std.Result<ContentRange, RangeError> = try {
+        let parsed: ContentRange = ContentRange.parse(text)?
+        std.Result.Ok { value: parsed }
+    } catch {
+        err => std.Result.Err { error: err },
+    }
+    match attempt {
+        .Ok { value } => ContentRange.text(value),
+        .Err { error } => RangeError.code(error),
+    }
+}
+
+test "an open range keeps asking to the end and a closed one does not" {
+    let open: RangeRequest = RangeRequest.from_offset(100u64)
+    assert RangeRequest.header_value(open) == "bytes=100-"
+    assert open.to is .None
+    assert RangeRequest.length(open) is .None
+    assert RangeRequest.is_possible(open)
+
+    let closed: RangeRequest = RangeRequest.between(100u64, 199u64)
+    assert RangeRequest.header_value(closed) == "bytes=100-199"
+    assert closed.to == .Some(199u64)
+    assert RangeRequest.length(closed) == .Some(100u64)
+    assert RangeRequest.is_possible(closed)
+}
+
+test "a range that ends before it starts asks for nothing" {
+    let backwards: RangeRequest = RangeRequest.between(200u64, 100u64)
+    assert backwards.to == .Some(100u64)
+    assert RangeRequest.length(backwards) is .None
+    assert !RangeRequest.is_possible(backwards)
+}
+
+test "a content range in bytes is read into its three numbers" {
+    assert range_trial("bytes 0-99/1000") == "bytes 0-99/1000"
+    assert range_trial("bytes 100-999/1000") == "bytes 100-999/1000"
+    assert range_trial("bytes 0-0/1") == "bytes 0-0/1"
+    assert range_trial("BYTES 5-9/10") == "bytes 5-9/10"
+}
+
+test "a content range whose total is unknown is read with no total" {
+    assert range_trial("bytes 100-199/*") == "bytes 100-199/*"
+    let parsed: ContentRange = ContentRange.parse("bytes 100-199/*")?
+    assert parsed.total is .None
+    assert ContentRange.length(parsed) == 100u64
+    assert ContentRange.ends_at(parsed) == 200u64
+}
+
+test "a content range that is not in bytes is refused by name" {
+    assert range_trial("items 0-99/1000") == "not_bytes"
+    assert range_trial("octets 0-99/1000") == "not_bytes"
+}
+
+test "a content range with no unit, no span or no total is refused by name" {
+    assert range_trial("bytes") == "malformed"
+    assert range_trial("bytes 0-99") == "malformed"
+    assert range_trial("bytes 099/1000") == "malformed"
+    assert range_trial("bytes 99-0/1000") == "malformed"
+    assert range_trial("bytes a-99/1000") == "malformed"
+    assert range_trial("bytes 0-99/1x00") == "malformed"
+}
+
+test "a content range outside the total it states is refused by name" {
+    // Byte 99 is the last of a 100-byte resource: this range is the whole of it.
+    assert range_trial("bytes 0-99/100") == "bytes 0-99/100"
+    assert range_trial("bytes 100-199/100") == "after_total"
+    assert range_trial("bytes 0-1000/1000") == "past_total"
+}
+
+test "the first byte of a partial response must be the byte that was asked for" {
+    let asked: RangeRequest = RangeRequest.from_offset(100u64)
+    let right: ContentRange = ContentRange.parse("bytes 100-999/1000")?
+    let other: ContentRange = ContentRange.parse("bytes 50-999/1000")?
+    assert ContentRange.answers(right, asked, .None)
+    assert !ContentRange.answers(other, asked, .None)
+    assert ContentRange.answers(right, asked, .Some(1000u64))
+}
+
+test "a partial response must not state a different total than the one known" {
+    let asked: RangeRequest = RangeRequest.from_offset(100u64)
+    let answer: ContentRange = ContentRange.parse("bytes 100-999/1000")?
+    assert !ContentRange.answers(answer, asked, .Some(1200u64))
+    let unknown_total: ContentRange = ContentRange.parse("bytes 100-999/*")?
+    assert !ContentRange.answers(unknown_total, asked, .Some(1000u64))
+}
+
+test "a partial response must not run past the last byte that was asked for" {
+    let asked: RangeRequest = RangeRequest.between(100u64, 199u64)
+    let long: ContentRange = ContentRange.parse("bytes 100-999/1000")?
+    let short: ContentRange = ContentRange.parse("bytes 100-199/1000")?
+    assert !ContentRange.answers(long, asked, .None)
+    assert ContentRange.answers(short, asked, .None)
+}
+
+test "accept-ranges says advertised, refused, or nothing at all" {
+    assert RangeSupport.of_accept_ranges(.None) is .Unknown
+    assert RangeSupport.of_accept_ranges(.Some("bytes")) is .Advertised
+    assert RangeSupport.of_accept_ranges(.Some("BYTES")) is .Advertised
+    assert RangeSupport.of_accept_ranges(.Some("none")) is .Refused
+    assert RangeSupport.of_accept_ranges(.Some("NONE")) is .Refused
+    assert RangeSupport.of_accept_ranges(.Some("items")) is .Unknown
+    assert RangeSupport.as_str(.Advertised) == "advertised"
+    assert RangeSupport.as_str(.Refused) == "refused"
+    assert RangeSupport.as_str(.Unknown) == "unknown"
+}
+
+test "a weak entity tag is not a validator a range may be resumed on" {
+    assert is_strong_etag("\"abc\"")
+    assert is_strong_etag("\"\"")
+    assert !is_strong_etag("W/\"abc\"")
+    assert !is_strong_etag("w/\"abc\"")
+    assert !is_strong_etag("")
+    let strong: Validators = Validators {
+        etag: .Some("\"v1\""), last_modified: .None,
+    }
+    let weak: Validators = Validators {
+        etag: .Some("W/\"v1\""), last_modified: .Some("Mon, 01 Jan 2024 00:00:00 GMT"),
+    }
+    assert Validators.strong_etag(strong.clone()) == .Some("\"v1\"")
+    assert Validators.strong_etag(weak.clone()) is .None
+    assert Validators.if_range(strong) == .Some("\"v1\"")
+    // With no strong tag the date is the only guard there is, so it is the one sent.
+    assert Validators.if_range(weak) == .Some("Mon, 01 Jan 2024 00:00:00 GMT")
+    assert Validators.if_range(Validators.absent()) is .None
+}
+
+test "two entity tags settle identity only when both sides have a strong one" {
+    let v1: Validators = Validators { etag: .Some("\"v1\""), last_modified: .None }
+    let v1_again: Validators = Validators { etag: .Some("\"v1\""), last_modified: .None }
+    let v2: Validators = Validators { etag: .Some("\"v2\""), last_modified: .None }
+    let weak: Validators = Validators { etag: .Some("W/\"v1\""), last_modified: .None }
+    assert Validators.compare(v1.clone(), v1_again) is .Proven
+    assert Validators.compare(v1.clone(), v2) is .Changed
+    assert Validators.compare(v1.clone(), weak.clone()) is .Unprovable
+    assert Validators.compare(weak.clone(), v1.clone()) is .Unprovable
+    assert Validators.compare(weak, Validators.absent()) is .Unprovable
+}
+
+test "a modification date settles identity when neither side has a strong tag" {
+    let one: Validators = Validators {
+        etag: .None, last_modified: .Some("Mon, 01 Jan 2024 00:00:00 GMT"),
+    }
+    let same: Validators = Validators {
+        etag: .None, last_modified: .Some("Mon, 01 Jan 2024 00:00:00 GMT"),
+    }
+    let later: Validators = Validators {
+        etag: .None, last_modified: .Some("Tue, 02 Jan 2024 00:00:00 GMT"),
+    }
+    assert Validators.compare(one.clone(), same) is .Proven
+    assert Validators.compare(one.clone(), later) is .Changed
+    assert Validators.compare(one, Validators.absent()) is .Unprovable
+    assert Validators.compare(Validators.absent(), Validators.absent()) is .Unprovable
+}
+
+test "a strong tag is compared before a date is, because it is the stronger claim" {
+    let ours: Validators = Validators {
+        etag: .Some("\"v1\""), last_modified: .Some("Mon, 01 Jan 2024 00:00:00 GMT"),
+    }
+    // The date moved but the bytes did not: the tag decides, and it says the same resource.
+    let theirs: Validators = Validators {
+        etag: .Some("\"v1\""), last_modified: .Some("Tue, 02 Jan 2024 00:00:00 GMT"),
+    }
+    assert Validators.compare(ours.clone(), theirs) is .Proven
+    let retagged: Validators = Validators {
+        etag: .Some("\"v2\""), last_modified: .Some("Mon, 01 Jan 2024 00:00:00 GMT"),
+    }
+    assert Validators.compare(ours, retagged) is .Changed
+}

@@ -1,0 +1,220 @@
+/// The keyboard: one command vocabulary, one binding per platform, and the shortcuts a desktop already
+/// owns — which this application does not take.
+namespace nexus.desktop;
+
+/// The desktop conventions this application is written for: the primary modifier is Command on macOS
+/// and Control elsewhere, and the keys a platform reserves differ.
+@derive(std.Eq, Copy, Show)
+pub enum Platform {
+    /// Linux and the BSDs: Control, and a desktop that owns very little.
+    Linux,
+    /// macOS: Command, and a menu bar that owns a great deal.
+    Macos,
+    /// Windows: Control, and an Alt menu convention.
+    Windows,
+}
+
+/// The name a platform is reported under.
+pub fn Platform.key(p: Platform) -> str {
+    match p {
+        .Linux => "linux",
+        .Macos => "macos",
+        .Windows => "windows",
+    }
+}
+
+/// The name of the modifier that is `Cmd` on macOS and `Ctrl` elsewhere.
+pub fn Platform.primary_name(p: Platform) -> str {
+    match p {
+        .Macos => "Cmd",
+        .Linux => "Ctrl",
+        .Windows => "Ctrl",
+    }
+}
+
+/// Something a person can ask the application to do with the keyboard.
+@derive(std.Eq, Copy, Show)
+pub enum Command {
+    /// Open the add-download dialog.
+    Add,
+    /// Focus the search field.
+    Search,
+    /// Clear the search field.
+    ClearSearch,
+    /// Start or continue the selected download.
+    Start,
+    /// Pause the selected download.
+    Pause,
+    /// Cancel the selected download.
+    Cancel,
+    /// Try the selected failure again.
+    Retry,
+    /// Remove the selected download from the list.
+    Remove,
+    /// Remove every finished download from the list.
+    ClearCompleted,
+    /// Move to the next download.
+    Next,
+    /// Move to the previous download.
+    Previous,
+    /// Open the selected file.
+    Open,
+    /// Switch the theme.
+    ToggleTheme,
+}
+
+/// The label a command is shown under.
+pub fn Command.label(c: Command) -> str {
+    match c {
+        .Add => "Add Download",
+        .Search => "Search",
+        .ClearSearch => "Clear Search",
+        .Start => "Start or Resume",
+        .Pause => "Pause",
+        .Cancel => "Cancel Download",
+        .Retry => "Try Again",
+        .Remove => "Remove from List",
+        .ClearCompleted => "Clear Completed",
+        .Next => "Next Download",
+        .Previous => "Previous Download",
+        .Open => "Open File",
+        .ToggleTheme => "Switch Theme",
+    }
+}
+
+/// Every command, in the order a shortcut sheet lists them.
+pub fn Command.all() -> Vec<Command> {
+    let all: Vec<Command> = Vec.new()
+    all.push(Command.Add)
+    all.push(Command.Search)
+    all.push(Command.ClearSearch)
+    all.push(Command.Start)
+    all.push(Command.Pause)
+    all.push(Command.Cancel)
+    all.push(Command.Retry)
+    all.push(Command.Remove)
+    all.push(Command.ClearCompleted)
+    all.push(Command.Next)
+    all.push(Command.Previous)
+    all.push(Command.Open)
+    all.push(Command.ToggleTheme)
+    all
+}
+
+/// One key combination: whether the platform's primary modifier is held, whether Shift is, and the key.
+pub struct Shortcut {
+    pub primary: bool,
+    pub shift: bool,
+    pub key: str,
+}
+
+/// A shortcut with both modifiers.
+pub fn Shortcut.of(primary: bool, shift: bool, key: str) -> Shortcut {
+    Shortcut { primary: primary, shift: shift, key: key.clone() }
+}
+
+/// Whether two shortcuts are the same combination.
+pub fn Shortcut.same(a: Shortcut, b: Shortcut) -> bool {
+    a.primary == b.primary && a.shift == b.shift && std.text.eq_ignore_ascii_case(
+        a.key.clone(), b.key.clone(),
+    )
+}
+
+/// How the shortcut is written in a menu or a sheet: `Ctrl+Shift+F`, `Cmd+N`.
+pub fn Shortcut.text(s: Shortcut, p: Platform) -> str {
+    let out: str = std.text.with_capacity(24u64)
+    if s.primary {
+        out.push(Platform.primary_name(p))
+        out.push("+")
+    }
+    if s.shift {
+        out.push("Shift+")
+    }
+    out.push(s.key.clone())
+    out
+}
+
+/// The key `c` is bound to on `p`.
+///
+/// The choices are deliberate: `Cmd/Ctrl+N` for a new download, `Cmd/Ctrl+F` for search, `Space` for
+/// the primary action on the selection, `Delete` for removal, and `Cmd/Ctrl+.` for cancel, which is the
+/// platform's own "stop this" on macOS and is unclaimed on Windows and Linux.
+pub fn Command.shortcut(c: Command, p: Platform) -> Shortcut {
+    match c {
+        .Add => Shortcut.of(true, false, "N"),
+        .Search => Shortcut.of(true, false, "F"),
+        .ClearSearch => Shortcut.of(false, false, "Escape"),
+        .Start => Shortcut.of(false, false, "Space"),
+        .Pause => Shortcut.of(false, false, "P"),
+        .Cancel => Shortcut.of(true, false, "."),
+        .Retry => Shortcut.of(true, true, "R"),
+        .Remove => Shortcut.of(false, false, "Delete"),
+        .ClearCompleted => Shortcut.of(true, true, "Delete"),
+        .Next => Shortcut.of(false, false, "Down"),
+        .Previous => Shortcut.of(false, false, "Up"),
+        .Open => Shortcut.of(true, false, "O"),
+        .ToggleTheme => match p {
+            .Macos => Shortcut.of(true, true, "T"),
+            .Linux => Shortcut.of(true, true, "T"),
+            .Windows => Shortcut.of(true, true, "T"),
+        },
+    }
+}
+
+/// The combinations a desktop already owns, which this application must not bind.
+///
+/// The list is short and specific: window management, clipboard, undo, save, print, find-and-replace,
+/// quit and hide. A download manager that takes `Cmd+Q` or `Ctrl+W` breaks the platform.
+pub fn reserved(p: Platform) -> Vec<Shortcut> {
+    let taken: Vec<Shortcut> = Vec.new()
+    taken.push(Shortcut.of(true, false, "Q"))
+    taken.push(Shortcut.of(true, false, "W"))
+    taken.push(Shortcut.of(true, false, "C"))
+    taken.push(Shortcut.of(true, false, "V"))
+    taken.push(Shortcut.of(true, false, "X"))
+    taken.push(Shortcut.of(true, false, "Z"))
+    taken.push(Shortcut.of(true, false, "A"))
+    taken.push(Shortcut.of(true, false, "S"))
+    taken.push(Shortcut.of(true, false, "P"))
+    taken.push(Shortcut.of(true, false, "H"))
+    taken.push(Shortcut.of(true, false, "M"))
+    if p is .Macos {
+        taken.push(Shortcut.of(true, false, "Tab"))
+        taken.push(Shortcut.of(true, false, "Space"))
+    }
+    taken
+}
+
+/// Whether `s` is a combination the platform owns.
+pub fn Shortcut.is_reserved(s: Shortcut, p: Platform) -> bool {
+    let taken: Vec<Shortcut> = reserved(p)
+    for i in 0..taken.len() {
+        if Shortcut.same(s, taken[i]) {
+            return true
+        }
+    }
+    false
+}
+
+/// The commands whose shortcut on `p` collides with the platform or with each other.
+///
+/// Returned rather than asserted so a test can prove it is empty on all three platforms, and so a
+/// future binding that breaks the rule fails a test instead of shipping.
+pub fn collisions(p: Platform) -> Vec<Command> {
+    let all: Vec<Command> = Command.all()
+    let offenders: Vec<Command> = Vec.new()
+    for i in 0..all.len() {
+        let mine: Shortcut = Command.shortcut(all[i], p)
+        if Shortcut.is_reserved(mine, p) {
+            offenders.push(all[i])
+        }
+        for j in 0..all.len() {
+            if i != j {
+                if Shortcut.same(mine, Command.shortcut(all[j], p)) {
+                    offenders.push(all[i])
+                }
+            }
+        }
+    }
+    offenders
+}

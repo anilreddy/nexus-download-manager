@@ -1,0 +1,207 @@
+/// Hover, press, focus, disabled and loading as a state machine over the Phase 2.41 motion tokens.
+///
+/// There is no renderer here, so what is implemented is the part that can be wrong without one: which
+/// event moves which control into which phase, how long the transition takes, and what the transition
+/// changes. A renderer reads [[Change]] and draws it; a test reads the same value and asserts it.
+namespace nexus.desktop;
+
+/// What a control is doing.
+@derive(std.Eq, Copy, Show)
+pub enum Phase {
+    /// Nothing is happening to it.
+    Rest,
+    /// The pointer is over it.
+    Hover,
+    /// The pointer is down on it.
+    Pressed,
+    /// It holds keyboard focus.
+    Focused,
+    /// It cannot be used.
+    Disabled,
+    /// It is working: a button that has been pressed and is waiting for the application.
+    Loading,
+}
+
+/// The name a phase is reported under.
+pub fn Phase.key(p: Phase) -> str {
+    match p {
+        .Rest => "rest",
+        .Hover => "hover",
+        .Pressed => "pressed",
+        .Focused => "focused",
+        .Disabled => "disabled",
+        .Loading => "loading",
+    }
+}
+
+/// Something that happens to a control.
+@derive(std.Eq, Copy, Show)
+pub enum Event {
+    /// The pointer entered.
+    Enter,
+    /// The pointer left.
+    Leave,
+    /// A button went down.
+    Press,
+    /// A button came up.
+    Release,
+    /// The control gained keyboard focus.
+    Focus,
+    /// The control lost keyboard focus.
+    Blur,
+    /// The control became unavailable.
+    Disable,
+    /// The control became available again.
+    Enable,
+    /// Work started.
+    BeginWork,
+    /// Work finished, successfully or not.
+    EndWork,
+}
+
+/// What a transition does: where it goes, how long it takes, and the token that names its curve.
+///
+/// Not `Copy`: the curve is named by text, and text does not copy itself.
+@derive(std.Eq, Show)
+pub struct Change {
+    /// The phase before.
+    pub from: Phase,
+    /// The phase after.
+    pub to: Phase,
+    /// How long the transition takes, in milliseconds: zero when nothing moves, and zero for every
+    /// transition when reduced motion is in force.
+    pub millis: u64,
+    /// The curve, when the transition has a duration.
+    pub easing: str,
+}
+
+/// The phase `e` moves `p` to.
+///
+/// Every event is answered, including the ones that do nothing: a pointer leaving a disabled control
+/// leaves it disabled, and releasing a press that began elsewhere does not hover.
+pub fn next_phase(p: Phase, e: Event) -> Phase {
+    if p is .Disabled {
+        if e is .Enable {
+            return .Rest
+        }
+        return .Disabled
+    }
+    if p is .Loading {
+        if e is .EndWork {
+            return .Rest
+        }
+        return .Loading
+    }
+    match e {
+        .Enter => .Hover,
+        .Leave => .Rest,
+        .Press => .Pressed,
+        .Release => .Hover,
+        .Focus => .Focused,
+        .Blur => .Rest,
+        .Disable => .Disabled,
+        .Enable => p,
+        .BeginWork => .Loading,
+        .EndWork => .Rest,
+    }
+}
+
+/// The duration token an event uses: a press is fast, a release settles, a state change is the default.
+pub fn motion_for(e: Event) -> nexus.ui.Motion {
+    match e {
+        .Enter => nexus.ui.Motion.Fast,
+        .Leave => nexus.ui.Motion.Fast,
+        .Press => nexus.ui.Motion.Fast,
+        .Release => nexus.ui.Motion.Base,
+        .Focus => nexus.ui.Motion.Fast,
+        .Blur => nexus.ui.Motion.Fast,
+        .Disable => nexus.ui.Motion.Base,
+        .Enable => nexus.ui.Motion.Base,
+        .BeginWork => nexus.ui.Motion.Base,
+        .EndWork => nexus.ui.Motion.Base,
+    }
+}
+
+/// The change `e` makes to a control in `p`, given whether reduced motion is in force.
+///
+/// A change that goes nowhere takes no time, and reduced motion makes every change instant — the state
+/// still changes, it simply does not travel there. That is the whole accessibility rule, applied once.
+pub fn transition(p: Phase, e: Event, reduced: bool) -> Change {
+    let to: Phase = next_phase(p, e)
+    if to == p {
+        return Change { from: p, to: to, millis: 0u64, easing: "" }
+    }
+    let motion: nexus.ui.Motion = motion_for(e)
+    Change {
+        from: p,
+        to: to,
+        millis: nexus.ui.Motion.scaled(motion, reduced),
+        easing: nexus.ui.Motion.easing(motion),
+    }
+}
+
+/// How much a control is scaled, in thousandths: a press settles it by two percent, nothing else moves.
+pub fn scale_permille(p: Phase) -> u64 {
+    match p {
+        .Pressed => 980u64,
+        .Rest => 1000u64,
+        .Hover => 1000u64,
+        .Focused => 1000u64,
+        .Disabled => 1000u64,
+        .Loading => 1000u64,
+    }
+}
+
+/// The elevation a control is drawn with: only hover lifts, and only by one step.
+pub fn elevation_of(p: Phase) -> nexus.ui.Elevation {
+    match p {
+        .Hover => nexus.ui.Elevation.Raised,
+        .Rest => nexus.ui.Elevation.Flat,
+        .Pressed => nexus.ui.Elevation.Flat,
+        .Focused => nexus.ui.Elevation.Flat,
+        .Disabled => nexus.ui.Elevation.Flat,
+        .Loading => nexus.ui.Elevation.Flat,
+    }
+}
+
+/// How opaque a control is, in thousandths: a disabled control is dimmed, not hidden.
+pub fn opacity_permille(p: Phase) -> u64 {
+    match p {
+        .Disabled => 380u64,
+        .Rest => 1000u64,
+        .Hover => 1000u64,
+        .Pressed => 1000u64,
+        .Focused => 1000u64,
+        .Loading => 1000u64,
+    }
+}
+
+/// Whether a control can be pressed in this phase.
+pub fn is_actionable(p: Phase) -> bool {
+    match p {
+        .Disabled => false,
+        .Loading => false,
+        .Rest => true,
+        .Hover => true,
+        .Pressed => true,
+        .Focused => true,
+    }
+}
+
+/// The progress a progress bar shows after a chunk arrives, in thousandths, damped so a bar does not
+/// jump with every measurement.
+///
+/// The bar never shows more than it was told and never shows less: the damping only decides how fast it
+/// travels towards the measurement, which is what stops a download of many small chunks from looking
+/// like a seizure.
+pub fn settle(shown: u64, measured: u64) -> u64 {
+    if measured <= shown {
+        return measured
+    }
+    let gap: u64 = measured - shown
+    let step: u64 = gap / 2u64
+    if step == 0u64 {
+        return measured
+    }
+    shown + step
+}

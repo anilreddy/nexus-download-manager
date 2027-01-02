@@ -1,0 +1,123 @@
+/// The sidebar: its order, its numbers and the way the keyboard walks it.
+namespace nexus.ui;
+
+/// A summary of eight downloads spread across every state.
+priv fn sample() -> Counts {
+    Counts { downloading: 2u64, queued: 3u64, completed: 2u64, paused: 1u64, failed: 0u64 }
+}
+
+test "the sidebar lists six download views and then settings" {
+    let sections: Vec<Section> = Section.sidebar()
+    assert sections.len() == 7u64
+    assert sections[0] is .All
+    assert sections[1] is .Downloading
+    assert sections[2] is .Queued
+    assert sections[3] is .Completed
+    assert sections[4] is .Paused
+    assert sections[5] is .Failed
+    assert sections[6] is .Settings
+}
+
+test "every section has a label, a key and an icon, and no two share a key" {
+    let sections: Vec<Section> = Section.sidebar()
+    for i in 0..sections.len() {
+        assert Section.label(sections[i]).len > 0u64
+        assert Section.key(sections[i]).len > 0u64
+        assert Section.icon(sections[i]).len > 0u64
+        for j in 0..sections.len() {
+            if i != j {
+                assert Section.key(sections[i]) != Section.key(sections[j])
+            }
+        }
+    }
+}
+
+test "only settings is not a download view" {
+    assert !Section.shows_downloads(Section.Settings)
+    assert Section.shows_downloads(Section.All)
+    assert Section.shows_downloads(Section.Failed)
+}
+
+test "counts add up, and a section reports its own share" {
+    let counts: Counts = sample()
+    assert Counts.total(counts) == 8u64
+    assert Counts.of(counts, Section.Downloading) == 2u64
+    assert Counts.of(counts, Section.Queued) == 3u64
+    assert Counts.of(counts, Section.Completed) == 2u64
+    assert Counts.of(counts, Section.Paused) == 1u64
+    assert Counts.of(counts, Section.Failed) == 0u64
+    assert Counts.of(counts, Section.All) == 8u64
+    assert Counts.of(counts, Section.Settings) == 0u64
+}
+
+test "a first launch reports no downloads and a zero total" {
+    let nothing: Counts = Counts.none()
+    assert Counts.total(nothing) == 0u64
+    assert Counts.of(nothing, Section.All) == 0u64
+}
+
+test "a badge is hidden at zero rather than shown as zero" {
+    assert badge_of(0u64) is .None
+    assert badge_of(1u64) == .Some(1u64)
+    assert badge_of(42u64) == .Some(42u64)
+    assert badge_text(0u64) == ""
+    assert badge_text(7u64) == "7"
+}
+
+test "a badge stops counting at nine hundred and ninety-nine" {
+    assert badge_text(999u64) == "999"
+    assert badge_text(1000u64) == "999+"
+    assert badge_text(123456u64) == "999+"
+}
+
+test "the application opens on every download" {
+    let nav: Navigation = Navigation.open(sample())
+    assert nav.section is .All
+    assert Navigation.title(nav) == "All Downloads"
+    assert Navigation.summary(nav) == "8 downloads"
+}
+
+test "one download reads as one download" {
+    let one: Counts = Counts {
+        downloading: 1u64, queued: 0u64, completed: 0u64, paused: 0u64, failed: 0u64,
+    }
+    assert Navigation.summary(Navigation.open(one)) == "1 download"
+}
+
+test "the keyboard walks the sidebar downwards and wraps at the end" {
+    let nav: Navigation = Navigation.open(sample())
+    let second: Navigation = Navigation.next(nav)
+    assert second.section is .Downloading
+    let third: Navigation = Navigation.next(second)
+    assert third.section is .Queued
+    let wrapped: Navigation = Navigation.next(Navigation.select(nav, Section.Settings))
+    assert wrapped.section is .All
+    assert wrapped.counts.total() == 8u64
+}
+
+test "the keyboard walks upwards and wraps at the top" {
+    let nav: Navigation = Navigation.open(sample())
+    let back: Navigation = Navigation.previous(nav)
+    assert back.section is .Settings
+    let failed: Navigation = Navigation.select(nav, Section.Failed)
+    assert Navigation.previous(failed).section is .Paused
+}
+
+test "a download view says what it holds, and settings says what it is" {
+    let nav: Navigation = Navigation.open(sample())
+    let active: Navigation = Navigation.select(nav, Section.Downloading)
+    assert Navigation.summary(active) == "2 downloading · 3 queued"
+    assert Navigation.summary(Navigation.select(nav, Section.Completed)) == "2 completed"
+    assert Navigation.summary(Navigation.select(nav, Section.Failed)) == "0 failed"
+    let settings: Navigation = Navigation.select(nav, Section.Settings)
+    assert Navigation.summary(settings) == "Preferences for this application"
+    assert Navigation.title(Navigation.select(nav, Section.Settings)) == "Settings"
+}
+
+test "a section's badge comes from the counts it was handed, not from a counter of its own" {
+    let nav: Navigation = Navigation.open(sample())
+    assert Navigation.badge(nav, Section.Queued) == .Some(3u64)
+    assert Navigation.badge(nav, Section.Failed) is .None
+    assert Navigation.badge(nav, Section.Settings) is .None
+    assert Navigation.badge(nav, Section.All) == .Some(8u64)
+}
