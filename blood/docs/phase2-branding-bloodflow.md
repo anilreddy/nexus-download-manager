@@ -191,18 +191,24 @@ Run here:
 - Both extension manifests and `openapi.json` parse as JSON.
 - A repository-wide sweep for `NEXUS`, whose result is §9.
 
-Not run here, because this sandbox has no Rust toolchain and no Blood toolchain:
+Run by CI, in the workspace's own workflow (`.github/workflows/blood-ci.yml`, pinned Blood `0.0.30`,
+`ubuntu-latest`, `windows-latest`, `macos-latest`): `blood load`, `check`, `lint`, `test`, the
+bootstrap run, the deterministic conformance pair and `build`. On commit `a68a113` all six check runs
+succeeded and the test verdict on every platform was
+`picked=891 executed=891 passed=891 failed=0 skipped=0 refused=0`. That covers the five new tests in
+`product_tests.blood`, the changed default in `config.blood` and its assertion, and the rest of the
+Blood tree.
+
+Not run here, and therefore not claimed:
 
 - `cargo build` / `cargo test` / `cargo clippy` for the Rust changes in §3 and §4. They are string
-  literals and colour constants, but they are **not compiled** by anything in this session, and a
-  reviewer should treat them as review-verified until a Rust job runs.
-- `blood test` for the six new or changed Blood tests (§1 and the `config.blood` default). CI runs it;
-  this document does not claim a result before that job reports one.
+  literals and colour constants, but **no Rust job compiles them in this session**, and a reviewer
+  should treat them as review-verified until one does.
 - Any rendering: no window was opened and no screenshot was taken. The colour sheet is a colour
   sheet, labelled as one, generated from source.
 - The Windows resource compiler accepting the regenerated ICO. The file is structurally valid and in
   the oldest, most widely accepted layout (32-bit BMP entries, no PNG entries); how `rc.exe` treats
-  it is a CI question on Windows, not a claim here.
+  it is a question for a Windows Rust job, not a claim here.
 
 ## 9. Every remaining legacy reference
 
