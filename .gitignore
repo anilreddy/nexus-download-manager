@@ -24,3 +24,7 @@ Thumbs.db
 
 # Rendered frames: build output of `bloodflow.plates`, published as CI artifacts, never committed
 /blood/dist/
+
+# Python bytecode from the architecture checker: never committed
+__pycache__/
+*.pyc

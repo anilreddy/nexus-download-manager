@@ -11,7 +11,7 @@ Package {
     entry: "bloodflow.conformance.main"
     caps: [.Clock, .Env, .Stdio]
     deps: [
-        Dep { name: "bloodflow.core", caps: [] }
+        Dep { name: "bloodflow.config", caps: [] }
         Dep { name: "bloodflow.engine", caps: [] }
         Dep { name: "bloodflow.runtime", caps: [.Clock, .Stdio] }
         Dep { name: "bloodflow.session", caps: [.Clock, .Env, .Stdio] }

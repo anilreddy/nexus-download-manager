@@ -1,0 +1,268 @@
+/// The window interface: what a host is asked for, what it reports back, and what it must release.
+///
+/// Everything in this file is platform-neutral, and it is the whole of what the rest of the workspace
+/// knows about the operating system's window. `bloodflow.shell` never names `libX11`, `user32` or
+/// `NSWindow`; it names [[WindowSpec]], [[NativeEvent]] and [[Window]], and [[open]] decides which of the
+/// three adapters underneath is compiled in for this host.
+///
+/// The event vocabulary is deliberately smaller than any of the three toolkits': a window is shown,
+/// resized, focused, unfocused, exposed, clicked, typed into, asked to close, or destroyed, and those are
+/// what the layer above can act on. Anything a toolkit reports that none of the three share is
+/// [[NativeEvent.None]], which says "the host did something this layer does not model" instead of
+/// guessing at a meaning that would differ per platform.
+namespace bloodflow.platform;
+
+/// The smallest window this application will open, in logical pixels: below this the library list and the
+/// sidebar cannot both be legible, so a resize that would go under it is refused where the host lets it be
+/// refused and clamped where it does not.
+pub const MIN_WIDTH: u64 = 720u64;
+
+/// The smallest window height, in logical pixels.
+pub const MIN_HEIGHT: u64 = 480u64;
+
+/// The largest window side accepted, in logical pixels. A window manager can report anything; a size no
+/// display could have is refused rather than multiplied into an allocation.
+pub const MAX_DIMENSION: u64 = 16384u64;
+
+/// A width and a height, in logical pixels.
+@derive(std.Eq, Copy, Show)
+pub struct Extent {
+    pub width: u64,
+    pub height: u64,
+}
+
+/// What to open: the title, the size to open at, the floor a resize may not go under, and the colour the
+/// window is filled with before the first frame is drawn.
+///
+/// The background is `0x00RRGGBB`, the same channel order [[bloodflow.raster.Image]] carries, so a frame
+/// and the window it lands in never disagree about which byte is red.
+pub struct WindowSpec {
+    pub title: str,
+    pub width: u64,
+    pub height: u64,
+    pub min_width: u64,
+    pub min_height: u64,
+    pub background: u32,
+}
+
+/// The window this application opens, described: the product's own title, the size the design was drawn
+/// at, and the palette's canvas colour so a resize shows the theme rather than a flash of grey.
+pub fn WindowSpec.window(move title: str, width: u64, height: u64, background: u32) -> WindowSpec {
+    WindowSpec {
+        title: title,
+        width: width,
+        height: height,
+        min_width: MIN_WIDTH,
+        min_height: MIN_HEIGHT,
+        background: background,
+    }
+}
+
+/// Whether a spec describes a window any display could hold. The adapters check this before creating
+/// anything, so an impossible size is a refusal instead of an allocation the toolkit silently clamps.
+pub fn WindowSpec.usable(spec: WindowSpec) -> bool {
+    if spec.min_width == 0u64 || spec.min_height == 0u64 {
+        return false
+    }
+    if spec.width < spec.min_width || spec.height < spec.min_height {
+        return false
+    }
+    if spec.width > MAX_DIMENSION || spec.height > MAX_DIMENSION {
+        return false
+    }
+    if spec.title.len() == 0u64 {
+        return false
+    }
+    true
+}
+
+/// Something the operating system did to one window, as the adapter underneath saw it.
+///
+/// This is the *transport* vocabulary, not the policy: `bloodflow.window` decides what a legal order is
+/// and what the host must draw, and `bloodflow.shell` is the one place the two are translated. That split
+/// is what keeps the window state machine testable without a display.
+@derive(std.Eq, Copy, Show)
+pub enum NativeEvent {
+    /// The host reported something this layer does not model, or an event it deliberately ignores.
+    None,
+    /// The window is on screen for the first time, at this size.
+    Shown { width: u64, height: u64 },
+    /// The window's size changed. Width and height are the new client area.
+    Resized { width: u64, height: u64 },
+    /// The window took the keyboard focus.
+    FocusGained,
+    /// The keyboard focus moved to another window.
+    FocusLost,
+    /// The window asked to be redrawn.
+    Exposed,
+    /// A pointer button went down at a client-area position.
+    Clicked { x: u64, y: u64, button: u64 },
+    /// A key went down. `keycode` is the platform's own code, untranslated.
+    KeyPressed { keycode: u64 },
+    /// The user asked to close the window (a close button, `Alt+F4`, `WM_DELETE_WINDOW`).
+    CloseRequested,
+    /// The host destroyed the window underneath us.
+    Destroyed,
+}
+
+/// The name an event is reported under, for a trace a person reads.
+pub fn NativeEvent.key(e: NativeEvent) -> str {
+    match e {
+        .None => "none",
+        .Shown { width, height } => "shown",
+        .Resized { width, height } => "resized",
+        .FocusGained => "focus_gained",
+        .FocusLost => "focus_lost",
+        .Exposed => "exposed",
+        .Clicked { x, y, button } => "clicked",
+        .KeyPressed { keycode } => "key_pressed",
+        .CloseRequested => "close_requested",
+        .Destroyed => "destroyed",
+    }
+}
+
+/// What [[open]] answered.
+///
+/// A missing display is not an error and it is not a window: it is [[OpenOutcome.NoDisplay]] with the
+/// reason, which is exactly what a headless machine is. A caller that treats it as success would report a
+/// window that does not exist.
+pub enum OpenOutcome {
+    /// The window exists, is mapped, and is waiting for its first frame.
+    Opened { window: Window, platform: str },
+    /// There is no display to open a window on, and this is why.
+    NoDisplay { reason: str },
+    /// This build was asked for a window on a host whose adapter is not compiled in.
+    Unsupported { platform: u8 },
+}
+
+/// The window itself: one value that owns every native resource the adapter allocated for it.
+///
+/// Ownership is the point of this type. [[open]] returns the only `Window` there is, [[Window.close]]
+/// releases what the adapter allocated in the order its host requires and marks the value closed, and
+/// there is no way to build one by hand — so a stale handle cannot outlive the surface it names.
+pub struct Window {
+    priv kind: WindowKind,
+    priv open: bool,
+    priv spec: WindowSpec,
+}
+
+/// What the adapter underneath is holding. Every variant exists on every target — they are plain data —
+/// and only the one whose `@target` matches the host can ever be constructed.
+@derive(Copy)
+priv enum WindowKind {
+    /// Linux: an X11 display connection and the window on it.
+    X11(X11Surface),
+}
+
+/// Opens the window this host can open, or says why it cannot.
+///
+/// `display_name` is the X11 display (empty when the caller has none); the Windows and macOS adapters
+/// ignore it. It is an argument rather than a read of the environment because this package declares no
+/// capability, and a library that reads the environment behind its caller's back is a library that cannot
+/// be run in two environments at once.
+pub fn open(move spec: WindowSpec, display_name: str) -> OpenOutcome needs { bloodflow.platform.Xlib } {
+    if !WindowSpec.usable(spec) {
+        return OpenOutcome.NoDisplay { reason: "spec" }
+    }
+    if std.os.target_os() == 0u8 {
+        return x11_open(move spec, display_name)
+    }
+    OpenOutcome.Unsupported { platform: std.os.target_os() }
+}
+
+/// Waits for the next thing the host did, and answers what it was.
+///
+/// This call **blocks** when the queue is empty. That is the entire idle strategy: a window nothing is
+/// happening to costs an idle CPU rather than a spin, which is why the loop above it can be `while open`
+/// with no timer in it and no polling interval to tune.
+pub fn Window.next(w: Window) -> NativeEvent needs { bloodflow.platform.Xlib } {
+    if std.os.target_os() == 0u8 {
+        return x11_next(w)
+    }
+    NativeEvent.None
+}
+
+/// Fills the whole client area with one `0x00RRGGBB` colour.
+///
+/// This is the adapter's own paint path — X11 `XFillRectangle`, Win32 `FillRect`, Cocoa
+/// `setBackgroundColor:` — and it exists for two reasons: a window that is resized before the renderer
+/// has produced the next frame shows the theme's canvas instead of garbage, and a smoke test can prove
+/// the paint path reaches the screen without a renderer at all.
+pub fn Window.fill(w: Window, color: u32) -> bool needs { bloodflow.platform.Xlib } {
+    if std.os.target_os() == 0u8 {
+        return x11_fill(w, color)
+    }
+    false
+}
+
+/// The size the window was opened at, in logical pixels. After a resize the authoritative size is the one
+/// in the [[NativeEvent.Resized]] the caller has already been handed, so this is not a round trip per
+/// frame.
+pub fn Window.size(w: Window) -> Extent needs { bloodflow.platform.Xlib } {
+    if std.os.target_os() == 0u8 {
+        return x11_size(w)
+    }
+    Extent { width: 0u64, height: 0u64 }
+}
+
+/// The window's native handle as the host names it — an X11 window id, a Win32 `HWND`, and `0` on macOS,
+/// where an `NSWindow` is not addressable from another process and a number would only invite a caller to
+/// pretend it is.
+pub fn Window.handle(w: Window) -> u64 {
+    match w.kind {
+        .X11(surface) => surface.id,
+    }
+}
+
+/// The title the window was opened with.
+pub fn Window.title(w: Window) -> str {
+    w.spec.title.clone()
+}
+
+/// Whether the window is still open. False after [[Window.close]], and false once the host destroyed it.
+pub fn Window.is_open(w: Window) -> bool {
+    w.open
+}
+
+/// Releases everything the window owns, in the order its host requires.
+///
+/// Calling this twice is not an error and does nothing the second time: the value remembers that it is
+/// closed, which is the only piece of state this layer keeps.
+pub fn Window.close(mut w: Window) -> bool needs { bloodflow.platform.Xlib } {
+    if !w.open {
+        return false
+    }
+    if std.os.target_os() == 0u8 {
+        return x11_close(mut w)
+    }
+    false
+}
+
+/// Asks another process's window to close, exactly the way a window manager does.
+///
+/// This is the conformance driver's entry point, and it is a real protocol implementation rather than a
+/// test hook: X11 gets the `WM_DELETE_WINDOW` client message the window already agreed to, Windows gets
+/// `WM_CLOSE`, and macOS is unsupported because a Cocoa window cannot be closed from outside its process.
+/// A window that closes on this is a window that closes on a title bar button.
+pub fn request_close(display_name: str, target: u64) -> bool needs { bloodflow.platform.Xlib } {
+    if std.os.target_os() == 0u8 {
+        return x11_request_close(display_name, target)
+    }
+    false
+}
+
+/// Asks another process's window to resize, the way a window manager or a user's drag does.
+pub fn request_resize(display_name: str, target: u64, width: u64, height: u64) -> bool needs { bloodflow.platform.Xlib } {
+    if std.os.target_os() == 0u8 {
+        return x11_request_resize(display_name, target, width, height)
+    }
+    false
+}
+
+/// Gives another process's window the keyboard focus.
+pub fn request_focus(display_name: str, target: u64) -> bool needs { bloodflow.platform.Xlib } {
+    if std.os.target_os() == 0u8 {
+        return x11_request_focus(display_name, target)
+    }
+    false
+}

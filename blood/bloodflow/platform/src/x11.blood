@@ -1,0 +1,523 @@
+/// The Linux adapter: a window opened by talking to the X server, with `libX11` and nothing in between.
+///
+/// Xlib is the one window system every Linux desktop still speaks, including the `Xvfb` server the
+/// conformance job runs this against: no GPU, no display hardware and no compositor, and every event and
+/// every pixel still crosses the real protocol — so what is proved here is proved about X11 rather than
+/// about a stand-in for it.
+///
+/// The shape of the binding is deliberate. Xlib's `XEvent` is 192 bytes on every LP64 host, so it is
+/// declared as twenty-four 64-bit words and read by offset — those offsets are the `X.h` ABI, not a guess:
+/// the type is the low byte of word 0, a `ConfigureNotify`'s width and height are the two halves of word
+/// 7, and a `ClientMessage`'s type, window and data are words 5, 4 and 7. Handles are
+/// `@repr(transparent)` wrappers, so a `Display*` Xlib returned is the only kind of `Display*` this
+/// package can hold, and `NULL` is `Option`, so a failed open cannot be mistaken for a successful one.
+///
+/// Nothing here polls. [[x11_next]] blocks inside `XNextEvent` until the server has something to say,
+/// which is why an idle window costs no CPU: the process is asleep in the kernel, not checking.
+namespace bloodflow.platform;
+
+/// Everything the X11 adapter owns for one window: the connection to the server, the window on it, the
+/// graphics context every paint goes through, and the two atoms a close is checked against: `WM_PROTOCOLS`,
+/// which names the message, and `WM_DELETE_WINDOW`, which names the request inside it.
+///
+/// `Copy` because every field is a handle or an id: copying the *description* of a window must not copy
+/// the window, and only [[bloodflow.platform.Window.close]] releases one.
+@derive(Copy)
+pub struct X11Surface {
+    pub display: XDisplay,
+    pub id: u64,
+    pub gc: XGc,
+    pub wm_delete: u64,
+    pub wm_protocols: u64,
+}
+
+/// X11's `Display *`, opaque: created by `XOpenDisplay`, released by `XCloseDisplay`, never read.
+@derive(Copy)
+@repr(transparent)
+pub struct XDisplay {
+    priv raw: u64,
+}
+
+/// X11's `GC`, opaque: created by `XCreateGC`, released by `XFreeGC`.
+@derive(Copy)
+@repr(transparent)
+pub struct XGc {
+    priv raw: u64,
+}
+
+/// One `XEvent`: twenty-four 64-bit words, which is 192 bytes — `sizeof(XEvent)` on every LP64 host this
+/// compiler supports. Declared as words rather than as the union so the two event shapes this adapter
+/// reads (`ConfigureNotify`, `ClientMessage`) can be read at fixed offsets, instead of modelling a union
+/// of thirty event types to use two of them.
+@derive(Copy)
+@repr(C)
+pub struct XEvent {
+    priv words: [u64; 24],
+}
+
+/// `XGCValues`, passed to `XCreateGC` with a mask of zero. Xlib never reads it when the mask is zero; the
+/// words are sized past the real struct (92 bytes) so an accidental read would still be in bounds.
+@derive(Copy)
+@repr(C)
+pub struct XGcValues {
+    priv words: [u64; 12],
+}
+
+/// One `Atom` behind the pointer `XSetWMProtocols` wants.
+@derive(Copy)
+@repr(C)
+pub struct XAtoms {
+    priv first: u64,
+}
+
+/// `KeyPressMask | ButtonPressMask | ButtonReleaseMask | PointerMotionMask | ExposureMask |
+/// StructureNotifyMask | FocusChangeMask` from `X.h`: the seven masks this adapter asks for, and no more.
+/// The events it does not ask for are never delivered, so the queue holds nothing it would have to ignore.
+priv const X_EVENT_MASK: i64 = 0x0022_804Di64;
+
+/// `ClientMessage`: the one X11 event a window manager uses to ask a window to close.
+priv const X_CLIENT_MESSAGE: u64 = 33u64;
+/// `ConfigureNotify`: the window moved or changed size.
+priv const X_CONFIGURE_NOTIFY: u64 = 22u64;
+/// `MapNotify`: the window is on screen.
+priv const X_MAP_NOTIFY: u64 = 19u64;
+/// `Expose`: an area of the window must be drawn.
+priv const X_EXPOSE: u64 = 12u64;
+/// `FocusIn`: the window took the keyboard focus.
+priv const X_FOCUS_IN: u64 = 9u64;
+/// `FocusOut`: the keyboard focus went elsewhere.
+priv const X_FOCUS_OUT: u64 = 10u64;
+/// `ButtonPress`: a pointer button went down.
+priv const X_BUTTON_PRESS: u64 = 4u64;
+/// `KeyPress`: a key went down.
+priv const X_KEY_PRESS: u64 = 2u64;
+/// `DestroyNotify`: the server destroyed the window.
+priv const X_DESTROY_NOTIFY: u64 = 17u64;
+
+/// `RevertToParent` from `X.h`: where focus goes when the window it was in disappears.
+priv const X_REVERT_TO_PARENT: i32 = 2i32;
+
+/// A box large enough to be clipped by any window: the fill path asks the server to paint it, and the
+/// server clips to the drawable, so a resize never leaves an unpainted strip.
+priv const X_WHOLE_DRAWABLE: u32 = 16384u32;
+
+/// The Xlib calls this adapter makes, renamed to this package's own spelling so a call site reads as what
+/// the window needs rather than as what the C header happens to call it.
+///
+/// Linux-only, so the compiler prunes every one of these declarations on Windows and macOS: those builds
+/// ask the linker for no X11 symbol at all and do not need the library installed.
+pub shareable extern service Xlib {
+    fn open_display(name: Option<std.ffi.CStr>) -> u64 = "XOpenDisplay";
+    fn default_root_window(display: XDisplay) -> u64 = "XDefaultRootWindow";
+    fn create_simple_window(
+        display: XDisplay,
+        parent: u64,
+        x: i32,
+        y: i32,
+        width: u32,
+        height: u32,
+        border_width: u32,
+        border: u64,
+        background: u64,
+    ) -> u64 = "XCreateSimpleWindow";
+    fn store_name(display: XDisplay, window: u64, name: std.ffi.CStr) -> i32 = "XStoreName";
+    fn select_input(display: XDisplay, window: u64, mask: i64) -> i32 = "XSelectInput";
+    fn intern_atom(display: XDisplay, name: std.ffi.CStr, only_if_exists: i32) -> u64 = "XInternAtom";
+    fn set_wm_protocols(display: XDisplay, window: u64, protocols: XAtoms, count: i32) -> i32 = "XSetWMProtocols";
+    fn create_gc(display: XDisplay, drawable: u64, mask: u64, values: XGcValues) -> u64 = "XCreateGC";
+    fn set_foreground(display: XDisplay, gc: XGc, pixel: u64) -> i32 = "XSetForeground";
+    fn fill_rectangle(display: XDisplay, drawable: u64, gc: XGc, x: i32, y: i32, width: u32, height: u32) -> i32 = "XFillRectangle";
+    fn map_window(display: XDisplay, window: u64) -> i32 = "XMapWindow";
+    fn resize_window(display: XDisplay, window: u64, width: u32, height: u32) -> i32 = "XResizeWindow";
+    fn set_input_focus(display: XDisplay, window: u64, revert_to: i32, time: u64) -> i32 = "XSetInputFocus";
+    fn send_event(display: XDisplay, window: u64, propagate: i32, mask: i64, mut event: XEvent) -> i32 = "XSendEvent";
+    fn next_event(display: XDisplay, mut event: XEvent) -> i32 = "XNextEvent";
+    fn sync(display: XDisplay, discard: i32) -> i32 = "XSync";
+    fn flush(display: XDisplay) -> i32 = "XFlush";
+    fn destroy_window(display: XDisplay, window: u64) -> i32 = "XDestroyWindow";
+    fn free_gc(display: XDisplay, gc: XGc) -> i32 = "XFreeGC";
+    fn close_display(display: XDisplay) -> i32 = "XCloseDisplay";
+}
+
+/// Opens the display this process was pointed at. `NULL` is Xlib's own "use `$DISPLAY`" request — the
+/// variable the window manager and `xvfb-run` both set — and it is the only form that needs no runtime C
+/// string: a `str` cannot cross the C ABI, and a static `c"..."` literal cannot carry one. `None` back
+/// from Xlib is Xlib's `NULL` display, which on a machine with no server is an answer rather than a
+/// failure, and the caller turns it into [[OpenOutcome.NoDisplay]].
+priv fn x11_display(name: str) -> Option<XDisplay> needs { bloodflow.platform.Xlib } {
+    if std.os.target_os() == 0u8 {
+        let raw: u64 = Xlib.open_display(Option.None)
+        if raw == 0u64 {
+            return Option.None
+        }
+        return Option.Some(XDisplay { raw: raw })
+    }
+    Option.None
+}
+
+/// The root window of the default screen: the parent a top-level window is created under.
+priv fn x11_root(display: XDisplay) -> u64 needs { bloodflow.platform.Xlib } {
+    if std.os.target_os() == 0u8 {
+        return Xlib.default_root_window(display)
+    }
+    0u64
+}
+
+/// One top-level window at the requested size, with the theme's canvas as both border and background so a
+/// resize exposes the theme rather than the server's default grey.
+priv fn x11_create(display: XDisplay, parent: u64, spec: WindowSpec) -> u64 needs { bloodflow.platform.Xlib } {
+    let background: u64 = spec.background.to_u64()
+    if std.os.target_os() == 0u8 {
+        return Xlib.create_simple_window(
+            display, parent, 0i32, 0i32, spec.width.to_u32(), spec.height.to_u32(), 0u32, background, background,
+        )
+    }
+    0u64
+}
+
+/// The title the window manager shows. Xlib wants a `const char *`, so the title is the product's own
+/// static literal rather than a runtime `str`; a title an operator supplies on the command line still
+/// reaches the trace, which is where a test can read it.
+priv fn x11_name(display: XDisplay, window: u64, title: str) -> i32 needs { bloodflow.platform.Xlib } {
+    if std.os.target_os() == 0u8 {
+        return Xlib.store_name(display, window, c"BloodFlow")
+    }
+    0i32
+}
+
+/// `WM_DELETE_WINDOW`: the atom a window manager sends instead of killing the connection.
+priv fn x11_wm_delete(display: XDisplay) -> u64 needs { bloodflow.platform.Xlib } {
+    if std.os.target_os() == 0u8 {
+        return Xlib.intern_atom(display, c"WM_DELETE_WINDOW", 0i32)
+    }
+    0u64
+}
+
+/// Registers that atom as one this window accepts, which is what makes a close button a request rather
+/// than a disconnection.
+priv fn x11_wm_protocols(display: XDisplay, window: u64, atom: u64) -> i32 needs { bloodflow.platform.Xlib } {
+    if std.os.target_os() == 0u8 {
+        return Xlib.set_wm_protocols(display, window, XAtoms { first: atom }, 1i32)
+    }
+    0i32
+}
+
+/// Subscribes to the seven event masks in [[X_EVENT_MASK]].
+priv fn x11_select(display: XDisplay, window: u64) -> i32 needs { bloodflow.platform.Xlib } {
+    if std.os.target_os() == 0u8 {
+        return Xlib.select_input(display, window, X_EVENT_MASK)
+    }
+    0i32
+}
+
+/// The graphics context every paint goes through. A mask of zero asks for no values, so [[XGcValues]] is
+/// never read.
+priv fn x11_gc(display: XDisplay, window: u64) -> Option<XGc> needs { bloodflow.platform.Xlib } {
+    if std.os.target_os() == 0u8 {
+        let raw: u64 = Xlib.create_gc(display, window, 0u64, XGcValues { words: [0u64; 12] })
+        if raw == 0u64 {
+            return Option.None
+        }
+        return Option.Some(XGc { raw: raw })
+    }
+    Option.None
+}
+
+/// Maps the window: until this call it exists and is not on screen.
+priv fn x11_map(display: XDisplay, window: u64) -> i32 needs { bloodflow.platform.Xlib } {
+    if std.os.target_os() == 0u8 {
+        return Xlib.map_window(display, window)
+    }
+    0i32
+}
+
+/// Round-trips to the server, so "the window is open" means the server has it rather than that a request
+/// is sitting in a client-side buffer.
+priv fn x11_sync(display: XDisplay) -> i32 needs { bloodflow.platform.Xlib } {
+    if std.os.target_os() == 0u8 {
+        return Xlib.sync(display, 0i32)
+    }
+    0i32
+}
+
+/// Sends whatever is buffered, so a frame is not held back.
+priv fn x11_flush(display: XDisplay) -> i32 needs { bloodflow.platform.Xlib } {
+    if std.os.target_os() == 0u8 {
+        return Xlib.flush(display)
+    }
+    0i32
+}
+
+/// The next event, blocking until there is one. This is the idle strategy: no timer, no polling interval.
+priv fn x11_wait(display: XDisplay, mut event: XEvent) -> i32 needs { bloodflow.platform.Xlib } {
+    if std.os.target_os() == 0u8 {
+        return Xlib.next_event(display, mut event)
+    }
+    0i32
+}
+
+/// Opens the window, or says why not.
+pub fn x11_open(move spec: WindowSpec, display_name: str) -> OpenOutcome needs { bloodflow.platform.Xlib } {
+    let opened: Option<XDisplay> = x11_display(display_name)
+    let .Some(display) = opened else {
+        return OpenOutcome.NoDisplay { reason: "display" }
+    }
+    let root: u64 = x11_root(display)
+    let id: u64 = x11_create(display, root, spec)
+    if id == 0u64 {
+        let _ = x11_close_display(display)
+        return OpenOutcome.NoDisplay { reason: "create" }
+    }
+    let _ = x11_name(display, id, spec.title)
+    let wm_delete: u64 = x11_wm_delete(display)
+    if wm_delete != 0u64 {
+        let _ = x11_wm_protocols(display, id, wm_delete)
+    }
+    let wm_protocols: u64 = x11_wm_protocols_atom(display)
+    let _ = x11_select(display, id)
+    let made_gc: Option<XGc> = x11_gc(display, id)
+    let .Some(gc) = made_gc else {
+        let _ = x11_destroy(display, id)
+        let _ = x11_close_display(display)
+        return OpenOutcome.NoDisplay { reason: "gc" }
+    }
+    let _ = x11_map(display, id)
+    let _ = x11_sync(display)
+    let window: Window = Window {
+        kind: WindowKind.X11(X11Surface { display: display, id: id, gc: gc, wm_delete: wm_delete, wm_protocols: wm_protocols }),
+        open: true,
+        spec: spec,
+    }
+    OpenOutcome.Opened { window: window, platform: "x11" }
+}
+
+/// Waits for the next event and translates it.
+pub fn x11_next(w: Window) -> NativeEvent needs { bloodflow.platform.Xlib } {
+    match w.kind {
+        .X11(surface) => {
+            let event: XEvent = XEvent { words: [0u64; 24] }
+            let _ = x11_wait(surface.display, mut event)
+            x11_decode(event, surface.id, surface.wm_protocols, surface.wm_delete)
+        },
+    }
+}
+
+/// Reads one `XEvent` by offset.
+///
+/// The offsets, once, so the arms below can be read: word 0 holds the type in its low byte; a
+/// `ConfigureNotify` puts width and height in word 7 as two 32-bit halves; a `ClientMessage` puts its
+/// `message_type` atom in word 5 and `data.l[0]` in word 7 and the window it is for in word 4; a
+/// `ButtonPress` puts x and y in word 8 and the button number in the low half of word 10; a `KeyPress`
+/// puts the keycode in the high half of word 10.
+///
+/// A close is a `ClientMessage` whose message type is `WM_PROTOCOLS` and whose first data word is
+/// `WM_DELETE_WINDOW`: the two atoms are different values, so the type is checked against the protocols
+/// atom and the data word against the delete atom, never both against the same one.
+priv fn x11_decode(event: XEvent, window: u64, wm_protocols: u64, wm_delete: u64) -> NativeEvent needs { bloodflow.platform.Xlib } {
+    let kind: u64 = event.words[0] & 0xFFu64
+    if kind == X_CLIENT_MESSAGE {
+        let protocol: u64 = event.words[5]
+        let subject: u64 = event.words[7]
+        let target: u64 = event.words[4]
+        if protocol == wm_protocols && subject == wm_delete && target == window {
+            return NativeEvent.CloseRequested
+        }
+        return NativeEvent.None
+    }
+    if kind == X_CONFIGURE_NOTIFY {
+        return NativeEvent.Resized {
+            width: event.words[7] & 0xFFFF_FFFFu64,
+            height: (event.words[7] >> 32u64) & 0xFFFF_FFFFu64,
+        }
+    }
+    if kind == X_MAP_NOTIFY {
+        return NativeEvent.Shown {
+            width: event.words[7] & 0xFFFF_FFFFu64,
+            height: (event.words[7] >> 32u64) & 0xFFFF_FFFFu64,
+        }
+    }
+    if kind == X_EXPOSE {
+        return NativeEvent.Exposed
+    }
+    if kind == X_FOCUS_IN {
+        return NativeEvent.FocusGained
+    }
+    if kind == X_FOCUS_OUT {
+        return NativeEvent.FocusLost
+    }
+    if kind == X_BUTTON_PRESS {
+        return NativeEvent.Clicked {
+            x: event.words[8] & 0xFFFF_FFFFu64,
+            y: (event.words[8] >> 32u64) & 0xFFFF_FFFFu64,
+            button: event.words[10] & 0xFFFF_FFFFu64,
+        }
+    }
+    if kind == X_KEY_PRESS {
+        return NativeEvent.KeyPressed { keycode: (event.words[10] >> 32u64) & 0xFFFF_FFFFu64 }
+    }
+    if kind == X_DESTROY_NOTIFY {
+        return NativeEvent.Destroyed
+    }
+    NativeEvent.None
+}
+
+/// Fills the whole client area with one colour and flushes it to the server.
+pub fn x11_fill(w: Window, color: u32) -> bool needs { bloodflow.platform.Xlib } {
+    match w.kind {
+        .X11(surface) => {
+            let _ = x11_set_foreground(surface.display, surface.gc, color.to_u64())
+            let _ = x11_fill_rect(surface.display, surface.id, surface.gc)
+            let _ = x11_flush(surface.display)
+            true
+        },
+    }
+}
+
+/// Sets the graphics context's foreground pixel.
+priv fn x11_set_foreground(display: XDisplay, gc: XGc, pixel: u64) -> i32 needs { bloodflow.platform.Xlib } {
+    if std.os.target_os() == 0u8 {
+        return Xlib.set_foreground(display, gc, pixel)
+    }
+    0i32
+}
+
+/// Fills the whole drawable; the server clips it to the window's current size.
+priv fn x11_fill_rect(display: XDisplay, window: u64, gc: XGc) -> i32 needs { bloodflow.platform.Xlib } {
+    if std.os.target_os() == 0u8 {
+        return Xlib.fill_rectangle(display, window, gc, 0i32, 0i32, X_WHOLE_DRAWABLE, X_WHOLE_DRAWABLE)
+    }
+    0i32
+}
+
+/// The size the window was opened at. After a resize the authoritative size is the one in the
+/// [[NativeEvent.Resized]] the caller has already been handed, so this is not a round trip per frame.
+pub fn x11_size(w: Window) -> Extent needs { bloodflow.platform.Xlib } {
+    Extent { width: w.spec.width, height: w.spec.height }
+}
+
+/// Destroys the window, frees the context and closes the display — deepest first, exactly the order Xlib
+/// requires, so nothing is left for the connection teardown to leak.
+pub fn x11_close(mut w: Window) -> bool needs { bloodflow.platform.Xlib } {
+    let released: bool = match w.kind {
+        .X11(surface) => {
+            let _ = x11_destroy(surface.display, surface.id)
+            let _ = x11_free_gc(surface.display, surface.gc)
+            let _ = x11_sync(surface.display)
+            let _ = x11_close_display(surface.display)
+            true
+        },
+    }
+    if released {
+        w.open = false
+    }
+    released
+}
+
+/// `XDestroyWindow`.
+priv fn x11_destroy(display: XDisplay, window: u64) -> i32 needs { bloodflow.platform.Xlib } {
+    if std.os.target_os() == 0u8 {
+        return Xlib.destroy_window(display, window)
+    }
+    0i32
+}
+
+/// `XFreeGC`.
+priv fn x11_free_gc(display: XDisplay, gc: XGc) -> i32 needs { bloodflow.platform.Xlib } {
+    if std.os.target_os() == 0u8 {
+        return Xlib.free_gc(display, gc)
+    }
+    0i32
+}
+
+/// `XCloseDisplay`: the connection itself, last.
+priv fn x11_close_display(display: XDisplay) -> i32 needs { bloodflow.platform.Xlib } {
+    if std.os.target_os() == 0u8 {
+        return Xlib.close_display(display)
+    }
+    0i32
+}
+
+/// Asks another client's window to close, with the `WM_DELETE_WINDOW` message a window manager sends.
+///
+/// Built by hand: type 33, `send_event` true, the target's window id, `WM_PROTOCOLS` as the message type
+/// and `WM_DELETE_WINDOW` as the first data word. That is the whole protocol, and it is why this can be a
+/// driver in a second process rather than a hook inside the window.
+pub fn x11_request_close(display_name: str, target: u64) -> bool needs { bloodflow.platform.Xlib } {
+    let opened: Option<XDisplay> = x11_display(display_name)
+    let .Some(display) = opened else { return false }
+    let protocols: u64 = x11_wm_protocols_atom(display)
+    let delete: u64 = x11_wm_delete(display)
+    if protocols == 0u64 || delete == 0u64 {
+        let _ = x11_close_display(display)
+        return false
+    }
+    let event: XEvent = XEvent { words: [0u64; 24] }
+    event.words[0] = X_CLIENT_MESSAGE
+    event.words[2] = 1u64
+    event.words[3] = display.raw
+    event.words[4] = target
+    event.words[5] = protocols
+    event.words[6] = 32u64
+    event.words[7] = delete
+    let sent: i32 = x11_send(display, target, mut event)
+    let _ = x11_flush(display)
+    let _ = x11_sync(display)
+    let _ = x11_close_display(display)
+    sent != 0i32
+}
+
+/// Asks another client's window to resize. The server answers the owner with a real `ConfigureNotify`,
+/// which is the same event a user's drag produces.
+pub fn x11_request_resize(display_name: str, target: u64, width: u64, height: u64) -> bool needs { bloodflow.platform.Xlib } {
+    let opened: Option<XDisplay> = x11_display(display_name)
+    let .Some(display) = opened else { return false }
+    let resized: i32 = x11_resize(display, target, width, height)
+    let _ = x11_sync(display)
+    let _ = x11_close_display(display)
+    resized != 0i32
+}
+
+/// Gives another client's window the keyboard focus, which the server answers with a real `FocusIn`.
+pub fn x11_request_focus(display_name: str, target: u64) -> bool needs { bloodflow.platform.Xlib } {
+    let opened: Option<XDisplay> = x11_display(display_name)
+    let .Some(display) = opened else { return false }
+    let focused: i32 = x11_focus(display, target)
+    let _ = x11_sync(display)
+    let _ = x11_close_display(display)
+    focused != 0i32
+}
+
+/// `XInternAtom` for `WM_PROTOCOLS`, with `only_if_exists = False`. A `str` cannot cross the C ABI, so
+/// this is a literal like [[x11_wm_delete]] rather than a helper that takes a name: the earlier generic
+/// form took a name and ignored it, and every caller got `WM_PROTOCOLS` whatever it asked for —
+/// including the close sender, which asked for `WM_DELETE_WINDOW`.
+priv fn x11_wm_protocols_atom(display: XDisplay) -> u64 needs { bloodflow.platform.Xlib } {
+    if std.os.target_os() == 0u8 {
+        return Xlib.intern_atom(display, c"WM_PROTOCOLS", 0i32)
+    }
+    0u64
+}
+
+/// `XSendEvent` with an empty mask: the event goes to the window named, and to nothing else.
+priv fn x11_send(display: XDisplay, window: u64, mut event: XEvent) -> i32 needs { bloodflow.platform.Xlib } {
+    if std.os.target_os() == 0u8 {
+        return Xlib.send_event(display, window, 0i32, 0i64, mut event)
+    }
+    0i32
+}
+
+/// `XResizeWindow`.
+priv fn x11_resize(display: XDisplay, window: u64, width: u64, height: u64) -> i32 needs { bloodflow.platform.Xlib } {
+    if std.os.target_os() == 0u8 {
+        return Xlib.resize_window(display, window, width.to_u32(), height.to_u32())
+    }
+    0i32
+}
+
+/// `XSetInputFocus`.
+priv fn x11_focus(display: XDisplay, window: u64) -> i32 needs { bloodflow.platform.Xlib } {
+    if std.os.target_os() == 0u8 {
+        return Xlib.set_input_focus(display, window, X_REVERT_TO_PARENT, 0u64)
+    }
+    0i32
+}

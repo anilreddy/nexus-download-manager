@@ -24,8 +24,8 @@ pub fn main() -> u8 {
 /// the lifecycle is a separate definition that declares `std.Log` among its needs.
 pub fn run_foundation() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Stdio } {
     let stamp: u64 = bloodflow.runtime.now_ms()
-    let loaded: Option<bloodflow.core.Config> = try {
-        .Some(bloodflow.session.from_env(bloodflow.core.Config.default())?)
+    let loaded: Option<bloodflow.config.Config> = try {
+        .Some(bloodflow.config.from_env(bloodflow.config.Config.default())?)
     } catch {
         issue => {
             bloodflow.session.report_issue(issue)
@@ -34,7 +34,7 @@ pub fn run_foundation() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Stdio 
     }
     let .Some(config) = loaded else { return bloodflow.session.EXIT_CONFIG }
 
-    let issues = bloodflow.core.Config.issues(config)
+    let issues = bloodflow.config.Config.issues(config)
     if !issues.is_empty() {
         bloodflow.session.report_issues(issues)
         return bloodflow.session.EXIT_CONFIG
@@ -47,7 +47,7 @@ pub fn run_foundation() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Stdio 
 }
 
 /// Starts the session, says what this build can and cannot do, and stops it cleanly.
-fn foundation_app(config: bloodflow.core.Config, at_ms: u64) -> u8 needs { std.Log, std.sys.Stdio } {
+fn foundation_app(config: bloodflow.config.Config, at_ms: u64) -> u8 needs { std.Log, std.sys.Stdio } {
     let started: Option<bloodflow.session.Session> = try {
         .Some(bloodflow.session.Session.begin(config, at_ms)?)
     } catch {

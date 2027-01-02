@@ -1,11 +1,12 @@
 /// `bloodflow.core`: provider-neutral domain models for the Blood-native BloodFlow foundation.
 ///
 /// Identifiers, protocol and lifecycle enums, structured errors, the create request, the download's
-/// own state, transition table and progress measurement, status and statistics snapshots, engine
-/// capabilities and
-/// application configuration all live here. The package is pure: it declares no capabilities, opens
-/// no file, starts no task and reads no clock, so every rule it states is testable without a host
-/// service.
+/// own state, transition table and progress measurement, status and statistics snapshots, and the
+/// capability set all live here. Configuration does **not**: it moved to `bloodflow.config`, which is
+/// also a leaf, so a package that only reads a setting no longer depends on the domain.
+///
+/// The package is pure: it declares no capabilities, depends on nothing, opens no file, starts no task
+/// and reads no clock, so every rule it states is testable without a host service.
 Package {
     name: "bloodflow.core"
     caps: []

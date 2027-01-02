@@ -5,7 +5,7 @@ namespace bloodflow.session;
 test "the conformance program walks one download from create to shutdown" {
     provide { std.sys.Stdio.Capture, std.sys.Clock.Fixed, bloodflow.engine.DownloadEngine.Memory } {
         // `run_conformance` declares `std.Log`, so the sink is wired here over the captured stream.
-        provide { bloodflow.runtime.Stderr(bloodflow.core.LoggingConfig.default()) } {
+        provide { bloodflow.runtime.Stderr(bloodflow.config.LoggingConfig.default()) } {
             let code = run_conformance()
             let text = std.sys.Stdio.Capture.stderr_text()?
 

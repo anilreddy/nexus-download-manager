@@ -14,12 +14,12 @@ pub fn run_conformance() -> u8 needs {
     bloodflow.engine.DownloadEngine,
     bloodflow.engine.MemoryControl,
 } {
-    let config = bloodflow.core.Config.default()
+    let config = bloodflow.config.Config.default()
     walk_through(config, 0u64)
 }
 
 /// The walkthrough itself, against the fixture the root supplied.
-fn walk_through(config: bloodflow.core.Config, at_ms: u64) -> u8 needs {
+fn walk_through(config: bloodflow.config.Config, at_ms: u64) -> u8 needs {
     std.Log,
     std.sys.Stdio,
     bloodflow.engine.DownloadEngine,

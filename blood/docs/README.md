@@ -21,14 +21,14 @@ and the full mapping, the package boundaries and the compatibility contract are 
 
 ## Packages
 
-Twenty-two members, one responsibility each, grouped by what they do rather than by which phase
+Twenty-three members, one responsibility each, grouped by what they do rather than by which phase
 produced them. The dependency direction is one way — towards `bloodflow.core` and `bloodflow.ui`, never
 back out of them — and a capability is declared per package, so the compiler is what says a contract
 cannot open a socket.
 
 | Group | Packages |
 | --- | --- |
-| Shared model and configuration | `bloodflow.core`, `bloodflow.session`, `bloodflow.runtime` |
+| Shared model and configuration | `bloodflow.core`, `bloodflow.config`, `bloodflow.session`, `bloodflow.runtime` |
 | Download engine, contract then code | `bloodflow.engine`, `bloodflow.pipeline`, `bloodflow.http`, `bloodflow.transport`, `bloodflow.storage`, `bloodflow.download` |
 | Platform integration | `bloodflow.net`, `bloodflow.wire`, `bloodflow.disk` |
 | Interface | `bloodflow.ui`, `bloodflow.window`, `bloodflow.render`, `bloodflow.raster`, `bloodflow.desktop` |
@@ -65,13 +65,16 @@ screens to PNG files on the CPU.
 
 | Question | Answer |
 | --- | --- |
-| Does the code exist and is it complete? | Yes — twenty-two members, four program roots, 76 test suites |
+| Does the code exist and is it complete? | Yes — twenty-three members, four program roots, 76 test suites |
 | Was it compiled and tested? | **Yes, on GitHub-hosted `ubuntu-latest`, `windows-latest` and `macos-latest` runners**: `load`, `check`, `lint`, `test` (991 cases), the bootstrap run, the deterministic conformance pair, the window host run, `build`, and seven rendered frames reproduced byte for byte — run [`53267479254`](https://github.com/anilreddy/BloodFlow/actions/runs/53267479254) at `4e463a1` |
 | What is not implemented? | A window, a renderer on the GPU, TLS, BitTorrent, segmented transfer, installers and auto-update — each one is a row with its state in [`blood-supported-features.md`](blood-supported-features.md) and [`blood-known-limitations.md`](blood-known-limitations.md) |
 | Does it change the archived product? | It cannot: no workflow compiles `crates/`, and the archive is read-only history |
 
 ## Documents
 
+- [`architecture.md`](architecture.md) — the package map: the dependency graph and the ranks, the
+  responsibility of every package and its public interface, the ownership and lifecycle of every shared
+  resource, the nine boundary rules and the script that enforces them, and what is still imperfect.
 - [`bloodflow-identity.md`](bloodflow-identity.md) — the identity pass: what is called what, the rename
   map, the package boundaries, the names that are still read and why, and what was verified.
 - [`phase1-validation.md`](phase1-validation.md) — toolchain, what was verified, what was not, and

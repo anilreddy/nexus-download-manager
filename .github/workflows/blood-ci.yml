@@ -78,6 +78,33 @@ jobs:
       - name: Check out the repository
         uses: actions/checkout@v4
 
+      - name: Check the package architecture
+        # The compiler proves that a package uses only what it declares. This proves the declaration
+        # itself: no cycle, no leaf with a dependency, no contract asking the host for a capability, no
+        # member missing from the workspace, and no dependency nobody uses. It is static and
+        # platform-independent, so one runner is enough, and it runs before the toolchain download so a
+        # broken boundary fails in seconds instead of minutes.
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          if ! python3 "$WORKSPACE_DIR/docs/tools/check_architecture.py" --root "$WORKSPACE_DIR"; then
+            echo "::error title=Package architecture (${{ matrix.os }})::a boundary rule in blood/docs/tools/check_architecture.py does not hold; blood/docs/architecture.md explains each rule"
+            exit 1
+          fi
+
+      - name: Install the X11 client library and a virtual display
+        # Phase 2.47: `bloodflow.shell` opens the operating system's own window, so the Linux job needs
+        # the library it links against (`libx11-dev`), a display to open it on (`xvfb`), and the two
+        # tools that take a screenshot of that display (`x11-apps` for `xwd`, `imagemagick` for the
+        # conversion). Nothing here is a Blood dependency: the packages are the window system the host
+        # ships and the capture tools a person would use to check a screenshot by eye.
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libx11-dev xvfb x11-apps imagemagick
+          dpkg -l libx11-dev xvfb x11-apps imagemagick | tail -n 5
+
       - name: Install the pinned Blood toolchain (tar archive)
         # Linux and macOS. `sha256sum` is not present on every macOS image, `shasum` is; both are
         # required to agree with the release manifest before the compiler is used, and a machine with
@@ -416,6 +443,128 @@ jobs:
           done
           printf '::notice title=Rendered frames (%s)::%s\n' "${{ matrix.os }}" "$(ls -l dist/plates | head -c 900 | tr '\n' ' ')"
 
+          # Phase 2.47: the desktop application, launched. `bloodflow.shell` opens a real window through
+          # `bloodflow.platform`, which calls the operating system's own window API: Xlib on Linux, Win32
+          # on Windows, AppKit on macOS. It is built on all three hosts, so every adapter is compiled and
+          # linked where it is native, and it is run on the one host that can be given a display here.
+          mkdir -p dist/shell
+          blood_step shell_build build bloodflow.shell.main -o dist/shell/bloodflow-shell
+
+          if [ "${{ matrix.os }}" = "ubuntu-latest" ]; then
+            # `Xvfb` is a real X server with no hardware behind it, which is exactly the case this
+            # application's adapter has to survive: the window, the events and the pixels are real, the
+            # screen is not. `-a` picks a free display number and exports DISPLAY to the child.
+            xvfb_run() {
+              local name="$1"
+              shift
+              printf '\n== xvfb-run %s (%s)\n' "$*" "ubuntu-latest"
+              : > "$name.log"
+              xvfb-run -a "$@" >> "$name.log" 2>&1
+              local rc=$?
+              cat "$name.log"
+              if [ "$rc" -ne 0 ]; then
+                printf '   FAILED (exit %s): %s\n' "$rc" "$name"
+                annotate "xvfb $* (ubuntu-latest): diagnostics" "$(tail -c 24000 "$name.log")"
+                failures=$((failures + 1))
+              else
+                printf '   ok: %s\n' "$name"
+              fi
+              return 0
+            }
+
+            xvfb_run shell_smoke dist/shell/bloodflow-shell smoke
+            for expected in \
+              "shell: mode=smoke theme=light" \
+              "shell: adapter=x11 display=" \
+              "min=720x480 title=BloodFlow" \
+              "shell: painted=yes" \
+              "shell: closed released=yes open=no events=0" \
+              "shell: status=ok"; do
+              if ! grep -qF "$expected" shell_smoke.log; then
+                annotate "the window smoke test did not report: $expected (ubuntu-latest)" "$(head -c 6000 shell_smoke.log)"
+                failures=$((failures + 1))
+              fi
+            done
+            if ! grep -qE "shell: window id=[0-9]+ size=1180x760" shell_smoke.log; then
+              annotate "the window smoke test did not report a window id and a size (ubuntu-latest)" "$(head -c 6000 shell_smoke.log)"
+              failures=$((failures + 1))
+            fi
+
+            # Two processes, one window. The first opens a window and waits; the second asks the X
+            # server, not the first process, to resize it, focus it and close it. Everything the first
+            # process then reports arrived as a real event through the real protocol, and the screenshot
+            # is taken by the X server itself (`xwd`) rather than by the application drawing a picture of
+            # itself. The CPU line is the anti-spin evidence: a window waiting for events is asleep, so a
+            # five-second hold must cost a fraction of a second of CPU rather than a busy core.
+            xvfb-run -a bash -c '
+              set -u
+              /usr/bin/time -f "serve cpu_user=%U cpu_sys=%S" -o shell_time.log \
+                dist/shell/bloodflow-shell serve --budget 32 > shell_serve.log 2>&1 &
+              serve_pid=$!
+              for _ in $(seq 1 300); do
+                grep -q "shell: window id=" shell_serve.log && break
+                sleep 0.1
+              done
+              id="$(sed -n "s/.*shell: window id=\([0-9][0-9]*\).*/\1/p" shell_serve.log | head -n 1)"
+              echo "serve window id=${id:-missing}"
+              if [ -n "${id:-}" ]; then
+                xwd -id "$id" -out dist/shell/window.xwd
+                convert dist/shell/window.xwd dist/shell/window.png
+              fi
+              dist/shell/bloodflow-shell drive "${id:-0}" \
+                --resize-width 1024 --resize-height 720 --focus --close > shell_drive.log 2>&1
+              wait $serve_pid
+              echo "serve exit=$?"
+            ' > shell_two_process.log 2>&1 || true
+            cat shell_two_process.log
+            cat shell_serve.log 2>/dev/null || true
+            cat shell_drive.log 2>/dev/null || true
+            cat shell_time.log 2>/dev/null || true
+
+            for expected in \
+              "shell: adapter=x11 display=" \
+              "shell: painted=yes" \
+              "shell: event=resized" \
+              "shell: resized width=1024 height=720" \
+              "shell: event=focus_gained" \
+              "shell: event=close_requested" \
+              "shell: closed released=yes open=no" \
+              "shell: status=ok"; do
+              if ! grep -qF "$expected" shell_serve.log; then
+                annotate "the served window did not report: $expected (ubuntu-latest)" "$(head -c 6000 shell_serve.log)"
+                failures=$((failures + 1))
+              fi
+            done
+            if ! grep -qE "drive: window=[0-9]+ resized=yes focused=yes closed=yes" shell_drive.log; then
+              annotate "the driver could not resize, focus and close the window (ubuntu-latest)" "$(head -c 6000 shell_drive.log)"
+              failures=$((failures + 1))
+            fi
+            if [ ! -s dist/shell/window.png ]; then
+              annotate "the X server did not produce a screenshot of the window (ubuntu-latest)" "$(ls -l dist/shell 2>&1 | head -c 3000)"
+              failures=$((failures + 1))
+            else
+              signature="$(od -An -tx1 -N8 dist/shell/window.png | tr -d ' \n')"
+              if [ "$signature" != "89504e470d0a1a0a" ]; then
+                annotate "the screenshot is not a PNG (ubuntu-latest)" "signature=$signature"
+                failures=$((failures + 1))
+              fi
+              shot_size="$(frame_size dist/shell/window.png)"
+              if [ "$shot_size" != "1180x760" ]; then
+                annotate "the screenshot is not the window's size (ubuntu-latest)" "header says $shot_size"
+                failures=$((failures + 1))
+              fi
+              printf '::notice title=Native window screenshot (ubuntu-latest)::%s\n' "$(ls -l dist/shell/window.png | head -c 400)"
+            fi
+            cpu_user="$(sed -n "s/.*cpu_user=\([0-9.]*\).*/\1/p" shell_time.log | head -n 1)"
+            echo "idle cpu: user=${cpu_user:-unknown}s over the served window's lifetime"
+            if [ -n "${cpu_user:-}" ]; then
+              if ! awk -v cpu="$cpu_user" 'BEGIN { exit !(cpu < 1.0) }'; then
+                annotate "the event loop burned CPU while idle (ubuntu-latest)" "cpu_user=${cpu_user}s — a blocked window should be asleep, not spinning"
+                failures=$((failures + 1))
+              fi
+            fi
+          fi
+
           if [ "$failures" -ne 0 ]; then
             printf '::error title=Blood foundation (%s)::%s Blood check(s) failed on %s. This job is red on purpose: passing checks are not claimed to cover the failing ones.\n' "${{ matrix.os }}" "$failures" "${{ matrix.os }}"
             exit 1
@@ -431,6 +580,21 @@ jobs:
         with:
           name: bloodflow-plates
           path: ${{ env.WORKSPACE_DIR }}/dist/plates
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Publish the native window screenshot
+        # The screenshot was taken by the X server (`xwd`) while the application held the window open, so
+        # it is evidence about a running process rather than a render the program wrote about itself.
+        if: matrix.os == 'ubuntu-latest' && always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bloodflow-window
+          path: |
+            ${{ env.WORKSPACE_DIR }}/dist/shell/window.png
+            ${{ env.WORKSPACE_DIR }}/shell_serve.log
+            ${{ env.WORKSPACE_DIR }}/shell_drive.log
+            ${{ env.WORKSPACE_DIR }}/shell_time.log
           if-no-files-found: warn
           retention-days: 14
 

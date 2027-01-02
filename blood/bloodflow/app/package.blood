@@ -10,7 +10,7 @@ Package {
     caps: [.Clock, .Env, .Stdio]
     test_caps: [.Clock, .Env, .Stdio]
     deps: [
-        Dep { name: "bloodflow.core", caps: [] }
+        Dep { name: "bloodflow.config", caps: [] }
         Dep { name: "bloodflow.session", caps: [.Clock, .Env, .Stdio] }
         Dep { name: "bloodflow.runtime", caps: [.Clock, .Stdio] }
     ]

@@ -1,0 +1,32 @@
+/// `bloodflow.shell`: the desktop application, launched — a real window, a real event loop, and the
+/// session behind them.
+///
+/// Phase 2.47. This is the program the milestone asked for: it opens the operating system's own window
+/// through `bloodflow.platform`, keeps it on screen with an event loop that blocks instead of spinning,
+/// renders the application's real state into it, and releases every native resource when the window
+/// closes. It is not a simulation of a window and it does not claim to be one: when the host has no
+/// display it says so and exits `3`, which is a result rather than a pass.
+///
+/// This package is one file because it is one job: `main.blood` is the process — argument parsing,
+/// opening the window, the loop, the exit code, and the trace that says what happened. The composition
+/// and the event translation it will need live in `bloodflow.render` and `bloodflow.window` already, and
+/// a second copy of either here would be the duplication this phase exists to avoid.
+///
+/// What is deliberately **not** here: no download engine of its own, no second copy of the window
+/// lifecycle (`bloodflow.window` owns that), no renderer (`bloodflow.raster` owns the CPU backend), and
+/// no fabricated frame. The window is filled with the palette's canvas colour and the trace says so —
+/// `painted=yes color=...` is a statement about a real fill, not about a rendered interface.
+Package {
+    name: "bloodflow.shell"
+    entry: "bloodflow.shell.main"
+    caps: [.Env, .Stdio]
+    test_caps: [.Env, .Stdio]
+    deps: [
+        Dep { name: "bloodflow.config", caps: [] }
+        Dep { name: "bloodflow.platform", caps: [], allow_ffi: true }
+        Dep { name: "bloodflow.ui", caps: [] }
+    ]
+    // No C symbols of its own: this line is what lets the program's `main` provide the X11 service
+    // it reaches through `bloodflow.platform`, which is the dep above marked `allow_ffi`.
+    ffi: Ffi {}
+}

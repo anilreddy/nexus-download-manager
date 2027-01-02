@@ -37,7 +37,7 @@ pub fn StartupError.describe(e: StartupError) -> str {
 
 /// The session that owns configuration, the event bus, the provider identity and shutdown.
 pub struct Session {
-    priv config: bloodflow.core.Config,
+    priv config: bloodflow.config.Config,
     priv bus: bloodflow.runtime.Bus,
     priv shutdown: bloodflow.runtime.ShutdownCoordinator,
     priv ids: bloodflow.core.IdSource,
@@ -51,8 +51,8 @@ pub struct Session {
 ///
 /// The whole configuration is checked before anything is published or initialized, so a bad
 /// setting fails start-up instead of surfacing halfway through a download.
-pub fn Session.begin(config: bloodflow.core.Config, at_ms: u64) -> Session fails { StartupError } {
-    let issues = bloodflow.core.Config.issues(config)
+pub fn Session.begin(config: bloodflow.config.Config, at_ms: u64) -> Session fails { StartupError } {
+    let issues = bloodflow.config.Config.issues(config)
     if !issues.is_empty() {
         let first = issues[0u64].clone()
         fail StartupError { stage: "configuration", message: first.describe() }
@@ -229,12 +229,23 @@ pub fn Session.refresh(
     snapshot
 }
 
-/// Stops a session that never initialized a provider.
-pub fn Session.stop(mut s: Session) needs { std.Log } {
+/// The first half of every shutdown: record the request, enter the drain and mark the phase.
+///
+/// One definition, because the order is the contract: a stop that settled a provider before it
+/// recorded the request would hand a task to a coordinator that had not been told to stop. Both public
+/// shutdown functions call this, so the order cannot drift between the two.
+pub fn Session.begin_stop(mut s: Session) {
     let stamp: u64 = s.at_ms
+    // A refusal here means the coordinator was already asked to stop, which is what a second stop is;
+    // `finish` below is idempotent for the same reason and publishes nothing the second time.
     let _ = s.shutdown.request(.UserRequest, stamp)
     let _ = s.shutdown.begin_drain()
     s.phase = .Stopping
+}
+
+/// Stops a session that never initialized a provider.
+pub fn Session.stop(mut s: Session) needs { std.Log } {
+    s.begin_stop()
     s.finish()
 }
 
@@ -243,10 +254,7 @@ pub fn Session.stop(mut s: Session) needs { std.Log } {
 pub fn Session.stop_with_engine(
     mut s: Session,
 ) -> bloodflow.engine.ShutdownReport needs { bloodflow.engine.DownloadEngine, std.Log } {
-    let stamp: u64 = s.at_ms
-    let _ = s.shutdown.request(.UserRequest, stamp)
-    let _ = s.shutdown.begin_drain()
-    s.phase = .Stopping
+    s.begin_stop()
     let deadline: u64 = s.shutdown.deadline_ms()
     let report = bloodflow.engine.DownloadEngine.shutdown(.Graceful, deadline)
     log_settlements(report)
@@ -275,7 +283,7 @@ pub fn Session.provider(s: Session) -> Option<bloodflow.core.ProviderInfo> {
 }
 
 /// The configuration the session accepted.
-pub fn Session.config(s: Session) -> bloodflow.core.Config {
+pub fn Session.config(s: Session) -> bloodflow.config.Config {
     s.config.clone()
 }
 

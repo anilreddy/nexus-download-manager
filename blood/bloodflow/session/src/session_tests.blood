@@ -5,24 +5,24 @@ namespace bloodflow.session;
 ///
 /// Every section is built explicitly rather than by struct update, so the test states the whole
 /// value it hands to `Session.begin` instead of relying on what was left over from a default.
-fn rejected_config() -> bloodflow.core.Config {
-    let download_defaults = bloodflow.core.DownloadsConfig.default()
-    let downloads = bloodflow.core.DownloadsConfig {
+fn rejected_config() -> bloodflow.config.Config {
+    let download_defaults = bloodflow.config.DownloadsConfig.default()
+    let downloads = bloodflow.config.DownloadsConfig {
         max_concurrent_downloads: 0u64,
         ..download_defaults
     }
-    bloodflow.core.Config {
-        application: bloodflow.core.ApplicationConfig.default(),
+    bloodflow.config.Config {
+        application: bloodflow.config.ApplicationConfig.default(),
         downloads,
-        storage: bloodflow.core.StorageConfig.default(),
-        logging: bloodflow.core.LoggingConfig.default(),
-        features: bloodflow.core.FeatureFlags.default(),
+        storage: bloodflow.config.StorageConfig.default(),
+        logging: bloodflow.config.LoggingConfig.default(),
+        features: bloodflow.config.FeatureFlags.default(),
     }
 }
 
 /// A session over the default configuration, started at `t = 0`.
 fn session() -> Session fails { StartupError } {
-    Session.begin(bloodflow.core.Config.default(), 0u64)?
+    Session.begin(bloodflow.config.Config.default(), 0u64)?
 }
 
 test "a session refuses a configuration that failed validation" {
@@ -39,7 +39,7 @@ test "a session refuses a configuration that failed validation" {
 
 test "a session publishes start and shutdown in order and then closes its bus" {
     provide { std.sys.Stdio.Null, std.sys.Clock.Fixed } {
-        provide { bloodflow.runtime.Stderr(bloodflow.core.LoggingConfig.default()) } {
+        provide { bloodflow.runtime.Stderr(bloodflow.config.LoggingConfig.default()) } {
             let session = session()?
             assert session.phase() is .Starting
             assert session.pending_events() == 0u64
@@ -62,7 +62,7 @@ test "a session publishes start and shutdown in order and then closes its bus" {
 
 test "a second stop publishes nothing because the bus is closed" {
     provide { std.sys.Stdio.Null, std.sys.Clock.Fixed } {
-        provide { bloodflow.runtime.Stderr(bloodflow.core.LoggingConfig.default()) } {
+        provide { bloodflow.runtime.Stderr(bloodflow.config.LoggingConfig.default()) } {
             let session = session()?
             session.ready()
             session.stop()
@@ -73,9 +73,47 @@ test "a second stop publishes nothing because the bus is closed" {
     }
 }
 
+test "a stop before the session ever became ready is still one clean shutdown" {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Fixed } {
+        provide { bloodflow.runtime.Stderr(bloodflow.config.LoggingConfig.default()) } {
+            let session = session()?
+            assert session.phase() is .Starting
+            // Nothing was published, because nothing started. The shutdown is still recorded once, so
+            // a program that fails between construction and `ready` leaves an auditable trace rather
+            // than an empty log.
+            session.stop()
+            assert session.phase() is .Stopped
+            assert session.is_bus_closed()
+            let events = session.drain_events()
+            assert events.len() == 1u64
+            assert events[0u64].kind is .ApplicationShutdown
+            assert events[0u64].label == "user_request"
+        }
+    }
+}
+
+test "the provider cannot be initialized after the session stopped" {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Fixed, bloodflow.engine.DownloadEngine.Memory } {
+        provide { bloodflow.runtime.Stderr(bloodflow.config.LoggingConfig.default()) } {
+            let session = session()?
+            session.stop()
+            try {
+                let _ = session.init_engine()?
+                assert false
+            } catch {
+                e => {
+                    assert e.stage == "lifecycle"
+                    assert e.describe().contains("before the session is ready")
+                }
+            }
+            assert session.provider() is .None
+        }
+    }
+}
+
 test "the provider may only be initialized before the session is ready" {
     provide { std.sys.Stdio.Null, std.sys.Clock.Fixed, bloodflow.engine.DownloadEngine.Memory } {
-        provide { bloodflow.runtime.Stderr(bloodflow.core.LoggingConfig.default()) } {
+        provide { bloodflow.runtime.Stderr(bloodflow.config.LoggingConfig.default()) } {
             let session = session()?
             session.ready()
             try {
@@ -94,7 +132,7 @@ test "the provider may only be initialized before the session is ready" {
 
 test "an invalid registration is refused before the provider is asked" {
     provide { std.sys.Stdio.Null, std.sys.Clock.Fixed, bloodflow.engine.DownloadEngine.Memory } {
-        provide { bloodflow.runtime.Stderr(bloodflow.core.LoggingConfig.default()) } {
+        provide { bloodflow.runtime.Stderr(bloodflow.config.LoggingConfig.default()) } {
             let session = session()?
             session.ready()
             // An `https` registration over a plain `http` URI: the request is invalid, so the
@@ -120,7 +158,7 @@ test "an invalid registration is refused before the provider is asked" {
 
 test "the fixture drives one download through the session" {
     provide { std.sys.Stdio.Null, std.sys.Clock.Fixed, bloodflow.engine.DownloadEngine.Memory } {
-        provide { bloodflow.runtime.Stderr(bloodflow.core.LoggingConfig.default()) } {
+        provide { bloodflow.runtime.Stderr(bloodflow.config.LoggingConfig.default()) } {
             let session = session()?
             let info = session.init_engine()?
             session.ready()
@@ -183,7 +221,7 @@ test "the fixture drives one download through the session" {
 
 test "cancelling applies the configured partial-output policy" {
     provide { std.sys.Stdio.Null, std.sys.Clock.Fixed, bloodflow.engine.DownloadEngine.Memory } {
-        provide { bloodflow.runtime.Stderr(bloodflow.core.LoggingConfig.default()) } {
+        provide { bloodflow.runtime.Stderr(bloodflow.config.LoggingConfig.default()) } {
             let session = session()?
             assert session.config().downloads.delete_temp_on_cancel
             let _ = session.init_engine()?
@@ -207,7 +245,7 @@ test "cancelling applies the configured partial-output policy" {
 
 test "a failed provider initialization aborts start-up instead of running without an engine" {
     provide { std.sys.Stdio.Null, std.sys.Clock.Fixed, bloodflow.engine.DownloadEngine.Absent } {
-        provide { bloodflow.runtime.Stderr(bloodflow.core.LoggingConfig.default()) } {
+        provide { bloodflow.runtime.Stderr(bloodflow.config.LoggingConfig.default()) } {
             // `DownloadEngine.Absent` is the Phase 1 provider: it reports that this build contains
             // no engine, so initialization fails with a named `provider` stage.
             let session = session()?

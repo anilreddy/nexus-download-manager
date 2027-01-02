@@ -7,5 +7,5 @@ Package {
     name: "bloodflow.runtime"
     caps: [.Clock, .Stdio]
     test_caps: [.Clock, .Stdio]
-    deps: [Dep { name: "bloodflow.core", caps: [] }]
+    deps: [Dep { name: "bloodflow.config", caps: [] }, Dep { name: "bloodflow.core", caps: [] }]
 }

@@ -10,7 +10,7 @@
 /// compatibility is a read-only alias: nothing in this tree ever writes a `NEXUS_*` variable back.
 ///
 /// A file-backed configuration source lands with `pkg/config` and `pkg/toml` in Phase 2.
-namespace bloodflow.session;
+namespace bloodflow.config;
 
 /// Concurrent downloads.
 pub const MAX_CONCURRENT_ENV: str = "BLOODFLOW_MAX_CONCURRENT_DOWNLOADS";
@@ -103,11 +103,11 @@ pub fn parse_level(text: str) -> Option<std.log.Level> {
 priv fn env_u64(
     primary: str,
     legacy: str,
-) -> Option<u64> needs { std.sys.Env } fails { bloodflow.core.ConfigError } {
+) -> Option<u64> needs { std.sys.Env } fails { bloodflow.config.ConfigError } {
     match std.sys.Env.var(primary) {
         .Some(text) => match parse_u64(text) {
             .Some(value) => .Some(value),
-            .None => fail bloodflow.core.ConfigError {
+            .None => fail bloodflow.config.ConfigError {
                 field: primary.clone(),
                 message: "expected a decimal integer",
             },
@@ -115,7 +115,7 @@ priv fn env_u64(
         .None => match std.sys.Env.var(legacy) {
             .Some(text) => match parse_u64(text) {
                 .Some(value) => .Some(value),
-                .None => fail bloodflow.core.ConfigError {
+                .None => fail bloodflow.config.ConfigError {
                     field: legacy.clone(),
                     message: "expected a decimal integer",
                 },
@@ -130,7 +130,7 @@ priv fn env_u64_or(
     primary: str,
     legacy: str,
     current: u64,
-) -> u64 needs { std.sys.Env } fails { bloodflow.core.ConfigError } {
+) -> u64 needs { std.sys.Env } fails { bloodflow.config.ConfigError } {
     match env_u64(primary, legacy)? {
         .Some(value) => value,
         .None => current,
@@ -153,11 +153,11 @@ priv fn env_level_or(
     primary: str,
     legacy: str,
     current: std.log.Level,
-) -> std.log.Level needs { std.sys.Env } fails { bloodflow.core.ConfigError } {
+) -> std.log.Level needs { std.sys.Env } fails { bloodflow.config.ConfigError } {
     match std.sys.Env.var(primary) {
         .Some(text) => match parse_level(text) {
             .Some(level) => level,
-            .None => fail bloodflow.core.ConfigError {
+            .None => fail bloodflow.config.ConfigError {
                 field: primary.clone(),
                 message: "expected one of trace, debug, info, warn or error",
             },
@@ -165,7 +165,7 @@ priv fn env_level_or(
         .None => match std.sys.Env.var(legacy) {
             .Some(text) => match parse_level(text) {
                 .Some(level) => level,
-                .None => fail bloodflow.core.ConfigError {
+                .None => fail bloodflow.config.ConfigError {
                     field: legacy.clone(),
                     message: "expected one of trace, debug, info, warn or error",
                 },
@@ -179,7 +179,7 @@ priv fn env_level_or(
 ///
 /// Overrides are applied before validation, so a value that is out of range is reported by the
 /// same rule that judges a default.
-pub fn from_env(move base: bloodflow.core.Config) -> bloodflow.core.Config needs { std.sys.Env } fails { bloodflow.core.ConfigError } {
+pub fn from_env(move base: bloodflow.config.Config) -> bloodflow.config.Config needs { std.sys.Env } fails { bloodflow.config.ConfigError } {
     let downloads = base.downloads
     let storage = base.storage
     let logging = base.logging
@@ -232,9 +232,9 @@ pub fn from_env(move base: bloodflow.core.Config) -> bloodflow.core.Config needs
         logging.min_level,
     )?
 
-    bloodflow.core.Config {
+    bloodflow.config.Config {
         application: base.application,
-        downloads: bloodflow.core.DownloadsConfig {
+        downloads: bloodflow.config.DownloadsConfig {
             default_directory: directory,
             max_concurrent_downloads: max_concurrent,
             max_segments_per_download: max_segments,
@@ -244,8 +244,8 @@ pub fn from_env(move base: bloodflow.core.Config) -> bloodflow.core.Config needs
             max_retries: retries,
             ..downloads
         },
-        storage: bloodflow.core.StorageConfig { database_path: database, ..storage },
-        logging: bloodflow.core.LoggingConfig { min_level: level },
+        storage: bloodflow.config.StorageConfig { database_path: database, ..storage },
+        logging: bloodflow.config.LoggingConfig { min_level: level },
         features: base.features,
     }
 }

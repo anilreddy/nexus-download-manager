@@ -1,0 +1,28 @@
+/// `bloodflow.config`: the application's configuration, in one leaf package.
+///
+/// The configuration used to be split across two members — the types and their validation in
+/// `bloodflow.core`, the environment overrides in `bloodflow.session`. That put a leaf concern at the
+/// bottom of the domain package and the other half inside the lifecycle package, so anything that only
+/// wanted to read a setting had to reach into either the domain or the application. It is one package
+/// now, and it depends on nothing: `config.blood` holds the types, the defaults, the range rules and
+/// `ConfigError`; `config_env.blood` holds the `BLOODFLOW_*` overrides, the retired `NEXUS_*` aliases,
+/// and the two parsers they need.
+///
+/// Its one dependency is `bloodflow.core`, for the per-request connection ceiling that the
+/// `max_segments_per_download` rule names (`MAX_CONNECTIONS`, because a segment is a connection): the
+/// limit is a domain fact, and restating the number here would be a second source of truth for it.
+///
+/// What is deliberately **not** here: no capability of any kind (reading the environment is declared by
+/// the caller's `needs { std.sys.Env }`, not by this package), no file loading, no database, no
+/// platform code, no UI, and no knowledge of a download. A configuration file source lands with
+/// `pkg/config` and `pkg/toml` in a later phase, and it will land here.
+///
+/// Ownership: the value is owned by its holder — a program loads one tree at start-up, validates it
+/// once, and passes it down. Nothing in this package keeps state between calls.
+Package {
+    name: "bloodflow.config"
+    caps: []
+    deps: [
+        Dep { name: "bloodflow.core", caps: [] }
+    ]
+}

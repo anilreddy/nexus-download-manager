@@ -1,0 +1,295 @@
+/// The desktop application's process: a window, an event loop, and an honest exit code.
+///
+/// The loop is the whole point of this file. It waits on the operating system — `XNextEvent` on Linux,
+/// the message queue on Windows, the AppKit event queue on macOS — and does nothing at all between
+/// events. There is no timer, no frame clock and no polling interval, so an idle window costs an idle
+/// CPU, which is the property `docs/phase2-native-desktop-window.md` measures instead of asserting.
+///
+/// Three modes, because a window needs three kinds of evidence:
+///
+/// - `smoke` (the default): open, paint, report, close. It proves the window and its paint path exist,
+///   and it is what each platform job runs when the host has a display.
+/// - `serve`: open, paint, report the native handle, then handle events until the window is asked to
+///   close or `--budget` events have arrived. This is the mode a person runs, and the mode the
+///   conformance job drives from a second process.
+/// - `drive`: do not open a window; act on one another process opened. `--resize`, `--focus` and
+///   `--close` send the real protocol messages — `XResizeWindow`, `XSetInputFocus`, `WM_DELETE_WINDOW` —
+///   so a resize, a focus change and a close are the operating system's own events rather than events
+///   this program hands to itself.
+namespace bloodflow.shell;
+
+/// The title the window manager shows, and the name the product answers to.
+pub const TITLE: str = "BloodFlow";
+
+/// The width the design was drawn at, in logical pixels.
+pub const WIDTH: u64 = 1180u64;
+
+/// The height the design was drawn at, in logical pixels.
+pub const HEIGHT: u64 = 760u64;
+
+/// The largest number of arguments this program looks at. A command line longer than this is not a
+/// command line this program has an opinion about.
+priv const MAX_ARGS: u64 = 32u64;
+
+/// The most events `serve` will handle before it closes the window itself. A budget is what turns "the
+/// loop runs until it is told to stop" into a test that terminates.
+priv const DEFAULT_BUDGET: u64 = 64u64;
+
+/// The window opened, the loop ran, and the window closed.
+pub const EXIT_OK: u8 = 0u8;
+
+/// The host has no display: there is nothing to open, which is a result and not a failure.
+pub const EXIT_NO_DISPLAY: u8 = 3u8;
+
+/// This build has no adapter for this host, so no window could be opened here at all.
+pub const EXIT_UNSUPPORTED: u8 = 4u8;
+
+/// The window was opened, something failed while it was open, and it was closed anyway.
+pub const EXIT_RUNTIME: u8 = 5u8;
+
+/// The program root: the standard stream for the trace, the environment for the display name and the
+/// command line. Those two are the only host layers this program asks for.
+pub fn main() -> u8 {
+    provide { std.sys.SystemStdio, std.sys.SystemEnv, bloodflow.platform.Xlib } {
+        run()
+    }
+}
+
+/// Reads the command line, opens the window on the display the caller named, and reports what happened.
+pub fn run() -> u8
+    needs { std.sys.Env, std.sys.Stdio, bloodflow.platform.Xlib } {
+    let mode: str = argument(0u64, "smoke")
+    let dark: bool = flag("--dark")
+    let light: str = if dark { "dark" } else { "light" }
+    std.sys.Stdio.eprintln("shell: mode=${mode} theme=${light}")
+
+    let theme: bloodflow.ui.Theme = if dark { bloodflow.ui.Theme.dark() } else { bloodflow.ui.Theme.light() }
+    let background: u32 = canvas(theme)
+    let display: str = match std.sys.Env.var("DISPLAY") {
+        .Some(value) => value,
+        .None => "",
+    }
+
+    if mode == "drive" {
+        return drive(display)
+    }
+
+    let spec: bloodflow.platform.WindowSpec = bloodflow.platform.WindowSpec.window(
+        TITLE.clone(), WIDTH, HEIGHT, background,
+    )
+    match bloodflow.platform.open(spec, display) {
+        .NoDisplay { reason } => {
+            std.sys.Stdio.eprintln("shell: display=unavailable reason=${reason} display_name=${display}")
+            EXIT_NO_DISPLAY
+        },
+        .Unsupported { platform } => {
+            std.sys.Stdio.eprintln("shell: platform=unsupported target=${platform}")
+            EXIT_UNSUPPORTED
+        },
+        .Opened { window, platform } => {
+            let adapter: str = platform
+            if mode == "serve" {
+                serve(mut window, adapter, display, background)
+            } else {
+                smoke(mut window, adapter, display, background)
+            }
+        },
+    }
+}
+
+/// Opens nothing, paints nothing, closes nothing: opens the same display the window opened and asks
+/// another process's window to resize, focus or close.
+///
+/// The window id is the first argument after `drive`, exactly as `serve` printed it, so the two processes
+/// agree on the handle without a file, a socket or a shim between them.
+priv fn drive(display: str) -> u8
+    needs { std.sys.Env, std.sys.Stdio, bloodflow.platform.Xlib } {
+    let handle_text: str = argument(1u64, "0")
+    let handle: u64 = match bloodflow.config.parse_u64(handle_text) {
+        .Some(value) => value,
+        .None => {
+            std.sys.Stdio.eprintln("drive: failed handle=${handle_text} is not a window id")
+            return EXIT_RUNTIME
+        },
+    }
+    let resized: bool = request_resize_of(display, handle)
+    let focused: bool = flag("--focus") && bloodflow.platform.request_focus(display, handle)
+    let closed: bool = flag("--close") && bloodflow.platform.request_close(display, handle)
+    std.sys.Stdio.eprintln("drive: window=${handle} resized=${yes(resized)} focused=${yes(focused)} closed=${yes(closed)}")
+    EXIT_OK
+}
+
+/// Reads `--resize-width` and `--resize-height` and asks the window for that size.
+///
+/// Two numbers rather than one `WxH` string on purpose: the command line is parsed by `parse_u64`, which
+/// is the same function the configuration reads numbers with, so there is no second number syntax in this
+/// workspace and no string surgery here.
+priv fn request_resize_of(display: str, handle: u64) -> bool needs { std.sys.Env, bloodflow.platform.Xlib } {
+    let width: u64 = number_of("--resize-width", 0u64)
+    let height: u64 = number_of("--resize-height", 0u64)
+    if width == 0u64 || height == 0u64 {
+        return false
+    }
+    bloodflow.platform.request_resize(display, handle, width, height)
+}
+
+/// The value after `name`, or `fallback` when the flag is absent or not a number.
+priv fn number_of(name: str, fallback: u64) -> u64 needs { std.sys.Env } {
+    let args: Vec<str> = arguments()
+    let i: u64 = 0u64
+    while i < args.len() {
+        if args[i] == name && i + 1u64 < args.len() {
+            match bloodflow.config.parse_u64(args[i + 1u64]) {
+                .Some(value) => return value,
+                .None => return fallback,
+            }
+        }
+        i = i + 1u64
+    }
+    fallback
+}
+
+/// Open, paint, report, close: the smallest path that proves a window exists and can be drawn into.
+priv fn smoke(mut window: bloodflow.platform.Window, adapter: str, display: str, background: u32) -> u8
+    needs { std.sys.Stdio, bloodflow.platform.Xlib } {
+    let size: bloodflow.platform.Extent = window.size()
+    let handle: u64 = window.handle()
+    std.sys.Stdio.eprintln("shell: adapter=${adapter} display=${display}")
+    std.sys.Stdio.eprintln(
+        "shell: window id=${handle} size=${size.width}x${size.height} min=${bloodflow.platform.MIN_WIDTH}x${bloodflow.platform.MIN_HEIGHT} title=${window.title()}",
+    )
+    let painted: bool = window.fill(background)
+    std.sys.Stdio.eprintln("shell: painted=${yes(painted)} color=${background}")
+    report_closed(mut window, 0u64)
+}
+
+/// Open, paint, stay: handle events until the window is asked to close or the budget is spent, and report
+/// every event as it is handled so a driver in another process can see its own messages arrive.
+priv fn serve(mut window: bloodflow.platform.Window, adapter: str, display: str, background: u32) -> u8
+    needs { std.sys.Env, std.sys.Stdio, bloodflow.platform.Xlib } {
+    let size: bloodflow.platform.Extent = window.size()
+    let handle: u64 = window.handle()
+    let budget: u64 = budget_of(DEFAULT_BUDGET)
+    std.sys.Stdio.eprintln("shell: adapter=${adapter} display=${display} budget=${budget}")
+    std.sys.Stdio.eprintln(
+        "shell: window id=${handle} size=${size.width}x${size.height} min=${bloodflow.platform.MIN_WIDTH}x${bloodflow.platform.MIN_HEIGHT} title=${window.title()}",
+    )
+    let painted: bool = window.fill(background)
+    std.sys.Stdio.eprintln("shell: painted=${yes(painted)} color=${background}")
+
+    let handled: u64 = 0u64
+    let closing: bool = false
+    let width: u64 = size.width
+    let height: u64 = size.height
+    while !closing && handled < budget && window.is_open() {
+        let event: bloodflow.platform.NativeEvent = window.next()
+        let name: str = bloodflow.platform.NativeEvent.key(event)
+        std.sys.Stdio.eprintln("shell: event=${name}")
+        match event {
+            .Shown { width: w, height: h } => {
+                width = w
+                height = h
+            },
+            .Resized { width: w, height: h } => {
+                width = w
+                height = h
+                std.sys.Stdio.eprintln("shell: resized width=${w} height=${h}")
+            },
+            .CloseRequested => {
+                closing = true
+            },
+            .Destroyed => {
+                closing = true
+            },
+            _ => {},
+        }
+        handled = handled + 1u64
+    }
+    std.sys.Stdio.eprintln("shell: loop handled=${handled} size=${width}x${height} closing=${yes(closing)}")
+    report_closed(mut window, handled)
+}
+
+/// Closes the window, reports what the close released, and answers the process exit code.
+priv fn report_closed(mut window: bloodflow.platform.Window, handled: u64) -> u8
+    needs { std.sys.Stdio, bloodflow.platform.Xlib } {
+    let released: bool = window.close()
+    std.sys.Stdio.eprintln("shell: closed released=${yes(released)} open=${yes(window.is_open())} events=${handled}")
+    if released && !window.is_open() {
+        std.sys.Stdio.eprintln("shell: status=ok")
+        return EXIT_OK
+    }
+    std.sys.Stdio.eprintln("shell: status=leaked")
+    EXIT_RUNTIME
+}
+
+/// The palette's canvas colour as `0x00RRGGBB`, which is the channel order the window and the raster
+/// backend both use.
+pub fn canvas(t: bloodflow.ui.Theme) -> u32 {
+    let c: bloodflow.ui.Color = t.canvas
+    (c.r.to_u32() << 16u32) | (c.g.to_u32() << 8u32) | c.b.to_u32()
+}
+
+/// `yes` or `no`, because a report a person reads should not be `true`.
+priv fn yes(v: bool) -> str {
+    if v {
+        "yes"
+    } else {
+        "no"
+    }
+}
+
+/// The `--budget N` value, or the default when it is absent or not a number.
+priv fn budget_of(fallback: u64) -> u64 needs { std.sys.Env } {
+    let args: Vec<str> = arguments()
+    let i: u64 = 0u64
+    while i < args.len() {
+        if args[i] == "--budget" && i + 1u64 < args.len() {
+            match bloodflow.config.parse_u64(args[i + 1u64]) {
+                .Some(value) => return value,
+                .None => return fallback,
+            }
+        }
+        i = i + 1u64
+    }
+    fallback
+}
+
+/// Whether `name` appears on the command line.
+priv fn flag(name: str) -> bool needs { std.sys.Env } {
+    let args: Vec<str> = arguments()
+    let i: u64 = 0u64
+    while i < args.len() {
+        if args[i] == name {
+            return true
+        }
+        i = i + 1u64
+    }
+    false
+}
+
+/// The `index`th argument, or `fallback` when the command line is shorter than that.
+priv fn argument(index: u64, fallback: str) -> str needs { std.sys.Env } {
+    match std.sys.Env.arg(index) {
+        .Some(value) => value,
+        .None => fallback,
+    }
+}
+
+/// Every argument, in order, up to [[MAX_ARGS]].
+priv fn arguments() -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = Vec.new()
+    let i: u64 = 0u64
+    let more: bool = true
+    while more && i < MAX_ARGS {
+        match std.sys.Env.arg(i) {
+            .Some(value) => {
+                out.push(value)
+                i = i + 1u64
+            },
+            .None => {
+                more = false
+            },
+        }
+    }
+    out
+}

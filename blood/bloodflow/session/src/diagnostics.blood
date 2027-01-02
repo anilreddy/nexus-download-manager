@@ -9,12 +9,12 @@ pub const EXIT_CONFIG: u8 = 2u8;
 pub const EXIT_STARTUP: u8 = 3u8;
 
 /// Prints one rejected configuration value.
-pub fn report_issue(issue: bloodflow.core.ConfigError) needs { std.sys.Stdio } {
+pub fn report_issue(issue: bloodflow.config.ConfigError) needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("bloodflow: invalid configuration: ${issue.describe()}")
 }
 
 /// Prints every rejected configuration value, after a count.
-pub fn report_issues(issues: Vec<bloodflow.core.ConfigError>) needs { std.sys.Stdio } {
+pub fn report_issues(issues: Vec<bloodflow.config.ConfigError>) needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("bloodflow: invalid configuration: ${issues.len()} value(s) rejected")
     for issue in issues {
         report_issue(issue)
