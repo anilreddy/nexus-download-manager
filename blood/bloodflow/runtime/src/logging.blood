@@ -100,7 +100,7 @@ pub fn format_record(
 ///
 /// A layer body may only bind a value that is a parameter, a closed value, or one direct `fn`
 /// call, so the field read lives here instead of in the layer's own `let`.
-priv fn configured_level(config: bloodflow.core.LoggingConfig) -> std.log.Level {
+priv fn configured_level(config: bloodflow.config.LoggingConfig) -> std.log.Level {
     config.min_level
 }
 
@@ -113,7 +113,7 @@ priv fn configured_level(config: bloodflow.core.LoggingConfig) -> std.log.Level 
 ///
 /// Spans are not implemented: the layer reports every `begin_span` as `None`, which is the
 /// documented "not recorded" answer, so `std.Log.span` callers keep working and pay nothing.
-pub layer Stderr(config: bloodflow.core.LoggingConfig): std.Log needs { std.sys.Clock, std.sys.Stdio } {
+pub layer Stderr(config: bloodflow.config.LoggingConfig): std.Log needs { std.sys.Clock, std.sys.Stdio } {
     let min_level: std.log.Level = configured_level(config)
 
     fn enabled(level: std.log.Level, _target: str) -> bool {

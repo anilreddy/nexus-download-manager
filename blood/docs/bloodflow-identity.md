@@ -63,30 +63,32 @@ implementation, kept as history under their own names (§6).
 
 ## 3. The packages, and the boundary between them
 
-Twenty-two members, one responsibility each. Capabilities are declared per package, so the compiler —
+Twenty-three members, one responsibility each — the graph, the ranks and the rules that keep them are
+in [`architecture.md`](architecture.md). Capabilities are declared per package, so the compiler —
 not a review — is what says a package cannot open a socket or read a file.
 
 | Package | Responsibility | Capabilities | Depends on |
 | --- | --- | --- | --- |
-| `bloodflow.core` | models, validation, configuration tree, capability set | none | — |
+| `bloodflow.core` | domain types, validation, identifiers, capability set | none | — |
+| `bloodflow.config` | the configuration tree: types, defaults, range rules, `BLOODFLOW_*` overrides | none | — |
 | `bloodflow.ui` | design system and interface state: tokens, themes, metrics, rows, layout, states | none | — |
 | `bloodflow.engine` | the `DownloadEngine` service contract and its fixture | none | core |
 | `bloodflow.http` | the HTTP request/destination contract and its validation | none | core |
 | `bloodflow.transport` | the transport contract: methods, headers, status, chunks | none | core, http |
 | `bloodflow.storage` | the storage contract: destination, lifecycle, `StorageSink` | none | core, http, transport |
 | `bloodflow.pipeline` | the whole flow over a fixture transport and memory storage | none | core, http, transport, storage |
-| `bloodflow.runtime` | events, the bounded bus, shutdown, the log sink | `.Clock`, `.Stdio` | core |
-| `bloodflow.session` | session phases, `BLOODFLOW_*` configuration, the shared walkthrough | `.Clock`, `.Env`, `.Stdio` | core, engine, runtime |
+| `bloodflow.runtime` | events, the bounded bus, shutdown, the log sink | `.Clock`, `.Stdio` | config, core |
+| `bloodflow.session` | session phases, provider wiring, the shared walkthrough | `.Clock`, `.Env`, `.Stdio` | config, core, engine, runtime |
 | `bloodflow.net` | one linear TCP connection, its bytes and its failures | `.Net` | — |
 | `bloodflow.wire` | HTTP/1.1 head parsing, four framings, bounded streaming body | `.Net` | net |
 | `bloodflow.disk` | real files: path rule, staging, `fsync`, publish-by-rename | `.Fs` | core, http, storage, transport |
 | `bloodflow.download` | the executed download: URL rule, `GET`, ranges, resume | `.Fs`, `.Net` | core, disk, http, net, storage, transport, wire |
-| `bloodflow.desktop` | the application without a window: settings, shortcuts, interaction, notices, the queue | `.Fs`, `.Net` | core, disk, download, http, storage, ui, wire |
+| `bloodflow.desktop` | the application without a window: settings, shortcuts, interaction, notices, the queue | `.Fs`, `.Net` | disk, download, http, storage, ui, wire |
 | `bloodflow.window` | window lifecycle, frame pump, input intents, display scaling, draw list | none | ui |
 | `bloodflow.render` | paint list, glass layers, effect levels, damage tracking | none | ui |
 | `bloodflow.raster` | the CPU reference backend and a PNG encoder | none | ui, render |
-| `bloodflow.app` | the bootstrap program root | `.Clock`, `.Env`, `.Stdio` | core, session, runtime |
-| `bloodflow.conformance` | the deterministic end-to-end program | `.Clock`, `.Env`, `.Stdio` | core, engine, runtime, session |
+| `bloodflow.app` | the bootstrap program root | `.Clock`, `.Env`, `.Stdio` | config, session, runtime |
+| `bloodflow.conformance` | the deterministic end-to-end program | `.Clock`, `.Env`, `.Stdio` | config, engine, runtime, session |
 | `bloodflow.windowhost` | the scripted host feed, executed on every runner | `.Stdio` | ui, window |
 | `bloodflow.plates` | renders the design's screens to PNG files | `.Fs`, `.Stdio` | ui, render, raster |
 | `bloodflow.audit` | capability proofs for the pinned compiler; tests only | `.Clock`, `.Env`, `.Fs`, `.Net`, `.Scheduler` | — |
@@ -96,9 +98,10 @@ Three boundaries are worth stating, because they are what the grouping is for:
 - **Nothing depends on the interface except the interface's own shallow consumers.** `core` and `ui`
   depend on nothing; `desktop` and the four render/window packages sit above them; no contract knows a
   window exists.
-- **Configuration lives in two places on purpose.** The *types* with their defaults and range rules are
-  `bloodflow.core.Config`; the *environment* that overrides them is `bloodflow.session.config_env`.
-  Neither knows what a download is.
+- **Configuration is its own leaf.** `bloodflow.config` holds the types, the defaults, the range rules
+  and the environment overrides; `bloodflow.core` holds the domain and nothing else, so a package that
+  only reads a setting no longer depends on the domain, and the domain does not carry a settings tree it
+  never uses. See [`architecture.md`](architecture.md) §1.
 - **There is no torrent package.** There is no torrent engine in this workspace, and no empty
   `bloodflow.torrent` shell that would suggest one: the protocol is recognised in `core`, and the engine
   is a planned row in the migration register, not a directory.
@@ -127,7 +130,7 @@ The mechanism is small and it is tested:
 - The reader then reports a failure against **the variable that answered**, so a bad
   `NEXUS_MAX_SEGMENTS_PER_DOWNLOAD` is named as `NEXUS_MAX_SEGMENTS_PER_DOWNLOAD`, not silently
   translated into an error about a variable the person never wrote.
-- `config_env_tests.blood` proves all three: the retired spelling is read, the new one wins when both are
+- `bloodflow/config/src/config_env_tests.blood` proves all three: the retired spelling is read, the new one wins when both are
   set, a bad retired value fails against its own name, and the nine pairs differ only in their prefix.
 
 ## 5. What did not change, and why

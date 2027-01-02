@@ -200,12 +200,13 @@ rather than a find-and-replace. The full mapping is in
 
 ### How the pieces fit
 
-Twenty-two Blood packages, each with one responsibility and an explicit capability list. Contracts
+Twenty-three Blood packages, each with one responsibility and an explicit capability list. Contracts
 declare nothing and are pure; only the packages that touch the outside world ask for a capability.
 
 | Layer | Packages | Responsibility |
 | --- | --- | --- |
-| Contracts | `bloodflow.core`, `bloodflow.engine`, `bloodflow.http`, `bloodflow.transport`, `bloodflow.storage` | Models, validation, configuration, the engine and transport service contracts. No capability at all. |
+| Leaves | `bloodflow.core`, `bloodflow.config`, `bloodflow.ui` | Domain types and validation, the configuration tree with its `BLOODFLOW_*` overrides, and the presentation contracts. No dependency and no capability at all. |
+| Contracts | `bloodflow.engine`, `bloodflow.http`, `bloodflow.transport`, `bloodflow.storage` | The engine, request, transport and storage service contracts, over the leaves. No capability. |
 | Transport | `bloodflow.net`, `bloodflow.wire` | One linear TCP connection with name resolution; HTTP/1.1 response parsing with its four framings and a bounded streaming body. |
 | Storage | `bloodflow.disk` | Real files: the path rule, the staging file, `fsync`, and publish-by-rename. |
 | Transfer | `bloodflow.download` | The executed download: URL and destination rules, the `GET`, ranges, resume and the error vocabulary. |
@@ -320,9 +321,10 @@ in [browser-extensions/README.md](browser-extensions/README.md).
 
 ```
 blood/                     the active implementation
-├── workspace.blood          22 members, the pinned toolchain, no fetched packages
+├── workspace.blood          23 members, the pinned toolchain, no fetched packages
 ├── bloodflow/
-│   ├── core/                models, validation, configuration, capability set   (no capability)
+│   ├── core/                domain types, validation, identifiers, capability set (no dependency)
+│   ├── config/              the configuration tree, its rules, BLOODFLOW_* overrides (no dependency)
 │   ├── engine/              the DownloadEngine service contract and its fixture
 │   ├── http/ transport/     request, response and destination contracts
 │   ├── storage/             the storage-sink contract and the overwrite policy

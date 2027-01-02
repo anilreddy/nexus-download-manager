@@ -10,7 +10,7 @@ test "levels are ordered from trace to error" {
 
 test "a record carries its level, stamp, message and fields" {
     provide { std.sys.Stdio.Capture, std.sys.Clock.Fixed } {
-        provide { Stderr(bloodflow.core.LoggingConfig { min_level: .Info }) } {
+        provide { Stderr(bloodflow.config.LoggingConfig { min_level: .Info }) } {
             std.Log.info("started", [.Uint("bytes", 42u64), .Bool("fresh", true)])
         }
         let text = std.sys.Stdio.Capture.stderr_text()?
@@ -20,7 +20,7 @@ test "a record carries its level, stamp, message and fields" {
 
 test "the configured minimum level drops quieter records" {
     provide { std.sys.Stdio.Capture, std.sys.Clock.Fixed } {
-        provide { Stderr(bloodflow.core.LoggingConfig { min_level: .Warn }) } {
+        provide { Stderr(bloodflow.config.LoggingConfig { min_level: .Warn }) } {
             std.Log.info("quiet")
             std.Log.warn("loud")
         }
@@ -32,7 +32,7 @@ test "the configured minimum level drops quieter records" {
 
 test "a named target is recorded and a bare record is not" {
     provide { std.sys.Stdio.Capture, std.sys.Clock.Fixed } {
-        provide { Stderr(bloodflow.core.LoggingConfig { min_level: .Info }) } {
+        provide { Stderr(bloodflow.config.LoggingConfig { min_level: .Info }) } {
             std.Log.log(.Info, "bloodflow.app", "stopping")
         }
         let text = std.sys.Stdio.Capture.stderr_text()?
@@ -43,7 +43,7 @@ test "a named target is recorded and a bare record is not" {
 
 test "credential fields are redacted before they reach the sink" {
     provide { std.sys.Stdio.Capture, std.sys.Clock.Fixed } {
-        provide { Stderr(bloodflow.core.LoggingConfig { min_level: .Info }) } {
+        provide { Stderr(bloodflow.config.LoggingConfig { min_level: .Info }) } {
             std.Log.info("signed in", [
                 .Str("token", "s3cret-value"),
                 .Str("Authorization", "Bearer abc"),
@@ -61,7 +61,7 @@ test "credential fields are redacted before they reach the sink" {
 
 test "control bytes cannot forge a second record" {
     provide { std.sys.Stdio.Capture, std.sys.Clock.Fixed } {
-        provide { Stderr(bloodflow.core.LoggingConfig { min_level: .Info }) } {
+        provide { Stderr(bloodflow.config.LoggingConfig { min_level: .Info }) } {
             std.Log.info("first\ninfo ts=0 msg=forged")
         }
         let text = std.sys.Stdio.Capture.stderr_text()?
@@ -74,7 +74,7 @@ test "control bytes cannot forge a second record" {
 
 test "the sink answers spans honestly instead of pretending to record them" {
     provide { std.sys.Stdio.Capture, std.sys.Clock.Fixed } {
-        provide { Stderr(bloodflow.core.LoggingConfig { min_level: .Trace }) } {
+        provide { Stderr(bloodflow.config.LoggingConfig { min_level: .Trace }) } {
             let span = std.Log.span("load")
             assert !span.is_active()
             assert span.context() is .None

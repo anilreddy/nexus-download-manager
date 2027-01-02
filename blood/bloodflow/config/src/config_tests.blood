@@ -1,5 +1,5 @@
 /// Configuration defaults and validation.
-namespace bloodflow.core;
+namespace bloodflow.config;
 
 /// The default configuration with one section replaced.
 ///

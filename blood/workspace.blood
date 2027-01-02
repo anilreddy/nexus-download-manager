@@ -1,4 +1,4 @@
-/// The Blood workspace for BloodFlow: twenty-two members, one responsibility each.
+/// The Blood workspace for BloodFlow: twenty-three members, one responsibility each.
 ///
 /// The members are grouped the way the work is: a shared model, contracts, the code that talks to the
 /// world, the interface, and the programs. Each package states what it may do, and a dependency runs
@@ -6,8 +6,11 @@
 ///
 /// Shared model and configuration
 ///
-/// - `bloodflow.core`  provider-neutral models, validation, and the configuration tree with its
-///                     defaults, its range rules and its `BLOODFLOW_*` overrides. No capabilities.
+/// - `bloodflow.core`  provider-neutral domain types, validation, identifiers and structured errors.
+///                     No capabilities, and no dependency at all.
+/// - `bloodflow.config`  the configuration tree — types, defaults, range rules, `ConfigError` — and the
+///                     `BLOODFLOW_*` overrides with the retired `NEXUS_*` aliases they replaced. A leaf:
+///                     it depends on nothing and declares no capability.
 /// - `bloodflow.session`  the application session — phase transitions, the event log and the
 ///                     deterministic walkthrough both programs share.
 /// - `bloodflow.runtime`  events, the bounded event bus, shutdown coordination and the log sink.
@@ -76,6 +79,7 @@
 Workspace {
     members: [
         "bloodflow/core",
+        "bloodflow/config",
         "bloodflow/engine",
         "bloodflow/http",
         "bloodflow/transport",

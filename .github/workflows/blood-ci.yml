@@ -78,6 +78,20 @@ jobs:
       - name: Check out the repository
         uses: actions/checkout@v4
 
+      - name: Check the package architecture
+        # The compiler proves that a package uses only what it declares. This proves the declaration
+        # itself: no cycle, no leaf with a dependency, no contract asking the host for a capability, no
+        # member missing from the workspace, and no dependency nobody uses. It is static and
+        # platform-independent, so one runner is enough, and it runs before the toolchain download so a
+        # broken boundary fails in seconds instead of minutes.
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          if ! python3 "$WORKSPACE_DIR/docs/tools/check_architecture.py" --root "$WORKSPACE_DIR"; then
+            echo "::error title=Package architecture (${{ matrix.os }})::a boundary rule in blood/docs/tools/check_architecture.py does not hold; blood/docs/architecture.md explains each rule"
+            exit 1
+          fi
+
       - name: Install the pinned Blood toolchain (tar archive)
         # Linux and macOS. `sha256sum` is not present on every macOS image, `shasum` is; both are
         # required to agree with the release manifest before the compiler is used, and a machine with

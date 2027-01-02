@@ -32,7 +32,6 @@ Package {
     caps: [.Fs, .Net]
     test_caps: [.Env, .Fs, .Net]
     deps: [
-        Dep { name: "bloodflow.core", caps: [] },
         Dep { name: "bloodflow.disk", caps: [.Fs] },
         Dep { name: "bloodflow.download", caps: [.Fs, .Net] },
         Dep { name: "bloodflow.http", caps: [] },
