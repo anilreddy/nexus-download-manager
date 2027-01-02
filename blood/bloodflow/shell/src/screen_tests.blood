@@ -1,0 +1,252 @@
+/// The live screen, driven without a display: clicks, keys, and the lifecycle, against the real
+/// controller and the real paint list.
+namespace bloodflow.shell;
+
+/// A screen over an empty queue, at the shell's window size, with the lifecycle driven to Focused.
+priv fn focused_screen() -> Screen {
+    let settings: bloodflow.desktop.Settings = bloodflow.desktop.Settings.defaults("downloads")
+    match Screen.open(settings, 1180u64, 760u64) {
+        .None => {
+            assert false
+            focused_screen()
+        },
+        .Some(s) => {
+            Screen.signal(mut s, bloodflow.window.Signal.Create)
+            Screen.signal(mut s, bloodflow.window.Signal.Show)
+            Screen.signal(mut s, bloodflow.window.Signal.FocusGained)
+            s
+        },
+    }
+}
+
+/// A screen with two queued downloads in it, focused and ready for input.
+priv fn two_downloads() -> Screen {
+    let s: Screen = focused_screen()
+    match bloodflow.desktop.Controller.add(s.controller, "http://example.org/ubuntu.iso") {
+        .Queued { id, controller } => {
+            s.controller = controller
+            s.selected = .Some(id)
+        },
+        .Refused { .. } => assert false,
+    }
+    match bloodflow.desktop.Controller.add(s.controller, "http://mirror.example.org/kernel.tar.xz") {
+        .Queued { id, controller } => {
+            s.controller = controller
+        },
+        .Refused { .. } => assert false,
+    }
+    s
+}
+
+test "an empty screen is the empty state, with no counts and no selection" {
+    let s: Screen = focused_screen()
+    let view: bloodflow.render.View = Screen.view(s)
+    assert view.screen is bloodflow.ui.Screen.Empty
+    assert bloodflow.ui.Counts.total(view.counts) == 0u64
+    assert view.selected is .None
+    assert !view.details
+    assert !view.dialog
+    assert !view.menu
+    assert view.rows.is_empty()
+}
+
+test "rows carry the file name and the host, and no invented speed" {
+    let s: Screen = two_downloads()
+    let rows: Vec<bloodflow.ui.Row> = Screen.rows(s)
+    assert rows.len() == 2u64
+    assert rows[0].name == "ubuntu.iso"
+    assert rows[0].source == "example.org"
+    assert rows[0].size is .None
+    assert rows[0].speed is .None
+    assert rows[1].source == "mirror.example.org"
+    let view: bloodflow.render.View = Screen.view(s)
+    assert view.screen is bloodflow.ui.Screen.Content
+    assert view.counts.queued == 2u64
+}
+
+test "clicking a sidebar section selects it" {
+    let s: Screen = two_downloads()
+    let l: bloodflow.ui.Layout = bloodflow.ui.Layout.of(1180u64, 760u64)
+    let area: bloodflow.render.Area = bloodflow.render.nav_item_area(l, 3u64)
+    Screen.click(mut s, area.x + 4u64, area.y + 4u64, 1u64)
+    assert s.navigation.section is bloodflow.ui.Section.Completed
+    assert s.focus is .Sidebar
+    let view: bloodflow.render.View = Screen.view(s)
+    assert view.screen is bloodflow.ui.Screen.Empty
+}
+
+test "clicking a row selects it and opens the details panel" {
+    let s: Screen = two_downloads()
+    let l: bloodflow.ui.Layout = bloodflow.ui.Layout.of(1180u64, 760u64)
+    let area: bloodflow.render.Area = bloodflow.render.row_area(l, 0u64, false)
+    Screen.click(mut s, area.x + 10u64, area.y + 10u64, 1u64)
+    assert s.selected is .Some(2u64)
+    assert s.details
+    assert s.focus is .List
+}
+
+test "clicking the search field focuses it, and clicking empty canvas clears the focus" {
+    let s: Screen = two_downloads()
+    let l: bloodflow.ui.Layout = bloodflow.ui.Layout.of(1180u64, 760u64)
+    let field: bloodflow.render.Area = bloodflow.render.toolbar_search_area(l)
+    Screen.click(mut s, field.x + 4u64, field.y + 4u64, 1u64)
+    assert s.focus is .Search
+    let view: bloodflow.render.View = Screen.view(s)
+    assert view.focus_search
+    Screen.click(mut s, 600u64, 700u64, 1u64)
+    assert s.focus is .None
+}
+
+test "clicking the toolbar action opens the dialog, and its secondary button closes it" {
+    let s: Screen = two_downloads()
+    let l: bloodflow.ui.Layout = bloodflow.ui.Layout.of(1180u64, 760u64)
+    let action: bloodflow.render.Area = bloodflow.render.toolbar_action_area(l)
+    Screen.click(mut s, action.x + 4u64, action.y + 4u64, 1u64)
+    assert s.dialog
+    assert s.focus is .Dialog
+    let secondary: bloodflow.render.Area = bloodflow.render.dialog_secondary_area(l)
+    Screen.click(mut s, secondary.x + 4u64, secondary.y + 4u64, 1u64)
+    assert !s.dialog
+    assert s.focus is .None
+}
+
+test "the dialog's primary button does nothing while its input is empty" {
+    let s: Screen = two_downloads()
+    let l: bloodflow.ui.Layout = bloodflow.ui.Layout.of(1180u64, 760u64)
+    let action: bloodflow.render.Area = bloodflow.render.toolbar_action_area(l)
+    Screen.click(mut s, action.x + 4u64, action.y + 4u64, 1u64)
+    let primary: bloodflow.render.Area = bloodflow.render.dialog_primary_area(l)
+    Screen.click(mut s, primary.x + 4u64, primary.y + 4u64, 1u64)
+    assert s.dialog
+    let card: bloodflow.render.Area = bloodflow.render.dialog_card_area(l)
+    Screen.click(mut s, card.x - 10u64, card.y - 10u64, 1u64)
+    assert !s.dialog
+}
+
+test "a right click on a row opens the menu, and any click closes it" {
+    let s: Screen = two_downloads()
+    let l: bloodflow.ui.Layout = bloodflow.ui.Layout.of(1180u64, 760u64)
+    let area: bloodflow.render.Area = bloodflow.render.row_area(l, 0u64, false)
+    Screen.click(mut s, area.x + 10u64, area.y + 10u64, 3u64)
+    assert s.menu
+    assert s.selected is .Some(2u64)
+    Screen.click(mut s, area.x + 10u64, area.y + 10u64, 1u64)
+    assert !s.menu
+}
+
+test "hover names the control under the pointer, and nothing when it is over nothing" {
+    let s: Screen = two_downloads()
+    let l: bloodflow.ui.Layout = bloodflow.ui.Layout.of(1180u64, 760u64)
+    let nav: bloodflow.render.Area = bloodflow.render.nav_item_area(l, 1u64)
+    Screen.hover(mut s, nav.x + 4u64, nav.y + 4u64)
+    assert s.hot is .Nav(1u64)
+    let view: bloodflow.render.View = Screen.view(s)
+    assert view.hover_nav is .Some(1u64)
+    let row: bloodflow.render.Area = bloodflow.render.row_area(l, 0u64, false)
+    Screen.hover(mut s, row.x + 10u64, row.y + 10u64)
+    assert s.hot is .Row(2u64)
+    Screen.hover(mut s, 1170u64, 750u64)
+    assert s.hot is .None
+}
+
+test "Tab walks the focus order, and stays in the dialog while it is open" {
+    let s: Screen = two_downloads()
+    assert s.focus is .None
+    Screen.key(mut s, false, false, "tab")
+    assert s.focus is .Sidebar
+    Screen.key(mut s, false, false, "tab")
+    assert s.focus is .Search
+    Screen.key(mut s, false, true, "tab")
+    assert s.focus is .Sidebar
+    let l: bloodflow.ui.Layout = bloodflow.ui.Layout.of(1180u64, 760u64)
+    let action: bloodflow.render.Area = bloodflow.render.toolbar_action_area(l)
+    Screen.click(mut s, action.x + 4u64, action.y + 4u64, 1u64)
+    assert s.focus is .Dialog
+    Screen.key(mut s, false, false, "tab")
+    assert s.focus is .Dialog
+}
+
+test "typing in the search field edits the query, and Escape clears it" {
+    let s: Screen = two_downloads()
+    Screen.key(mut s, false, false, "tab")
+    Screen.key(mut s, false, false, "tab")
+    assert s.focus is .Search
+    Screen.key(mut s, false, false, "u")
+    Screen.key(mut s, false, false, "b")
+    assert s.query.text == "ub"
+    Screen.key(mut s, false, false, "BackSpace")
+    assert s.query.text == "u"
+    Screen.key(mut s, false, false, "Escape")
+    assert s.query.text == ""
+    assert s.focus is .None
+}
+
+test "a key is dropped while the window does not hold the focus" {
+    let settings: bloodflow.desktop.Settings = bloodflow.desktop.Settings.defaults("downloads")
+    match Screen.open(settings, 1180u64, 760u64) {
+        .None => assert false,
+        .Some(s) => {
+            let intent: bloodflow.window.Intent = Screen.key(mut s, false, false, "tab")
+            assert intent is .Dropped
+            assert s.focus is .None
+        },
+    }
+}
+
+test "the theme shortcut flips the theme, and flips it back" {
+    let s: Screen = two_downloads()
+    assert s.theme.appearance is bloodflow.ui.Appearance.Light
+    Screen.key(mut s, true, true, "T")
+    assert s.theme.appearance is bloodflow.ui.Appearance.Dark
+    Screen.key(mut s, true, true, "T")
+    assert s.theme.appearance is bloodflow.ui.Appearance.Light
+}
+
+test "Down and Up move the selection through the shown rows, wrapping at the ends" {
+    let s: Screen = two_downloads()
+    s.selected = .None
+    Screen.key(mut s, false, false, "Down")
+    assert s.selected is .Some(2u64)
+    Screen.key(mut s, false, false, "Down")
+    assert s.selected is .Some(1u64)
+    Screen.key(mut s, false, false, "Up")
+    assert s.selected is .Some(2u64)
+    assert s.details
+    assert s.focus is .List
+}
+
+test "removing the selected download clears the selection and the panel" {
+    let s: Screen = two_downloads()
+    assert s.selected is .Some(1u64)
+    Screen.key(mut s, false, false, "Delete")
+    assert s.selected is .None
+    assert !s.details
+    assert Screen.rows(s).len() == 1u64
+}
+
+test "a resize moves the screen and the renderer, and owes a frame" {
+    let s: Screen = two_downloads()
+    let paints: Vec<bloodflow.render.Paint> = Screen.view_paints(s)
+    assert Screen.record_frame(mut s, move paints)
+    assert !s.renderer.dirty
+    let action: bloodflow.window.Action =
+        Screen.signal(mut s, bloodflow.window.Signal.Resize { width: 1024u64, height: 720u64 })
+    assert action is .Redraw
+    assert s.width == 1024u64
+    assert s.height == 720u64
+    assert s.renderer.dirty
+    assert s.renderer.width == 1024u64
+}
+
+test "an expose owes a frame, and an unchanged frame owes nothing" {
+    let s: Screen = two_downloads()
+    let first: Vec<bloodflow.render.Paint> = Screen.view_paints(s)
+    assert Screen.needs_repaint(s, first)
+    assert Screen.record_frame(mut s, move first)
+    let same: Vec<bloodflow.render.Paint> = Screen.view_paints(s)
+    assert !Screen.needs_repaint(s, same)
+    Screen.signal(mut s, bloodflow.window.Signal.FocusLost)
+    Screen.signal(mut s, bloodflow.window.Signal.FocusGained)
+    let after: Vec<bloodflow.render.Paint> = Screen.view_paints(s)
+    assert !Screen.needs_repaint(s, after)
+}

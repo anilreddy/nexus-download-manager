@@ -48,6 +48,30 @@ pub fn at(scanlines: Vec<u8>, width: u64, x: u64, y: u64) -> bloodflow.ui.Color 
     bloodflow.ui.Color.rgb(scanlines[index], scanlines[index + 1u64], scanlines[index + 2u64])
 }
 
+/// The frame as the X11 present path consumes it: four bytes per pixel — blue, green, red, pad.
+///
+/// The raster is RGB; the X server's 24-bit ZPixmap on a little-endian host stores a pixel as blue
+/// first, then green, then red, then an unused pad byte. The conversion is pure and exact, so a test
+/// can assert the bytes of a small frame without a display, and the present path can hand the result
+/// to the server without a second copy of the colour logic.
+pub fn Image.to_bgrx32(img: Image) -> Vec<u8> {
+    let out: Vec<u8> = Vec.new()
+    let y: u64 = 0u64
+    while y < img.height {
+        let x: u64 = 0u64
+        while x < img.width {
+            let index: u64 = y * stride(img.width) + 1u64 + x * 3u64
+            out.push(img.scanlines[index + 2u64])
+            out.push(img.scanlines[index + 1u64])
+            out.push(img.scanlines[index])
+            out.push(0u8)
+            x = x + 1u64
+        }
+        y = y + 1u64
+    }
+    out
+}
+
 /// Renders `paints` in `theme` at `width` by `height` logical pixels.
 ///
 /// The image is RGB, not RGBA: every frame this backend produces is composited onto the canvas, so it is

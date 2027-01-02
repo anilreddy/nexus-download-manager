@@ -50,21 +50,40 @@ pub const EXIT_RUNTIME: u8 = 5u8;
 /// The program root: the standard stream for the trace, the environment for the display name and the
 /// command line. Those two are the only host layers this program asks for.
 pub fn main() -> u8 {
-    provide { std.sys.SystemStdio, std.sys.SystemEnv, bloodflow.platform.Xlib } {
+    provide { std.sys.SystemStdio, std.sys.SystemEnv, bloodflow.platform.Xlib, std.Unsafe } {
         run()
     }
 }
 
 /// Reads the command line, opens the window on the display the caller named, and reports what happened.
+///
+/// The screen is opened before the window, from the settings: the download directory is the
+/// desktop's `Downloads` folder under `HOME` (empty when `HOME` is unknown, which refuses new
+/// downloads until a folder is chosen), and `--dark` fixes the theme preference to dark.
 pub fn run() -> u8
-    needs { std.sys.Env, std.sys.Stdio, bloodflow.platform.Xlib } {
+    needs { std.sys.Env, std.sys.Stdio, bloodflow.platform.Xlib, std.Unsafe } {
     let mode: str = argument(0u64, "smoke")
     let dark: bool = flag("--dark")
     let light: str = if dark { "dark" } else { "light" }
     std.sys.Stdio.eprintln("shell: mode=${mode} theme=${light}")
 
-    let theme: bloodflow.ui.Theme = if dark { bloodflow.ui.Theme.dark() } else { bloodflow.ui.Theme.light() }
-    let background: u32 = canvas(theme)
+    let home: str = match std.sys.Env.var("HOME") {
+        .Some(value) => value,
+        .None => "",
+    }
+    let directory: str = if home.len == 0u64 { "" } else { "${home}/Downloads" }
+    let settings: bloodflow.desktop.Settings = bloodflow.desktop.Settings.defaults(directory)
+    if dark {
+        settings.theme = bloodflow.ui.Preference.Dark
+    }
+    let screen: Screen = match Screen.open(settings, WIDTH, HEIGHT) {
+        .Some(opened) => opened,
+        .None => {
+            std.sys.Stdio.eprintln("shell: screen=unavailable reason=renderer refused the size")
+            return EXIT_RUNTIME
+        },
+    }
+    let background: u32 = canvas(screen.theme)
     let display: str = match std.sys.Env.var("DISPLAY") {
         .Some(value) => value,
         .None => "",
@@ -88,13 +107,35 @@ pub fn run() -> u8
         },
         .Opened { window, platform } => {
             let adapter: str = platform
+            Screen.signal(mut screen, bloodflow.window.Signal.Create)
             if mode == "serve" {
-                serve(mut window, adapter, display, background)
+                serve(mut window, adapter, display, mut screen, background)
             } else {
-                smoke(mut window, adapter, display, background)
+                smoke(mut window, adapter, display, mut screen, background)
             }
         },
     }
+}
+
+/// Presents the screen's current frame, if one is owed.
+///
+/// The paint list is built from the screen's view, and the renderer's damage rule decides whether
+/// anything changed since the last frame shown: an unchanged frame is not re-presented, and the
+/// expensive rasterize only runs when the frame is owed. Returns whether the frame is on screen:
+/// true when nothing was owed, or when the present succeeded.
+priv fn present_frame(mut screen: Screen, mut window: bloodflow.platform.Window) -> bool
+    needs { bloodflow.platform.Xlib, std.Unsafe } {
+    let paints: Vec<bloodflow.render.Paint> = Screen.view_paints(screen)
+    if !Screen.needs_repaint(screen, paints) {
+        return true
+    }
+    let img: bloodflow.raster.Image =
+        bloodflow.raster.Image.of(paints, screen.theme, screen.width, screen.height)
+    let bgrx: Vec<u8> = bloodflow.raster.Image.to_bgrx32(img)
+    if !window.present(bgrx, screen.width, screen.height) {
+        return false
+    }
+    Screen.record_frame(mut screen, move paints)
 }
 
 /// Opens nothing, paints nothing, closes nothing: opens the same display the window opened and asks
@@ -150,23 +191,39 @@ priv fn number_of(name: str, fallback: u64) -> u64 needs { std.sys.Env } {
 }
 
 /// Open, paint, report, close: the smallest path that proves a window exists and can be drawn into.
-priv fn smoke(mut window: bloodflow.platform.Window, adapter: str, display: str, background: u32) -> u8
-    needs { std.sys.Stdio, bloodflow.platform.Xlib } {
+priv fn smoke(mut window: bloodflow.platform.Window, adapter: str, display: str, mut screen: Screen, background: u32) -> u8
+    needs { std.sys.Stdio, bloodflow.platform.Xlib, std.Unsafe } {
     let size: bloodflow.platform.Extent = window.size()
     let handle: u64 = window.handle()
     std.sys.Stdio.eprintln("shell: adapter=${adapter} display=${display}")
     std.sys.Stdio.eprintln(
         "shell: window id=${handle} size=${size.width}x${size.height} min=${bloodflow.platform.MIN_WIDTH}x${bloodflow.platform.MIN_HEIGHT} title=${window.title()}",
     )
-    let painted: bool = window.fill(background)
-    std.sys.Stdio.eprintln("shell: painted=${yes(painted)} color=${background}")
-    report_closed(mut window, 0u64)
+    Screen.signal(mut screen, bloodflow.window.Signal.Show)
+    let presented: bool = present_frame(mut screen, mut window)
+    if presented {
+        std.sys.Stdio.eprintln("shell: painted=yes color=${background}")
+    } else {
+        std.sys.Stdio.eprintln("shell: painted=no")
+    }
+    let code: u8 = report_closed(mut window, 0u64)
+    if presented {
+        code
+    } else {
+        EXIT_RUNTIME
+    }
 }
 
 /// Open, paint, stay: handle events until the window is asked to close or the budget is spent, and report
 /// every event as it is handled so a driver in another process can see its own messages arrive.
-priv fn serve(mut window: bloodflow.platform.Window, adapter: str, display: str, background: u32) -> u8
-    needs { std.sys.Env, std.sys.Stdio, bloodflow.platform.Xlib } {
+///
+/// A resize or an expose repaints the frame at the new size: the surface has no swapchain to lose, so
+/// recovery from either is a fresh render, and the loop still blocks between events — nothing here
+/// polls, and an idle window costs an idle CPU. A click activates what it lands on; a key arrives
+/// only as a raw keycode the shell cannot translate, so it is reported and left alone rather than
+/// guessed at.
+priv fn serve(mut window: bloodflow.platform.Window, adapter: str, display: str, mut screen: Screen, background: u32) -> u8
+    needs { std.sys.Env, std.sys.Stdio, bloodflow.platform.Xlib, std.Unsafe } {
     let size: bloodflow.platform.Extent = window.size()
     let handle: u64 = window.handle()
     let budget: u64 = budget_of(DEFAULT_BUDGET)
@@ -174,38 +231,55 @@ priv fn serve(mut window: bloodflow.platform.Window, adapter: str, display: str,
     std.sys.Stdio.eprintln(
         "shell: window id=${handle} size=${size.width}x${size.height} min=${bloodflow.platform.MIN_WIDTH}x${bloodflow.platform.MIN_HEIGHT} title=${window.title()}",
     )
-    let painted: bool = window.fill(background)
-    std.sys.Stdio.eprintln("shell: painted=${yes(painted)} color=${background}")
+    Screen.signal(mut screen, bloodflow.window.Signal.Show)
+    let presented: bool = present_frame(mut screen, mut window)
+    if presented {
+        std.sys.Stdio.eprintln("shell: painted=yes color=${background}")
+    } else {
+        std.sys.Stdio.eprintln("shell: painted=no")
+    }
 
     let handled: u64 = 0u64
-    let closing: bool = false
-    let width: u64 = size.width
-    let height: u64 = size.height
-    while !closing && handled < budget && window.is_open() {
+    while !bloodflow.window.State.is_closing(screen.state) && handled < budget && window.is_open() {
         let event: bloodflow.platform.NativeEvent = window.next()
         let name: str = bloodflow.platform.NativeEvent.key(event)
         std.sys.Stdio.eprintln("shell: event=${name}")
         match event {
-            .Shown { width: w, height: h } => {
-                width = w
-                height = h
+            .Shown { width: _, height: _ } => {
+                Screen.signal(mut screen, bloodflow.window.Signal.Show)
             },
             .Resized { width: w, height: h } => {
-                width = w
-                height = h
+                Screen.signal(mut screen, bloodflow.window.Signal.Resize { width: w, height: h })
                 std.sys.Stdio.eprintln("shell: resized width=${w} height=${h}")
             },
+            .Exposed => {
+                Screen.expose(mut screen)
+            },
+            .FocusGained => {
+                Screen.signal(mut screen, bloodflow.window.Signal.FocusGained)
+            },
+            .FocusLost => {
+                Screen.signal(mut screen, bloodflow.window.Signal.FocusLost)
+            },
+            .Clicked { x, y, button } => {
+                Screen.click(mut screen, x, y, button)
+            },
+            .KeyPressed { keycode } => {
+                std.sys.Stdio.eprintln("shell: key=untranslated keycode=${keycode}")
+            },
             .CloseRequested => {
-                closing = true
+                Screen.signal(mut screen, bloodflow.window.Signal.CloseRequested)
             },
             .Destroyed => {
-                closing = true
+                Screen.signal(mut screen, bloodflow.window.Signal.Destroyed)
             },
             _ => {},
         }
+        let _ = present_frame(mut screen, mut window)
         handled = handled + 1u64
     }
-    std.sys.Stdio.eprintln("shell: loop handled=${handled} size=${width}x${height} closing=${yes(closing)}")
+    let closing: bool = bloodflow.window.State.is_closing(screen.state)
+    std.sys.Stdio.eprintln("shell: loop handled=${handled} size=${screen.width}x${screen.height} closing=${yes(closing)}")
     report_closed(mut window, handled)
 }
 

@@ -60,8 +60,8 @@ pub fn Status.is_terminal(s: Status) -> bool {
 /// One place, so a progress bar cannot be red while the same download's label is blue, and so "finished
 /// is green" is a rule rather than a habit. Two consequences are deliberate: a download in flight uses
 /// the brand accent — the progress indicator is the one place the red is allowed to be loud — and a
-/// failure is `Danger`, which is a deeper crimson than the accent in the light theme and a lighter
-/// salmon in the dark one, so "failed" never reads as "pressable".
+/// failure is `Danger`, the bright red `#F04452` in both appearances, lighter than the accent by 89
+/// thousandths of luma, so "failed" reads as a signal rather than a pressable control.
 pub fn Status.role(s: Status) -> Role {
     match s {
         .Downloading => Role.Accent,

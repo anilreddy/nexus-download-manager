@@ -195,6 +195,21 @@ pub fn Window.fill(w: Window, color: u32) -> bool needs { bloodflow.platform.Xli
     false
 }
 
+/// Presents one rendered frame: `width * height * 4` bytes in BGRX32 order — blue, green, red, pad
+/// per pixel — the order the X server's 24-bit ZPixmap stores.
+///
+/// This is the renderer's paint path, and it is the only one that draws the interface: the frame is
+/// the CPU reference backend's output for the current paint list, so what the window shows is the same
+/// image the plates prove byte for byte. A host with no adapter for this — Windows and macOS today —
+/// refuses the frame rather than drawing it wrong, and a caller that cannot present yet falls back to
+/// [[Window.fill]] for the canvas colour.
+pub fn Window.present(w: Window, pixels: [u8], width: u64, height: u64) -> bool needs { bloodflow.platform.Xlib, std.Unsafe } {
+    if std.os.target_os() == 0u8 {
+        return x11_present(w, pixels, width, height)
+    }
+    false
+}
+
 /// The size the window was opened at, in logical pixels. After a resize the authoritative size is the one
 /// in the [[NativeEvent.Resized]] the caller has already been handed, so this is not a round trip per
 /// frame.

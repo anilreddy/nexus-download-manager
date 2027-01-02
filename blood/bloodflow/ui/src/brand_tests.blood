@@ -25,6 +25,21 @@ test "the bright red is the dark appearance's focus ring, and the soft red is th
     assert Brand.soft_red() == Theme.role(light, Role.AccentTint)
 }
 
+test "the bright red is the danger role in both appearances" {
+    let light: Theme = Theme.light()
+    let dark: Theme = Theme.dark()
+    assert Brand.bright_red() == Theme.role(light, Role.Danger)
+    assert Brand.bright_red() == Theme.role(dark, Role.Danger)
+    // The measured ratios are why danger is a mark, not text, in the light appearance: 3.57:1 on
+    // the light surface clears the 3:1 mark floor and not the 4.5:1 text floor, while 5.00:1 on
+    // the dark surface clears both.
+    assert Color.contrast_permille(Brand.bright_red(), light.surface) == 3573u64
+    assert Color.contrast_permille(Brand.bright_red(), dark.surface) == 5000u64
+    assert Color.contrast_permille(Brand.bright_red(), light.surface) >= MARK_CONTRAST_FLOOR
+    assert Color.contrast_permille(Brand.bright_red(), light.surface) < TEXT_CONTRAST_FLOOR
+    assert Color.contrast_permille(Brand.bright_red(), dark.surface) >= TEXT_CONTRAST_FLOOR
+}
+
 test "the identity resolves through the palette in both appearances" {
     let light: Identity = Brand.identity(Theme.light())
     let dark: Identity = Brand.identity(Theme.dark())

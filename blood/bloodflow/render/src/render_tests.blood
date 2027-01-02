@@ -52,6 +52,10 @@ priv fn sample(width: u64, height: u64, rows: u64, screen: bloodflow.ui.Screen) 
         dialog: false,
         menu: false,
         effects: Effects.full(),
+        hover_nav: .None,
+        hover_row: .None,
+        focus_search: false,
+        action: Control.rest(),
     }
 }
 
@@ -200,7 +204,7 @@ priv fn draw_nothing(mut out: Vec<Paint>) {
     button(mut out, Area.of(0u64, 0u64, 0u64, 0u64), true, Control.rest(), Effects.full())
     icon_button(mut out, Area.of(0u64, 0u64, 0u64, 0u64), Control.rest(), Effects.full())
     download_row(mut out, Area.of(0u64, 0u64, 0u64, 0u64), sample(800u64, 600u64, 1u64,
-        bloodflow.ui.Screen.Content).rows[0], false, bloodflow.ui.Layout.of(800u64, 600u64), Effects.full())
+        bloodflow.ui.Screen.Content).rows[0], false, false, bloodflow.ui.Layout.of(800u64, 600u64), Effects.full())
     progress(mut out, Area.of(0u64, 0u64, 0u64, 6u64), 500u64, bloodflow.ui.Status.Downloading)
     status_indicator(mut out, Area.of(0u64, 0u64, 0u64, 12u64), bloodflow.ui.Status.Queued)
 }
@@ -260,10 +264,11 @@ test "a window draws the shell, the sidebar, the toolbar and only the rows that 
     assert tally.total() > 0u64
     assert tally.clips == 2u64
     assert tally.texts >= bloodflow.ui.Section.sidebar().len()
-    // One backdrop blur for the sidebar, which is the only glass surface in this frame, and no shadow:
-    // a canvas and a surface sit flat, and this window has nothing lifted above them.
-    assert tally.blurs == 1u64
-    assert tally.shadows == 0u64
+    // Two backdrop blurs: the sidebar glass and the toolbar search field's raised glass, the two
+    // glass surfaces in this frame. One shadow: the search field's raised glass is the only surface
+    // lifted above the canvas; the sidebar sits flat.
+    assert tally.blurs == 2u64
+    assert tally.shadows == 1u64
     assert Tally.total(tally) < 400u64
 }
 
@@ -317,7 +322,7 @@ test "a compact window keeps the rail, the rows and the toolbar's action" {
 test "the sidebar badges only the sections that hold something" {
     let v: View = sample(1100u64, 700u64, 3u64, bloodflow.ui.Screen.Content)
     let paints: Vec<Paint> = Vec.new()
-    sidebar(mut paints, v.layout, v.section, v.counts, v.effects)
+    sidebar(mut paints, v.layout, v.section, v.counts, .None, v.effects)
     let tally: Tally = Tally.of(paints)
     let sections: u64 = bloodflow.ui.Section.sidebar().len()
     assert tally.texts >= sections
@@ -406,10 +411,10 @@ test "a row with an unknown size draws its track and no invented percentage" {
         order: 1u64,
     }
     let paints: Vec<Paint> = Vec.new()
-    download_row(mut paints, Area.of(0u64, 0u64, 800u64, 64u64), unknown, false, v.layout,
+    download_row(mut paints, Area.of(0u64, 0u64, 800u64, 64u64), unknown, false, false, v.layout,
         Effects.full())
     let known: Vec<Paint> = Vec.new()
-    download_row(mut known, Area.of(0u64, 0u64, 800u64, 64u64), v.rows[0], false, v.layout,
+    download_row(mut known, Area.of(0u64, 0u64, 800u64, 64u64), v.rows[0], false, false, v.layout,
         Effects.full())
     assert paints.len() < known.len()
 }
@@ -471,4 +476,461 @@ test "every drawn rectangle stays inside the window it belongs to" {
         i = i + 1u64
     }
     assert outside == 0u64
+}
+
+/// Whether `paints` holds a fill of `role` at exactly `area`.
+priv fn has_fill(paints: Vec<Paint>, role: bloodflow.ui.Role, area: Area) -> bool {
+    let i: u64 = 0u64
+    while i < paints.len() {
+        match paints[i] {
+            .Fill { role: found, area: box, .. } => {
+                if found == role && box == area {
+                    return true
+                }
+            }
+            _ => {}
+        }
+        i = i + 1u64
+    }
+    false
+}
+
+/// Whether `paints` holds a fill of `role` at `alpha`.
+priv fn has_fill_alpha(paints: Vec<Paint>, role: bloodflow.ui.Role, alpha: u64) -> bool {
+    let i: u64 = 0u64
+    while i < paints.len() {
+        match paints[i] {
+            .Fill { role: found, alpha: got, .. } => {
+                if found == role && got == alpha {
+                    return true
+                }
+            }
+            _ => {}
+        }
+        i = i + 1u64
+    }
+    false
+}
+
+/// Whether `paints` holds a text run in `role`.
+priv fn has_text(paints: Vec<Paint>, role: bloodflow.ui.Role) -> bool {
+    let i: u64 = 0u64
+    while i < paints.len() {
+        match paints[i] {
+            .Text { role: found, .. } => {
+                if found == role {
+                    return true
+                }
+            }
+            _ => {}
+        }
+        i = i + 1u64
+    }
+    false
+}
+
+/// Whether `paints` holds a text run in `role` at exactly `area`.
+priv fn has_text_at(paints: Vec<Paint>, role: bloodflow.ui.Role, area: Area) -> bool {
+    let i: u64 = 0u64
+    while i < paints.len() {
+        match paints[i] {
+            .Text { role: found, area: box, .. } => {
+                if found == role && box == area {
+                    return true
+                }
+            }
+            _ => {}
+        }
+        i = i + 1u64
+    }
+    false
+}
+
+/// One small frame, for the renderer lifecycle tests: the same list twice is the same frame.
+priv fn frame() -> Vec<Paint> {
+    let paints: Vec<Paint> = Vec.new()
+    fill(mut paints, Area.of(0u64, 0u64, 100u64, 20u64), 0u64, bloodflow.ui.Role.Surface)
+    paints
+}
+
+test "tabs share the strip equally, the last one taking the remainder" {
+    let strip: Area = Area.of(0u64, 0u64, 300u64, 40u64)
+    assert tab_area(strip, 0u64, 3u64) == Area.of(0u64, 0u64, 100u64, 40u64)
+    assert tab_area(strip, 1u64, 3u64) == Area.of(100u64, 0u64, 100u64, 40u64)
+    assert tab_area(strip, 2u64, 3u64) == Area.of(200u64, 0u64, 100u64, 40u64)
+    assert tab_area(Area.of(0u64, 0u64, 101u64, 40u64), 2u64, 3u64) == Area.of(66u64, 0u64, 35u64,
+        40u64)
+    assert Area.is_empty(tab_area(strip, 3u64, 3u64))
+    assert Area.is_empty(tab_area(strip, 0u64, 0u64))
+    assert Area.contains(tab_area(strip, 1u64, 3u64), 150u64, 20u64)
+    assert !Area.contains(tab_area(strip, 1u64, 3u64), 200u64, 20u64)
+}
+
+test "tabs paint the selected tab filled and underlined, the rest as quiet text" {
+    let strip: Area = Area.of(0u64, 0u64, 300u64, 40u64)
+    let paints: Vec<Paint> = Vec.new()
+    tabs(mut paints, strip, 3u64, 1u64, Control.rest(), Effects.full())
+    assert count_of(paints, Kind.Text) == 3u64
+    assert has_fill(paints, bloodflow.ui.Role.AccentTint, tab_area(strip, 1u64, 3u64))
+    assert has_fill(paints, bloodflow.ui.Role.Accent, Area.of(100u64, 38u64, 100u64, 2u64))
+    assert !has_fill(paints, bloodflow.ui.Role.AccentTint, tab_area(strip, 0u64, 3u64))
+    assert has_text(paints, bloodflow.ui.Role.TextPrimary)
+    assert has_text(paints, bloodflow.ui.Role.TextSecondary)
+    assert has_fill(paints, bloodflow.ui.Role.Border, Area.of(0u64, 39u64, 300u64, 1u64))
+    let none: Vec<Paint> = Vec.new()
+    tabs(mut none, strip, 0u64, 0u64, Control.rest(), Effects.full())
+    assert none.is_empty()
+    let past: Vec<Paint> = Vec.new()
+    tabs(mut past, strip, 3u64, 5u64, Control.rest(), Effects.full())
+    assert !has_fill(past, bloodflow.ui.Role.AccentTint, tab_area(strip, 0u64, 3u64))
+    assert !has_fill(past, bloodflow.ui.Role.AccentTint, tab_area(strip, 1u64, 3u64))
+    assert !has_fill(past, bloodflow.ui.Role.AccentTint, tab_area(strip, 2u64, 3u64))
+}
+
+test "a focused tab strip rings the selected tab, not the strip" {
+    let strip: Area = Area.of(0u64, 0u64, 300u64, 40u64)
+    let plain: Vec<Paint> = Vec.new()
+    tabs(mut plain, strip, 3u64, 1u64, Control.rest(), Effects.full())
+    let focused: Vec<Paint> = Vec.new()
+    tabs(mut focused, strip, 3u64, 1u64, Control.focus(), Effects.full())
+    assert focused.len() == plain.len() + 1u64
+    assert has_fill(focused, bloodflow.ui.Role.Focus, tab_area(strip, 1u64, 3u64))
+    assert !has_fill(plain, bloodflow.ui.Role.Focus, tab_area(strip, 1u64, 3u64))
+}
+
+test "a tooltip sits above its anchor when there is room, and below it when there is not" {
+    let anchor: Area = Area.of(100u64, 100u64, 40u64, 20u64)
+    assert tooltip_area(anchor, 120u64) == Area.of(100u64, 60u64, 120u64, 32u64)
+    let top: Area = Area.of(100u64, 20u64, 40u64, 20u64)
+    assert tooltip_area(top, 120u64) == Area.of(100u64, 48u64, 120u64, 32u64)
+    assert Area.is_empty(tooltip_area(Area.of(0u64, 0u64, 0u64, 0u64), 120u64))
+    assert Area.is_empty(tooltip_area(anchor, 0u64))
+    let paints: Vec<Paint> = Vec.new()
+    tooltip(mut paints, anchor, 120u64, Effects.full())
+    assert paints.len() == 5u64
+    assert Paint.kind(paints[0]) == Kind.Blur
+    assert has_text(paints, bloodflow.ui.Role.TextPrimary)
+    let none: Vec<Paint> = Vec.new()
+    tooltip(mut none, Area.of(0u64, 0u64, 0u64, 0u64), 120u64, Effects.full())
+    assert none.is_empty()
+}
+
+test "a search field shows its magnifier and its placeholder, and rings when focused" {
+    let field: Area = Area.of(0u64, 0u64, 220u64, 34u64)
+    let paints: Vec<Paint> = Vec.new()
+    search_field(mut paints, field, true, Control.rest(), Effects.full())
+    assert has_fill(paints, bloodflow.ui.Role.TextTertiary, Area.of(12u64, 9u64, 16u64, 16u64))
+    assert has_text(paints, bloodflow.ui.Role.TextTertiary)
+    assert !has_fill(paints, bloodflow.ui.Role.Focus, field)
+    let filled: Vec<Paint> = Vec.new()
+    search_field(mut filled, field, false, Control.rest(), Effects.full())
+    assert has_text(filled, bloodflow.ui.Role.TextPrimary)
+    let focused: Vec<Paint> = Vec.new()
+    search_field(mut focused, field, true, Control.focus(), Effects.full())
+    assert focused.len() == paints.len() + 1u64
+    match focused[0] {
+        .Fill { role, area, .. } => {
+            assert role == bloodflow.ui.Role.Focus
+            assert area == field
+        }
+        _ => assert false,
+    }
+    let off: Vec<Paint> = Vec.new()
+    search_field(mut off, field, false, Control.off(), Effects.full())
+    assert has_fill_alpha(off, bloodflow.ui.Role.Canvas, 380u64)
+    assert !has_text(off, bloodflow.ui.Role.TextPrimary)
+}
+
+test "a text input shows its label, its value and its caret, and dims when disabled" {
+    let field: Area = Area.of(0u64, 0u64, 200u64, 34u64)
+    let label: Area = Area.of(0u64, 0u64, 200u64, 16u64)
+    let paints: Vec<Paint> = Vec.new()
+    text_input(mut paints, field, .Some(label), false, Control.focus(), Effects.full())
+    assert has_text_at(paints, bloodflow.ui.Role.TextSecondary, label)
+    assert has_text(paints, bloodflow.ui.Role.TextPrimary)
+    assert has_fill(paints, bloodflow.ui.Role.Accent, Area.of(14u64, 7u64, 2u64, 20u64))
+    let plain: Vec<Paint> = Vec.new()
+    text_input(mut plain, field, .None, false, Control.rest(), Effects.full())
+    assert count_of(plain, Kind.Text) == 1u64
+    assert !has_fill(plain, bloodflow.ui.Role.Accent, Area.of(14u64, 7u64, 2u64, 20u64))
+    let blank: Vec<Paint> = Vec.new()
+    text_input(mut blank, field, .Some(label), true, Control.rest(), Effects.full())
+    assert count_of(blank, Kind.Text) == 1u64
+    let off: Vec<Paint> = Vec.new()
+    text_input(mut off, field, .None, false, Control.off(), Effects.full())
+    assert has_fill_alpha(off, bloodflow.ui.Role.Canvas, 380u64)
+    assert !has_text(off, bloodflow.ui.Role.TextPrimary)
+    let held: Vec<Paint> = Vec.new()
+    text_input(mut held, field, .None, false, Control.focus(), Effects.full())
+    let dimmed: Vec<Paint> = Vec.new()
+    let disabled_focus: Control = Control {
+        hovered: false,
+        pressed: false,
+        disabled: true,
+        focused: true,
+    }
+    text_input(mut dimmed, field, .None, false, disabled_focus, Effects.full())
+    assert !has_fill(dimmed, bloodflow.ui.Role.Accent, Area.of(14u64, 7u64, 2u64, 20u64))
+    assert held.len() == dimmed.len()
+}
+
+test "the hit-test areas are the areas the emitters paint" {
+    let l: bloodflow.ui.Layout = bloodflow.ui.Layout.of(1100u64, 700u64)
+    assert nav_item_area(l, 0u64) == Area.of(8u64, 60u64, 216u64, 40u64)
+    assert nav_item_area(l, 6u64) == Area.of(8u64, 320u64, 216u64, 40u64)
+    assert Area.is_empty(nav_item_area(l, 7u64))
+    assert Area.contains(nav_item_area(l, 0u64), 10u64, 70u64)
+    assert !Area.contains(nav_item_area(l, 0u64), 10u64, 100u64)
+    let compact: bloodflow.ui.Layout = bloodflow.ui.Layout.of(800u64, 600u64)
+    assert nav_item_area(compact, 0u64) == Area.of(8u64, 60u64, 48u64, 40u64)
+    assert toolbar_action_area(l) == Area.of(972u64, 64u64, 104u64, 32u64)
+    assert toolbar_search_area(l) == Area.of(740u64, 63u64, 220u64, 34u64)
+    assert row_area(l, 0u64, false) == Area.of(232u64, 108u64, 868u64, 64u64)
+    assert row_area(l, 1u64, false) == Area.of(232u64, 172u64, 868u64, 64u64)
+    assert row_area(l, 0u64, true) == Area.of(232u64, 108u64, 548u64, 64u64)
+    let wide: bloodflow.ui.Layout = bloodflow.ui.Layout.of(1180u64, 760u64)
+    assert dialog_card_area(wide) == Area.of(310u64, 250u64, 560u64, 260u64)
+    assert dialog_primary_area(wide) == Area.of(742u64, 454u64, 104u64, 32u64)
+    assert dialog_secondary_area(wide) == Area.of(626u64, 454u64, 104u64, 32u64)
+
+    let v: View = sample(1100u64, 700u64, 3u64, bloodflow.ui.Screen.Content)
+    let sidebar_paints: Vec<Paint> = Vec.new()
+    sidebar(mut sidebar_paints, v.layout, v.section, v.counts, .None, v.effects)
+    assert has_fill(sidebar_paints, bloodflow.ui.Role.AccentTint, nav_item_area(l, 0u64))
+    let bar_paints: Vec<Paint> = Vec.new()
+    toolbar(mut bar_paints, v)
+    assert has_fill(bar_paints, bloodflow.ui.Role.Accent, toolbar_action_area(l))
+    let listed: View = sample(1100u64, 700u64, 3u64, bloodflow.ui.Screen.Content)
+    let selected: View = View {
+        layout: listed.layout,
+        screen: listed.screen,
+        section: listed.section,
+        counts: listed.counts,
+        rows: listed.rows,
+        selected: .Some(1u64),
+        details: listed.details,
+        dialog: listed.dialog,
+        menu: listed.menu,
+        effects: listed.effects,
+        hover_nav: listed.hover_nav,
+        hover_row: listed.hover_row,
+        focus_search: listed.focus_search,
+        action: listed.action,
+    }
+    let content_paints: Vec<Paint> = Vec.new()
+    content(mut content_paints, selected.layout, selected.screen, selected.rows, selected.selected,
+        selected.details, selected.hover_row, selected.effects)
+    assert has_fill(content_paints, bloodflow.ui.Role.AccentTint, row_area(l, 0u64, false))
+    let dialog_paints: Vec<Paint> = Vec.new()
+    dialog(mut dialog_paints, wide, Effects.full())
+    assert has_fill(dialog_paints, bloodflow.ui.Role.AccentHover, dialog_primary_area(wide))
+}
+
+test "init refuses the GPU backend and a zero size, and takes the reference backend" {
+    match Renderer.init(Backend.Gpu, 1100u64, 700u64, 1000u64) {
+        .Some(_) => assert false,
+        .None => {}
+    }
+    match Renderer.init(Backend.Reference, 0u64, 700u64, 1000u64) {
+        .Some(_) => assert false,
+        .None => {}
+    }
+    match Renderer.init(Backend.Reference, 1100u64, 700u64, 1000u64) {
+        .Some(r) => {
+            assert !r.closed
+            assert r.dirty
+            assert r.frames == 0u64
+            assert Renderer.effects(r) == Effects.reduced()
+            assert !Renderer.is_closed(r)
+        }
+        .None => assert false,
+    }
+    match Renderer.init(Backend.Flat, 1100u64, 700u64, 1000u64) {
+        .Some(r) => assert Renderer.effects(r) == Effects.flat(),
+        .None => assert false,
+    }
+    match Renderer.init(Backend.Reference, 1100u64, 700u64, 0u64) {
+        .Some(r) => assert r.scale_permille == 1000u64,
+        .None => assert false,
+    }
+}
+
+test "pixel size is the logical size at the scale, half a pixel up" {
+    match Renderer.init(Backend.Reference, 1100u64, 700u64, 1000u64) {
+        .Some(r) => assert Renderer.pixel_size(r) == Area.of(0u64, 0u64, 1100u64, 700u64),
+        .None => assert false,
+    }
+    match Renderer.init(Backend.Reference, 1100u64, 700u64, 2000u64) {
+        .Some(r) => assert Renderer.pixel_size(r) == Area.of(0u64, 0u64, 2200u64, 1400u64),
+        .None => assert false,
+    }
+    match Renderer.init(Backend.Reference, 1101u64, 701u64, 1500u64) {
+        .Some(r) => assert Renderer.pixel_size(r) == Area.of(0u64, 0u64, 1652u64, 1052u64),
+        .None => assert false,
+    }
+}
+
+test "the first frame is owed, an identical frame is not, and a changed frame is" {
+    match Renderer.init(Backend.Reference, 1100u64, 700u64, 1000u64) {
+        .Some(r) => {
+            assert Renderer.needs_repaint(r, frame())
+            let first: Vec<Paint> = frame()
+            assert Renderer.present(mut r, move first)
+            assert r.frames == 1u64
+            assert !Renderer.needs_repaint(r, frame())
+            let changed: Vec<Paint> = Vec.new()
+            fill(mut changed, Area.of(0u64, 0u64, 100u64, 20u64), 0u64, bloodflow.ui.Role.Accent)
+            assert Renderer.needs_repaint(r, changed)
+            assert !Damage.is_full(Renderer.damage_since(r, changed))
+            assert Damage.count(Renderer.damage_since(r, changed)) == 1u64
+            assert Renderer.present(mut r, move changed)
+            assert r.frames == 2u64
+            let again: Vec<Paint> = Vec.new()
+            fill(mut again, Area.of(0u64, 0u64, 100u64, 20u64), 0u64, bloodflow.ui.Role.Accent)
+            assert !Renderer.needs_repaint(r, again)
+        }
+        .None => assert false,
+    }
+}
+
+test "resize changes the pixel size and owes a frame; a same-size resize owes nothing" {
+    match Renderer.init(Backend.Reference, 1100u64, 700u64, 1000u64) {
+        .Some(r) => {
+            let first: Vec<Paint> = frame()
+            assert Renderer.present(mut r, move first)
+            assert !Renderer.needs_repaint(r, frame())
+            Renderer.resize(mut r, 800u64, 600u64)
+            assert Renderer.pixel_size(r) == Area.of(0u64, 0u64, 800u64, 600u64)
+            assert Renderer.needs_repaint(r, frame())
+            let second: Vec<Paint> = frame()
+            assert Renderer.present(mut r, move second)
+            Renderer.resize(mut r, 800u64, 600u64)
+            assert !Renderer.needs_repaint(r, frame())
+            Renderer.resize(mut r, 0u64, 600u64)
+            assert Renderer.pixel_size(r) == Area.of(0u64, 0u64, 800u64, 600u64)
+        }
+        .None => assert false,
+    }
+}
+
+test "an expose owes a repaint without changing anything else" {
+    match Renderer.init(Backend.Reference, 1100u64, 700u64, 1000u64) {
+        .Some(r) => {
+            let first: Vec<Paint> = frame()
+            assert Renderer.present(mut r, move first)
+            assert !Renderer.needs_repaint(r, frame())
+            Renderer.expose(mut r)
+            assert Renderer.needs_repaint(r, frame())
+            let second: Vec<Paint> = frame()
+            assert Renderer.present(mut r, move second)
+            assert r.frames == 2u64
+            assert !Renderer.needs_repaint(r, frame())
+        }
+        .None => assert false,
+    }
+}
+
+test "shutdown refuses further frames and never owes a repaint" {
+    match Renderer.init(Backend.Reference, 1100u64, 700u64, 1000u64) {
+        .Some(r) => {
+            let first: Vec<Paint> = frame()
+            assert Renderer.present(mut r, move first)
+            Renderer.shutdown(mut r)
+            assert Renderer.is_closed(r)
+            assert r.frames == 1u64
+            let refused: Vec<Paint> = frame()
+            assert !Renderer.present(mut r, move refused)
+            assert r.frames == 1u64
+            assert !Renderer.needs_repaint(r, frame())
+            Renderer.expose(mut r)
+            assert !Renderer.needs_repaint(r, frame())
+            Renderer.resize(mut r, 800u64, 600u64)
+            assert Renderer.pixel_size(r) == Area.of(0u64, 0u64, 1100u64, 700u64)
+            Renderer.shutdown(mut r)
+            assert Renderer.is_closed(r)
+        }
+        .None => assert false,
+    }
+}
+
+test "a hovered navigation item paints the hover wash, and the selected item keeps its tint" {
+    let v: View = sample(1100u64, 700u64, 3u64, bloodflow.ui.Screen.Content)
+    let paints: Vec<Paint> = Vec.new()
+    sidebar(mut paints, v.layout, v.section, v.counts, .Some(1u64), v.effects)
+    assert has_fill(paints, bloodflow.ui.Role.SurfaceRaised, nav_item_area(v.layout, 1u64))
+    assert has_fill(paints, bloodflow.ui.Role.AccentTint, nav_item_area(v.layout, 0u64))
+    let cold: Vec<Paint> = Vec.new()
+    sidebar(mut cold, v.layout, v.section, v.counts, .None, v.effects)
+    assert !has_fill(cold, bloodflow.ui.Role.SurfaceRaised, nav_item_area(v.layout, 1u64))
+}
+
+test "a hovered row paints the hover wash, and selection wins over hover" {
+    let v: View = sample(1100u64, 700u64, 3u64, bloodflow.ui.Screen.Content)
+    let paints: Vec<Paint> = Vec.new()
+    content(mut paints, v.layout, v.screen, v.rows, .None, false, .Some(2u64), v.effects)
+    assert has_fill(paints, bloodflow.ui.Role.SurfaceRaised, row_area(v.layout, 1u64, false))
+    let chosen: Vec<Paint> = Vec.new()
+    content(mut chosen, v.layout, v.screen, v.rows, .Some(2u64), false, .Some(2u64), v.effects)
+    assert has_fill(chosen, bloodflow.ui.Role.AccentTint, row_area(v.layout, 1u64, false))
+    assert !has_fill(chosen, bloodflow.ui.Role.SurfaceRaised, row_area(v.layout, 1u64, false))
+}
+
+test "a focused search field draws its focus ring, and an unfocused one draws none" {
+    let base: View = sample(1100u64, 700u64, 3u64, bloodflow.ui.Screen.Content)
+    let cold: Vec<Paint> = Vec.new()
+    toolbar(mut cold, base)
+    assert !has_fill(cold, bloodflow.ui.Role.Focus, toolbar_search_area(base.layout))
+    let focused: View = View {
+        layout: base.layout,
+        screen: base.screen,
+        section: base.section,
+        counts: base.counts,
+        rows: base.rows,
+        selected: base.selected,
+        details: base.details,
+        dialog: base.dialog,
+        menu: base.menu,
+        effects: base.effects,
+        hover_nav: base.hover_nav,
+        hover_row: base.hover_row,
+        focus_search: true,
+        action: base.action,
+    }
+    let paints: Vec<Paint> = Vec.new()
+    toolbar(mut paints, focused)
+    assert has_fill(paints, bloodflow.ui.Role.Focus, toolbar_search_area(focused.layout))
+}
+
+test "the toolbar action paints the state the shell reports" {
+    let base: View = sample(1100u64, 700u64, 3u64, bloodflow.ui.Screen.Content)
+    let cold: Vec<Paint> = Vec.new()
+    toolbar(mut cold, base)
+    assert has_fill(cold, bloodflow.ui.Role.Accent, toolbar_action_area(base.layout))
+    let pressed: View = View {
+        layout: base.layout,
+        screen: base.screen,
+        section: base.section,
+        counts: base.counts,
+        rows: base.rows,
+        selected: base.selected,
+        details: base.details,
+        dialog: base.dialog,
+        menu: base.menu,
+        effects: base.effects,
+        hover_nav: base.hover_nav,
+        hover_row: base.hover_row,
+        focus_search: base.focus_search,
+        action: Control.press(),
+    }
+    let paints: Vec<Paint> = Vec.new()
+    toolbar(mut paints, pressed)
+    assert has_fill(paints, bloodflow.ui.Role.AccentPressed, toolbar_action_area(pressed.layout))
+}
+
+test "the composed window carries the toolbar the layout reserves room for" {
+    let v: View = sample(1100u64, 700u64, 3u64, bloodflow.ui.Screen.Content)
+    let paints: Vec<Paint> = Vec.new()
+    window(mut paints, v)
+    assert has_fill(paints, bloodflow.ui.Role.Accent, toolbar_action_area(v.layout))
+    assert has_fill(paints, bloodflow.ui.Role.Canvas, Area.of(232u64, 52u64, 868u64, 56u64))
 }

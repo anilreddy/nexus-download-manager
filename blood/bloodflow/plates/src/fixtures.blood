@@ -138,5 +138,9 @@ pub fn compose(
         dialog: dialog,
         menu: menu,
         effects: effects,
+        hover_nav: .None,
+        hover_row: .None,
+        focus_search: false,
+        action: bloodflow.render.Control.rest(),
     }
 }
