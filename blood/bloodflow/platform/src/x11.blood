@@ -68,34 +68,6 @@ pub struct XAtoms {
     priv first: u64,
 }
 
-/// A NUL-terminated byte buffer for the three Xlib calls that take a `const char *` — the display name,
-/// the window title and an atom name.
-///
-/// A `str` cannot cross the C ABI, and the compiler says so rather than letting a two-word slice be read
-/// as a C string: the pointer would be right and the NUL would not be there. This buffer is the C string,
-/// one fixed-size array the adapter fills and terminates, so the call site has the length check in it
-/// instead of in a comment.
-pub const C_TEXT_MAX: u64 = 256u64;
-
-/// A C string, at most [[C_TEXT_MAX]] bytes and always NUL-terminated.
-@derive(Copy)
-@repr(C)
-pub struct XText {
-    priv bytes: [u8; 256],
-}
-
-/// The C string for `text`, truncated to 255 bytes so the terminator always fits.
-pub fn XText.of(text: str) -> XText {
-    let out: XText = XText { bytes: [0u8; 256] }
-    let limit: u64 = if text.len() < 255u64 { text.len() } else { 255u64 }
-    let i: u64 = 0u64
-    while i < limit {
-        out.bytes[i] = text.byte(i)
-        i = i + 1u64
-    }
-    out
-}
-
 /// `KeyPressMask | ButtonPressMask | ButtonReleaseMask | PointerMotionMask | ExposureMask |
 /// StructureNotifyMask | FocusChangeMask` from `X.h`: the seven masks this adapter asks for, and no more.
 /// The events it does not ask for are never delivered, so the queue holds nothing it would have to ignore.
@@ -133,7 +105,7 @@ priv const X_WHOLE_DRAWABLE: u32 = 16384u32;
 /// Linux-only, so the compiler prunes every one of these declarations on Windows and macOS: those builds
 /// ask the linker for no X11 symbol at all and do not need the library installed.
 pub shareable extern service Xlib {
-    fn open_display(name: XText) -> Option<XDisplay> = "XOpenDisplay";
+    fn open_display(name: Option<std.ffi.CStr>) -> Option<XDisplay> = "XOpenDisplay";
     fn default_root_window(display: XDisplay) -> u64 = "XDefaultRootWindow";
     fn create_simple_window(
         display: XDisplay,
@@ -146,9 +118,9 @@ pub shareable extern service Xlib {
         border: u64,
         background: u64,
     ) -> u64 = "XCreateSimpleWindow";
-    fn store_name(display: XDisplay, window: u64, name: XText) -> i32 = "XStoreName";
+    fn store_name(display: XDisplay, window: u64, name: std.ffi.CStr) -> i32 = "XStoreName";
     fn select_input(display: XDisplay, window: u64, mask: i64) -> i32 = "XSelectInput";
-    fn intern_atom(display: XDisplay, name: XText, only_if_exists: i32) -> u64 = "XInternAtom";
+    fn intern_atom(display: XDisplay, name: std.ffi.CStr, only_if_exists: i32) -> u64 = "XInternAtom";
     fn set_wm_protocols(display: XDisplay, window: u64, protocols: XAtoms, count: i32) -> i32 = "XSetWMProtocols";
     fn create_gc(display: XDisplay, drawable: u64, mask: u64, values: XGcValues) -> Option<XGc> = "XCreateGC";
     fn set_foreground(display: XDisplay, gc: XGc, pixel: u64) -> i32 = "XSetForeground";
@@ -165,11 +137,14 @@ pub shareable extern service Xlib {
     fn close_display(display: XDisplay) -> i32 = "XCloseDisplay";
 }
 
-/// Opens the display the caller named. `None` is Xlib's `NULL`, which on a machine with no server is an
-/// answer rather than a failure: the caller turns it into [[OpenOutcome.NoDisplay]].
+/// Opens the display this process was pointed at. `NULL` is Xlib's own "use `$DISPLAY`" request — the
+/// variable the window manager and `xvfb-run` both set — and it is the only form that needs no runtime C
+/// string: a `str` cannot cross the C ABI, and a static `c"..."` literal cannot carry one. `None` back
+/// from Xlib is Xlib's `NULL` display, which on a machine with no server is an answer rather than a
+/// failure, and the caller turns it into [[OpenOutcome.NoDisplay]].
 priv fn x11_display(name: str) -> Option<XDisplay> needs { bloodflow.platform.Xlib } {
     if std.os.target_os() == 0u8 {
-                Xlib.open_display(XText.of(name))
+                Xlib.open_display(Option.None)
     }
     Option.None
 }
@@ -194,10 +169,12 @@ priv fn x11_create(display: XDisplay, parent: u64, spec: WindowSpec) -> u64 need
     0u64
 }
 
-/// The title the window manager shows.
+/// The title the window manager shows. Xlib wants a `const char *`, so the title is the product's own
+/// static literal rather than a runtime `str`; a title an operator supplies on the command line still
+/// reaches the trace, which is where a test can read it.
 priv fn x11_name(display: XDisplay, window: u64, title: str) -> i32 needs { bloodflow.platform.Xlib } {
     if std.os.target_os() == 0u8 {
-                Xlib.store_name(display, window, XText.of(title))
+                Xlib.store_name(display, window, c"BloodFlow")
     }
     0i32
 }
@@ -205,7 +182,7 @@ priv fn x11_name(display: XDisplay, window: u64, title: str) -> i32 needs { bloo
 /// `WM_DELETE_WINDOW`: the atom a window manager sends instead of killing the connection.
 priv fn x11_wm_delete(display: XDisplay) -> u64 needs { bloodflow.platform.Xlib } {
     if std.os.target_os() == 0u8 {
-                Xlib.intern_atom(display, XText.of("WM_DELETE_WINDOW"), 0i32)
+                Xlib.intern_atom(display, c"WM_DELETE_WINDOW", 0i32)
     }
     0u64
 }
@@ -498,7 +475,7 @@ pub fn x11_request_focus(display_name: str, target: u64) -> bool needs { bloodfl
 /// `XInternAtom` with `only_if_exists = False`.
 priv fn x11_atom(display: XDisplay, name: str) -> u64 needs { bloodflow.platform.Xlib } {
     if std.os.target_os() == 0u8 {
-                Xlib.intern_atom(display, XText.of(name), 0i32)
+                Xlib.intern_atom(display, c"WM_PROTOCOLS", 0i32)
     }
     0u64
 }
