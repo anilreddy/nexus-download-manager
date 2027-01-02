@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-labelledby="title desc">
+  <title id="title">BloodFlow application icon</title>
+  <desc id="desc">A white letter B and downward flow arrow on a deep charcoal rounded square with a crimson accent.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#25252D"/><stop offset="1" stop-color="#101014"/></linearGradient>
+    <linearGradient id="red" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#F04452"/><stop offset="1" stop-color="#A91F35"/></linearGradient>
+    <filter id="shadow" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="22"/></filter>
+  </defs>
+  <rect x="48" y="48" width="928" height="928" rx="224" fill="#08080B"/>
+  <rect x="64" y="64" width="896" height="896" rx="208" fill="url(#bg)"/>
+  <path d="M730 214C824 280 876 384 876 500c0 201-163 364-364 364-89 0-171-32-235-85 69 26 146 27 218-1 154-59 231-232 172-386-18-48-49-89-91-121Z" fill="url(#red)" opacity=".95"/>
+  <path d="M270 246h224c132 0 214 68 214 174 0 65-34 116-91 143 77 24 121 82 121 160 0 121-94 201-244 201H270V246Zm170 145v119h61c43 0 67-21 67-60 0-38-24-59-67-59h-61Zm0 264v128h77c50 0 78-22 78-64 0-42-28-64-78-64h-77Z" fill="#F8F8FA"/>
+  <path d="M512 555v132m-56-56 56 56 56-56" fill="none" stroke="#D92D3E" stroke-width="28" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

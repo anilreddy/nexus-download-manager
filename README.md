@@ -1,8 +1,8 @@
 <div align="center">
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/icons/bloodflow-mark-dark.svg">
-  <img src="assets/icons/bloodflow-mark-light.svg" alt="BloodFlow: a droplet with a downward chevron" width="116">
+  <source media="(prefers-color-scheme: dark)" srcset="assets/icons/bloodflow-app.svg">
+  <img src="assets/icons/bloodflow-app.svg" alt="BloodFlow application icon" width="116">
 </picture>
 
 <h1>BloodFlow Download Manager</h1>
@@ -17,7 +17,7 @@ queue and the transfer path are built and tested; the window is not there yet.
 [![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-D92D3E?style=flat-square&labelColor=101014)](#platform-support)
 [![Language](https://img.shields.io/badge/language-Blood-D92D3E?style=flat-square&labelColor=101014)](blood/workspace.blood)
 [![License](https://img.shields.io/badge/license-GPL--3.0--or--later-D92D3E?style=flat-square&labelColor=101014)](#license)
-[![Blood foundation](https://github.com/anilreddy/nexus-download-manager/actions/workflows/blood-ci.yml/badge.svg?branch=blood)](https://github.com/anilreddy/nexus-download-manager/actions/workflows/blood-ci.yml)
+[![Blood foundation](https://github.com/anilreddy/BloodFlow/actions/workflows/blood-ci.yml/badge.svg?branch=blood)](https://github.com/anilreddy/BloodFlow/actions/workflows/blood-ci.yml)
 
 **Pre-release. No build has been published, and nothing is downloadable yet.** The first release is
 gated on a native window, verified transfers and real platform packages — see the
@@ -259,7 +259,7 @@ TLS handshake, a process killed mid-download — the documentation says so inste
 ### Repository setup
 
 ```sh
-git clone https://github.com/anilreddy/nexus-download-manager.git
+git clone https://github.com/anilreddy/BloodFlow.git
 cd nexus-download-manager/blood
 ```
 
@@ -388,7 +388,7 @@ compiler, run `blood check`, `blood lint` and `blood test` from `blood/`, add a 
 behaviour change, add no Rust, and describe which platforms you actually built — a Windows-only result
 is not a cross-platform validation.
 
-- **Bugs and proposals:** [GitHub Issues](https://github.com/anilreddy/nexus-download-manager/issues).
+- **Bugs and proposals:** [GitHub Issues](https://github.com/anilreddy/BloodFlow/issues).
   Include the platform, the command you ran and what you expected; a failing test is the most useful
   report of all.
 - **Documentation:** the active documentation lives in [`blood/docs/`](blood/docs/README.md) and starts
