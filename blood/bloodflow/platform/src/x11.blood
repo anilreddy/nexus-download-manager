@@ -105,7 +105,7 @@ priv const X_WHOLE_DRAWABLE: u32 = 16384u32;
 /// Linux-only, so the compiler prunes every one of these declarations on Windows and macOS: those builds
 /// ask the linker for no X11 symbol at all and do not need the library installed.
 pub shareable extern service Xlib {
-    fn open_display(name: Option<std.ffi.CStr>) -> Option<XDisplay> = "XOpenDisplay";
+    fn open_display(name: Option<std.ffi.CStr>) -> u64 = "XOpenDisplay";
     fn default_root_window(display: XDisplay) -> u64 = "XDefaultRootWindow";
     fn create_simple_window(
         display: XDisplay,
@@ -122,7 +122,7 @@ pub shareable extern service Xlib {
     fn select_input(display: XDisplay, window: u64, mask: i64) -> i32 = "XSelectInput";
     fn intern_atom(display: XDisplay, name: std.ffi.CStr, only_if_exists: i32) -> u64 = "XInternAtom";
     fn set_wm_protocols(display: XDisplay, window: u64, protocols: XAtoms, count: i32) -> i32 = "XSetWMProtocols";
-    fn create_gc(display: XDisplay, drawable: u64, mask: u64, values: XGcValues) -> Option<XGc> = "XCreateGC";
+    fn create_gc(display: XDisplay, drawable: u64, mask: u64, values: XGcValues) -> u64 = "XCreateGC";
     fn set_foreground(display: XDisplay, gc: XGc, pixel: u64) -> i32 = "XSetForeground";
     fn fill_rectangle(display: XDisplay, drawable: u64, gc: XGc, x: i32, y: i32, width: u32, height: u32) -> i32 = "XFillRectangle";
     fn map_window(display: XDisplay, window: u64) -> i32 = "XMapWindow";
@@ -144,7 +144,11 @@ pub shareable extern service Xlib {
 /// failure, and the caller turns it into [[OpenOutcome.NoDisplay]].
 priv fn x11_display(name: str) -> Option<XDisplay> needs { bloodflow.platform.Xlib } {
     if std.os.target_os() == 0u8 {
-                Xlib.open_display(Option.None)
+        let raw: u64 = Xlib.open_display(Option.None)
+        if raw == 0u64 {
+            return Option.None
+        }
+        return Option.Some(XDisplay { raw: raw })
     }
     Option.None
 }
@@ -208,7 +212,11 @@ priv fn x11_select(display: XDisplay, window: u64) -> i32 needs { bloodflow.plat
 /// never read.
 priv fn x11_gc(display: XDisplay, window: u64) -> Option<XGc> needs { bloodflow.platform.Xlib } {
     if std.os.target_os() == 0u8 {
-                Xlib.create_gc(display, window, 0u64, XGcValues { words: [0u64; 12] })
+        let raw: u64 = Xlib.create_gc(display, window, 0u64, XGcValues { words: [0u64; 12] })
+        if raw == 0u64 {
+            return Option.None
+        }
+        return Option.Some(XGc { raw: raw })
     }
     Option.None
 }
