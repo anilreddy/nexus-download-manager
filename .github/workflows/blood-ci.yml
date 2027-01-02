@@ -257,6 +257,7 @@ jobs:
               # Compiler diagnostics and test verdicts, without the surrounding source excerpts.
               annotate "blood $* (${{ matrix.os }}): diagnostics" "$(grep -aE '^\[(check|lint)\]|^error|^ *--> |fail cases=|assert failed|^blood ' "$name.log" | head -c 24000)"
               annotate "blood $* (${{ matrix.os }}): tail" "$(tail -c 3000 "$name.log")"
+              annotate "blood $* (${{ matrix.os }}): warnings" "$(grep 'warning lint' "$name.log" | head -6 | cut -c1-220)"
               failures=$((failures + 1))
               if [ "$diagnosed" -eq 0 ]; then
                 diagnosed=1
