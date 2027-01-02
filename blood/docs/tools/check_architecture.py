@@ -262,10 +262,10 @@ def main() -> int:
                 f"{name}: declares `ffi`, and only {', '.join(HOST_FFI)} may: a native call is the "
                 "platform package's job, not a package's own"
             )
-        if name in HOST_FFI and meta["caps"]:
+        if name in HOST_FFI and sorted(meta["caps"]) != [".Ffi", ".Unsafe"]:
             violations.append(
-                f"{name}: declares {meta['caps']} — a window is not a capability; the display name and "
-                "the frame arrive as arguments"
+                f"{name}: declares {meta['caps']} — an FFI package holds exactly `.Ffi` and `.Unsafe` "
+                "and nothing else: a window is not the file system, the network or the environment"
             )
         if name in HOST_FFI and meta["entry"]:
             violations.append(f"{name}: is in HOST_FFI and declares an entry; the adapter is a library")

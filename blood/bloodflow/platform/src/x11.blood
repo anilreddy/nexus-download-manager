@@ -18,6 +18,10 @@ namespace bloodflow.platform;
 
 /// Everything the X11 adapter owns for one window: the connection to the server, the window on it, the
 /// graphics context every paint goes through, and the atom the window agreed to be closed with.
+///
+/// `Copy` because every field is a handle or an id: copying the *description* of a window must not copy
+/// the window, and only [[bloodflow.platform.Window.close]] releases one.
+@derive(Copy)
 pub struct X11Surface {
     pub display: XDisplay,
     pub id: u64,
@@ -26,12 +30,14 @@ pub struct X11Surface {
 }
 
 /// X11's `Display *`, opaque: created by `XOpenDisplay`, released by `XCloseDisplay`, never read.
+@derive(Copy)
 @repr(transparent)
 pub struct XDisplay {
     priv raw: u64,
 }
 
 /// X11's `GC`, opaque: created by `XCreateGC`, released by `XFreeGC`.
+@derive(Copy)
 @repr(transparent)
 pub struct XGc {
     priv raw: u64,
@@ -41,6 +47,7 @@ pub struct XGc {
 /// compiler supports. Declared as words rather than as the union so the two event shapes this adapter
 /// reads (`ConfigureNotify`, `ClientMessage`) can be read at fixed offsets, instead of modelling a union
 /// of thirty event types to use two of them.
+@derive(Copy)
 @repr(C)
 pub struct XEvent {
     priv words: [u64; 24],
@@ -48,15 +55,45 @@ pub struct XEvent {
 
 /// `XGCValues`, passed to `XCreateGC` with a mask of zero. Xlib never reads it when the mask is zero; the
 /// words are sized past the real struct (92 bytes) so an accidental read would still be in bounds.
+@derive(Copy)
 @repr(C)
 pub struct XGcValues {
     priv words: [u64; 12],
 }
 
 /// One `Atom` behind the pointer `XSetWMProtocols` wants.
+@derive(Copy)
 @repr(C)
 pub struct XAtoms {
     priv first: u64,
+}
+
+/// A NUL-terminated byte buffer for the three Xlib calls that take a `const char *` — the display name,
+/// the window title and an atom name.
+///
+/// A `str` cannot cross the C ABI, and the compiler says so rather than letting a two-word slice be read
+/// as a C string: the pointer would be right and the NUL would not be there. This buffer is the C string,
+/// one fixed-size array the adapter fills and terminates, so the call site has the length check in it
+/// instead of in a comment.
+pub const C_TEXT_MAX: u64 = 256u64;
+
+/// A C string, at most [[C_TEXT_MAX]] bytes and always NUL-terminated.
+@derive(Copy)
+@repr(C)
+pub struct XText {
+    priv bytes: [u8; 256],
+}
+
+/// The C string for `text`, truncated to 255 bytes so the terminator always fits.
+pub fn XText.of(text: str) -> XText {
+    let out: XText = XText { bytes: [0u8; 256] }
+    let limit: u64 = if text.len() < 255u64 { text.len() } else { 255u64 }
+    let i: u64 = 0u64
+    while i < limit {
+        out.bytes[i] = text.byte(i)
+        i = i + 1u64
+    }
+    out
 }
 
 /// `KeyPressMask | ButtonPressMask | ButtonReleaseMask | PointerMotionMask | ExposureMask |
@@ -97,7 +134,7 @@ priv const X_WHOLE_DRAWABLE: u32 = 16384u32;
 /// ask the linker for no X11 symbol at all and do not need the library installed.
 @target(os: "linux")
 priv shareable extern service Xlib {
-    fn open_display(name: str) -> Option<XDisplay> = "XOpenDisplay";
+    fn open_display(name: XText) -> Option<XDisplay> = "XOpenDisplay";
     fn default_root_window(display: XDisplay) -> u64 = "XDefaultRootWindow";
     fn create_simple_window(
         display: XDisplay,
@@ -110,9 +147,9 @@ priv shareable extern service Xlib {
         border: u64,
         background: u64,
     ) -> u64 = "XCreateSimpleWindow";
-    fn store_name(display: XDisplay, window: u64, name: str) -> i32 = "XStoreName";
+    fn store_name(display: XDisplay, window: u64, name: XText) -> i32 = "XStoreName";
     fn select_input(display: XDisplay, window: u64, mask: i64) -> i32 = "XSelectInput";
-    fn intern_atom(display: XDisplay, name: str, only_if_exists: i32) -> u64 = "XInternAtom";
+    fn intern_atom(display: XDisplay, name: XText, only_if_exists: i32) -> u64 = "XInternAtom";
     fn set_wm_protocols(display: XDisplay, window: u64, protocols: XAtoms, count: i32) -> i32 = "XSetWMProtocols";
     fn create_gc(display: XDisplay, drawable: u64, mask: u64, values: XGcValues) -> Option<XGc> = "XCreateGC";
     fn set_foreground(display: XDisplay, gc: XGc, pixel: u64) -> i32 = "XSetForeground";
@@ -134,7 +171,7 @@ priv shareable extern service Xlib {
 priv fn x11_display(name: str) -> Option<XDisplay> {
     if std.os.target_os() == 0u8 {
         return provide { Xlib } {
-            Xlib.open_display(name)
+            Xlib.open_display(XText.of(name))
         }
     }
     Option.None
@@ -168,7 +205,7 @@ priv fn x11_create(display: XDisplay, parent: u64, spec: WindowSpec) -> u64 {
 priv fn x11_name(display: XDisplay, window: u64, title: str) -> i32 {
     if std.os.target_os() == 0u8 {
         return provide { Xlib } {
-            Xlib.store_name(display, window, title)
+            Xlib.store_name(display, window, XText.of(title))
         }
     }
     0i32
@@ -178,7 +215,7 @@ priv fn x11_name(display: XDisplay, window: u64, title: str) -> i32 {
 priv fn x11_wm_delete(display: XDisplay) -> u64 {
     if std.os.target_os() == 0u8 {
         return provide { Xlib } {
-            Xlib.intern_atom(display, "WM_DELETE_WINDOW", 0i32)
+            Xlib.intern_atom(display, XText.of("WM_DELETE_WINDOW"), 0i32)
         }
     }
     0u64
@@ -497,7 +534,7 @@ pub fn x11_request_focus(display_name: str, target: u64) -> bool {
 priv fn x11_atom(display: XDisplay, name: str) -> u64 {
     if std.os.target_os() == 0u8 {
         return provide { Xlib } {
-            Xlib.intern_atom(display, name, 0i32)
+            Xlib.intern_atom(display, XText.of(name), 0i32)
         }
     }
     0u64

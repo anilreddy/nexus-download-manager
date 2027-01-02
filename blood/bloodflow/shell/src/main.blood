@@ -135,7 +135,7 @@ priv fn request_resize_of(display: str, handle: u64) -> bool needs { std.sys.Env
 priv fn number_of(name: str, fallback: u64) -> u64 needs { std.sys.Env } {
     let args: Vec<str> = arguments()
     let i: u64 = 0u64
-    while i < args.len {
+    while i < args.len() {
         if args[i] == name && i + 1u64 < args.len {
             match bloodflow.config.parse_u64(args[i + 1u64]) {
                 .Some(value) => return value,
@@ -148,7 +148,7 @@ priv fn number_of(name: str, fallback: u64) -> u64 needs { std.sys.Env } {
 }
 
 /// Open, paint, report, close: the smallest path that proves a window exists and can be drawn into.
-priv fn smoke(window: bloodflow.platform.Window, adapter: str, display: str, background: u32) -> u8
+priv fn smoke(mut window: bloodflow.platform.Window, adapter: str, display: str, background: u32) -> u8
     needs { std.sys.Stdio } {
     let size: bloodflow.platform.Extent = window.size()
     let handle: u64 = window.handle()
@@ -163,8 +163,8 @@ priv fn smoke(window: bloodflow.platform.Window, adapter: str, display: str, bac
 
 /// Open, paint, stay: handle events until the window is asked to close or the budget is spent, and report
 /// every event as it is handled so a driver in another process can see its own messages arrive.
-priv fn serve(window: bloodflow.platform.Window, adapter: str, display: str, background: u32) -> u8
-    needs { std.sys.Stdio } {
+priv fn serve(mut window: bloodflow.platform.Window, adapter: str, display: str, background: u32) -> u8
+    needs { std.sys.Env, std.sys.Stdio } {
     let size: bloodflow.platform.Extent = window.size()
     let handle: u64 = window.handle()
     let budget: u64 = budget_of(DEFAULT_BUDGET)
@@ -239,7 +239,7 @@ priv fn yes(v: bool) -> str {
 priv fn budget_of(fallback: u64) -> u64 needs { std.sys.Env } {
     let args: Vec<str> = arguments()
     let i: u64 = 0u64
-    while i < args.len {
+    while i < args.len() {
         if args[i] == "--budget" && i + 1u64 < args.len {
             match bloodflow.config.parse_u64(args[i + 1u64]) {
                 .Some(value) => return value,
@@ -255,7 +255,7 @@ priv fn budget_of(fallback: u64) -> u64 needs { std.sys.Env } {
 priv fn flag(name: str) -> bool needs { std.sys.Env } {
     let args: Vec<str> = arguments()
     let i: u64 = 0u64
-    while i < args.len {
+    while i < args.len() {
         if args[i] == name {
             return true
         }

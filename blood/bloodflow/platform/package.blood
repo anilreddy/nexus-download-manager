@@ -21,14 +21,15 @@
 /// and the Linux build links no framework. One package, one interface, three implementations, and no
 /// `cfg` of our own invention.
 ///
-/// What is deliberately **not** here: no capability of any kind (`caps: []` — a window is not the file
-/// system, the network, the clock or the environment, and the display name arrives as an argument), no
+/// What is deliberately **not** here: no capability except the two FFI itself requires (`.Ffi` and
+/// `.Unsafe` — a window is not the file system, the network, the clock or the environment, and the display
+/// name arrives as an argument, so a package that opens a window gains no reach over the machine), no
 /// pixel format of its own (a frame is the same `0x00RRGGBB` buffer `bloodflow.raster` already produces),
 /// no renderer, no download engine, and no state that outlives the [[Window]] value it belongs to.
 Package {
     name: "bloodflow.platform"
-    caps: []
-    test_caps: []
+    caps: [.Ffi, .Unsafe]
+    test_caps: [.Ffi, .Unsafe]
 
     // The C symbols this package is allowed to name, by the rule `blood guide ffi` sets: an exact name
     // or a trailing `*`, and nothing outside this list can be called. Xlib's whole surface is listed as
