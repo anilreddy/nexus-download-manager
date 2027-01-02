@@ -17,7 +17,7 @@ queue and the transfer path are built and tested; the window is not there yet.
 [![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-D92D3E?style=flat-square&labelColor=101014)](#platform-support)
 [![Language](https://img.shields.io/badge/language-Blood-D92D3E?style=flat-square&labelColor=101014)](blood/workspace.blood)
 [![License](https://img.shields.io/badge/license-GPL--3.0--or--later-D92D3E?style=flat-square&labelColor=101014)](#license)
-[![Blood foundation](https://github.com/anilreddy/nexus-download-manager/actions/workflows/blood-ci.yml/badge.svg?branch=blood)](https://github.com/anilreddy/nexus-download-manager/actions/workflows/blood-ci.yml)
+[![Blood foundation](https://github.com/anilreddy/BloodFlow/actions/workflows/blood-ci.yml/badge.svg?branch=blood)](https://github.com/anilreddy/BloodFlow/actions/workflows/blood-ci.yml)
 
 **Pre-release. No build has been published, and nothing is downloadable yet.** The first release is
 gated on a native window, verified transfers and real platform packages — see the
@@ -181,7 +181,7 @@ Rust is the **legacy** implementation. It built the retired NEXUS betas, it is a
 
 ### How the pieces fit
 
-Seventeen Blood packages, each with one responsibility and an explicit capability list. Contracts
+Nineteen Blood packages, each with one responsibility and an explicit capability list. Contracts
 declare nothing and are pure; only the packages that touch the outside world ask for a capability.
 
 | Layer | Packages | Responsibility |
@@ -193,6 +193,7 @@ declare nothing and are pure; only the packages that touch the outside world ask
 | Simulation | `nexus.pipeline` | The same pipeline over a fixture transport and in-memory storage, so the whole flow is testable deterministically. |
 | Application | `nexus.desktop` | The queue in front of the real engine, settings, shortcuts, notifications, and interaction state. Its loopback code is a test listener, not a server. |
 | Interface | `nexus.ui` | Tokens, themes, metrics, navigation, the row model, search and order, responsive layout, and the loading/empty/error rule. |
+| Window foundation | `nexus.window`, `nexus.windowhost` | The window lifecycle as a state machine, the frame pump with its two budgets, input intents with the focus gate, display scaling, and the bounded draw list — plus the program that executes them on every runner. No window opens anywhere: the toolkit is a fetched `[ffi]` package this workspace cannot adopt. |
 | Programs and proofs | `nexus.app`, `nexus.conformance`, `nexus.session`, `nexus.runtime`, `nexus.audit` | The bootstrap program, the deterministic end-to-end program, configuration and the event bus, and the capability proofs. |
 
 ### The download path
@@ -259,7 +260,7 @@ TLS handshake, a process killed mid-download — the documentation says so inste
 ### Repository setup
 
 ```sh
-git clone https://github.com/anilreddy/nexus-download-manager.git
+git clone https://github.com/anilreddy/BloodFlow.git
 cd nexus-download-manager/blood
 ```
 
@@ -299,7 +300,7 @@ in [browser-extensions/README.md](browser-extensions/README.md).
 
 ```
 blood/                     the active implementation
-├── workspace.blood          17 members, the pinned toolchain, no fetched packages
+├── workspace.blood          19 members, the pinned toolchain, no fetched packages
 ├── nexus/
 │   ├── core/                models, validation, configuration, capability set   (no capability)
 │   ├── engine/              the DownloadEngine service contract and its fixture
@@ -312,6 +313,8 @@ blood/                     the active implementation
 │   ├── pipeline/            the same flow over a fixture transport and memory storage
 │   ├── desktop/             queue controller, settings, shortcuts, notices, interaction
 │   ├── ui/                  tokens, themes, metrics, navigation, rows, layout, states
+│   ├── window/              window lifecycle, frame pump, input intents, display, draw list
+│   ├── windowhost/          the scripted host feed, executed by CI (no window opened)
 │   ├── session/ runtime/    configuration, the event bus, shutdown, the log sink
 │   ├── app/                 the bootstrap program root
 │   ├── conformance/         the deterministic end-to-end program
@@ -388,7 +391,7 @@ compiler, run `blood check`, `blood lint` and `blood test` from `blood/`, add a 
 behaviour change, add no Rust, and describe which platforms you actually built — a Windows-only result
 is not a cross-platform validation.
 
-- **Bugs and proposals:** [GitHub Issues](https://github.com/anilreddy/nexus-download-manager/issues).
+- **Bugs and proposals:** [GitHub Issues](https://github.com/anilreddy/BloodFlow/issues).
   Include the platform, the command you ran and what you expected; a failing test is the most useful
   report of all.
 - **Documentation:** the active documentation lives in [`blood/docs/`](blood/docs/README.md) and starts

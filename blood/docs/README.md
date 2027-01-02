@@ -208,6 +208,12 @@ error, or a database.
   minimum architecture for a native window, event loop and renderer on the three platforms, written
   against the capabilities Blood `0.0.30` was verified to have — and an explicit statement that none of
   it is implemented.
+- [`phase2-native-desktop-foundation.md`](phase2-native-desktop-foundation.md) — Phase 2.45: the
+  native desktop foundation — the window as a seven-stage state machine, the frame pump with its event
+  and in-flight budgets, input intents with the focus gate, logical-to-physical display scaling and a
+  draw list bounded by the window rather than the work; 47 tests and a program root (`nexus.windowhost`)
+  executed on all three runners with its trace asserted; the per-platform adapter contract specified
+  and **not** written, and the sentence this phase may not say: that a window was opened.
 
 - [`bloodflow-release-plan.md`](bloodflow-release-plan.md) — Phase 2.45: the first official release —
   the semver line BloodFlow starts on and why it is not NEXUS's `0.6.0`, the platform artifact matrix,

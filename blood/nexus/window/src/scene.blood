@@ -1,0 +1,170 @@
+/// The draw list a renderer would consume: rectangles, text runs and one clip, built from a layout
+/// value rather than from a picture.
+///
+/// A scene is a list because a list can be counted, bounded and compared — and a frame cannot. That is
+/// why this file exists before a renderer does: the guarantees a desktop shell owes its users are about
+/// counts. "The number of draws does not grow with the number of downloads" is checkable here; "it
+/// looks right" is not, and is not claimed.
+///
+/// What a scene deliberately does not carry: colours (it names a `nexus.ui.Role`, and the theme
+/// resolves it), glyphs (a text run is a rectangle and a role; the renderer owns the type), and time
+/// (an animation is a token the renderer applies, not something baked into a list).
+namespace nexus.window;
+
+/// A rectangle in logical pixels, from the window's top-left corner.
+@derive(std.Eq, Copy, Show)
+pub struct Rect {
+    pub x: u64,
+    pub y: u64,
+    pub width: u64,
+    pub height: u64,
+}
+
+/// One draw command.
+@derive(std.Eq, Copy, Show)
+pub enum Draw {
+    /// Fill a rectangle with a themed role.
+    Fill { rect: Rect, role: nexus.ui.Role },
+    /// Draw a run of text inside a rectangle, in a themed role.
+    Text { rect: Rect, role: nexus.ui.Role },
+    /// Clip everything after this command to the rectangle.
+    Clip { rect: Rect },
+}
+
+/// One frame's draw list, at one window size.
+pub struct Scene {
+    /// The logical size the list was laid out for, after the minimum-size clamp.
+    pub size: Size,
+    /// The commands, in drawing order.
+    pub draws: Vec<Draw>,
+}
+
+/// The number of fills in `s`.
+pub fn Scene.fills(s: Scene) -> u64 {
+    let n: u64 = 0u64
+    let i: u64 = 0u64
+    while i < s.draws.len() {
+        match s.draws[i] {
+            .Fill { .. } => {
+                n = n + 1u64
+            }
+            _ => {}
+        }
+        i = i + 1u64
+    }
+    n
+}
+
+/// The number of text runs in `s`.
+pub fn Scene.texts(s: Scene) -> u64 {
+    let n: u64 = 0u64
+    let i: u64 = 0u64
+    while i < s.draws.len() {
+        match s.draws[i] {
+            .Text { .. } => {
+                n = n + 1u64
+            }
+            _ => {}
+        }
+        i = i + 1u64
+    }
+    n
+}
+
+/// The number of clips in `s`.
+pub fn Scene.clips(s: Scene) -> u64 {
+    let n: u64 = 0u64
+    let i: u64 = 0u64
+    while i < s.draws.len() {
+        match s.draws[i] {
+            .Clip { .. } => {
+                n = n + 1u64
+            }
+            _ => {}
+        }
+        i = i + 1u64
+    }
+    n
+}
+
+/// The draw list for `display` showing `screen`, with `rows` downloads available.
+///
+/// The command count is bounded by what fits on screen, not by how many downloads exist: the list is
+/// clipped and only its visible rows are drawn. That is what makes a thousand queued transfers cost
+/// the same as ten, and `scene_tests.blood` asserts it rather than this comment.
+pub fn skeleton(display: Display, screen: nexus.ui.Screen, rows: u64) -> Scene {
+    let l: nexus.ui.Layout = Display.layout(display)
+    let draws: Vec<Draw> = Vec.new()
+    draws.push(Draw.Fill {
+        rect: Rect { x: 0u64, y: 0u64, width: l.width, height: l.height },
+        role: nexus.ui.Role.Canvas,
+    })
+    let pane: u64 = l.sidebar_width
+    if pane > 0u64 {
+        draws.push(Draw.Fill {
+            rect: Rect { x: 0u64, y: 0u64, width: pane, height: l.height },
+            role: nexus.ui.Role.Surface,
+        })
+        draws.push(Draw.Fill {
+            rect: Rect { x: pane, y: 0u64, width: 1u64, height: l.height },
+            role: nexus.ui.Role.Border,
+        })
+    }
+    let inner: u64 = nexus.ui.Layout.content_width(l)
+    let pad: u64 = l.content_padding
+    let left: u64 = pane + pad
+    let width: u64 = if inner > pad * 2u64 { inner - pad * 2u64 } else { 1u64 }
+    let top: u64 = if l.height > l.list_height { l.height - l.list_height } else { 0u64 }
+    if nexus.ui.Screen.shows_list(screen) {
+        draws.push(Draw.Clip {
+            rect: Rect { x: pane, y: top, width: inner, height: l.list_height },
+        })
+        let cap: u64 = if rows < l.visible_rows { rows } else { l.visible_rows }
+        let i: u64 = 0u64
+        while i < cap {
+            let y: u64 = top + i * l.row_height
+            draws.push(Draw.Text {
+                rect: Rect {
+                    x: left,
+                    y: y + pad / 2u64,
+                    width: width / 2u64,
+                    height: l.row_height / 2u64,
+                },
+                role: nexus.ui.Role.TextPrimary,
+            })
+            if l.show_source {
+                draws.push(Draw.Text {
+                    rect: Rect {
+                        x: left + width / 2u64,
+                        y: y + pad / 2u64,
+                        width: width / 2u64,
+                        height: l.row_height / 2u64,
+                    },
+                    role: nexus.ui.Role.TextSecondary,
+                })
+            }
+            draws.push(Draw.Fill {
+                rect: Rect { x: left, y: y + l.row_height - 1u64, width: width, height: 1u64 },
+                role: nexus.ui.Role.Border,
+            })
+            i = i + 1u64
+        }
+    } else {
+        // A screen with no list — loading, empty, no results, error or settings — is one surface
+        // block here. A settings form is renderer work, and this list does not claim to draw it.
+        draws.push(Draw.Fill {
+            rect: Rect { x: left, y: top + pad, width: width, height: l.row_height * 2u64 },
+            role: nexus.ui.Role.SurfaceRaised,
+        })
+        draws.push(Draw.Text {
+            rect: Rect {
+                x: left + pad,
+                y: top + pad + l.row_height / 2u64,
+                width: width / 2u64,
+                height: l.row_height / 2u64,
+            },
+            role: nexus.ui.Role.TextSecondary,
+        })
+    }
+    Scene { size: Size { width: l.width, height: l.height }, draws: draws }
+}

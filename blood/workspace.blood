@@ -1,6 +1,6 @@
 /// The Blood-native foundation workspace for BloodFlow (migration Phase 1).
 ///
-/// Seventeen members, each with one responsibility:
+/// Nineteen members, each with one responsibility:
 ///
 /// - `nexus.core`     provider-neutral models, validation and configuration; no capabilities.
 /// - `nexus.engine`   the `DownloadEngine` service contract and its deterministic fixture.
@@ -41,6 +41,12 @@
 /// - `nexus.download` one real HTTP download, executed: the URL rule, the GET request, a real
 ///                    connection, the response streamed into storage and the file finalized
 ///                    (Phase 2.36: http only, no TLS, no redirect, no resume, no range).
+/// - `nexus.window`   the native desktop foundation — the window lifecycle as a state machine, the
+///                    frame pump with its two budgets, input intents with the focus gate, display
+///                    scaling and a bounded draw list (Phase 2.45: no window opened, no FFI, no
+///                    capability, no renderer, no animation playback).
+/// - `nexus.windowhost`  the desktop host's scripted feed, run as a program on every runner: the same
+///                    window layer executed, printed and checked, with no window opened.
 ///
 /// The Phase 1 reports explain why platform and UI are not members yet, and what a future database
 /// layer must satisfy: `blood/docs/phase1-storage-compatibility.md` and
@@ -70,6 +76,8 @@ Workspace {
         "nexus/download",
         "nexus/ui",
         "nexus/desktop",
+        "nexus/window",
+        "nexus/windowhost",
     ]
     toolchain: "0.0.30"
 }
