@@ -1,0 +1,632 @@
+/// The components the BloodFlow window is made of, each one a function from a model to a paint list.
+///
+/// There are eleven, and the list is closed on purpose: a window shell, a sidebar, a navigation item, a
+/// toolbar, a primary/secondary button, an icon button, a download row, a progress indicator, a detail
+/// panel, a dialog and a menu, plus the status dot they all share. Every one draws through roles, so the
+/// same call produces the light appearance and the dark one, and every one is composed of the same four
+/// glass layers, so depth is a decision made once in `glass.blood` and not re-litigated per component.
+///
+/// Geometry comes from `nexus.ui.Layout` and from the design tokens. Nothing here hard-codes a window
+/// size, a colour or a font: a component is told what area it owns and paints inside it, which is what
+/// makes the window resizable and the 2x render identical to the 1x one in layout.
+namespace nexus.render;
+
+/// What one frame is showing: the layout, the selection, the rows, and what is in front of the window.
+pub struct View {
+    /// The resolved layout: the sidebar width, the row height, and how many rows fit.
+    pub layout: nexus.ui.Layout,
+    /// Which content state the list is in.
+    pub screen: nexus.ui.Screen,
+    /// The selected section.
+    pub section: nexus.ui.Section,
+    /// What the section badges count.
+    pub counts: nexus.ui.Counts,
+    /// The rows to draw, already filtered and ordered by `nexus.ui.Query`.
+    pub rows: Vec<nexus.ui.Row>,
+    /// Which row is selected, if any.
+    pub selected: Option<u64>,
+    /// Whether the details panel is open.
+    pub details: bool,
+    /// Whether a dialog is in front of the window.
+    pub dialog: bool,
+    /// Whether a menu is open.
+    pub menu: bool,
+    /// What the backend can spend on depth.
+    pub effects: Effects,
+}
+
+/// A control's interaction state, as the four states a paint list can show.
+@derive(std.Eq, Copy, Show)
+pub struct Control {
+    pub hovered: bool,
+    pub pressed: bool,
+    pub disabled: bool,
+    pub focused: bool,
+}
+
+/// A control nothing is happening to.
+pub fn Control.rest() -> Control {
+    Control { hovered: false, pressed: false, disabled: false, focused: false }
+}
+
+/// A control the pointer is over.
+pub fn Control.hover() -> Control {
+    Control { hovered: true, pressed: false, disabled: false, focused: false }
+}
+
+/// A control the pointer is pressing.
+pub fn Control.press() -> Control {
+    Control { hovered: true, pressed: true, disabled: false, focused: false }
+}
+
+/// A control that cannot be used.
+pub fn Control.off() -> Control {
+    Control { hovered: false, pressed: false, disabled: true, focused: false }
+}
+
+/// A control that holds the keyboard focus.
+pub fn Control.focus() -> Control {
+    Control { hovered: false, pressed: false, disabled: false, focused: true }
+}
+
+/// The window shell: the canvas, the title bar, the sidebar, the content pane, the details panel and
+/// anything in front of them, in that order.
+pub fn window(mut out: Vec<Paint>, v: View) {
+    let l: nexus.ui.Layout = v.layout
+    let e: Effects = v.effects
+    glass(mut out, Area.of(0u64, 0u64, l.width, l.height), .Canvas, e)
+    title_bar(mut out, l)
+    sidebar(mut out, l, v.section, v.counts, e)
+    // The rows are consumed here and nowhere else: one owner, one pass, no second borrow of a model
+    // that is already being drawn.
+    content(mut out, l, v.screen, v.rows, v.selected, v.details, e)
+    if v.dialog {
+        dialog(mut out, l, e)
+    }
+    if v.menu {
+        menu(mut out, menu_anchor(l), e)
+    }
+}
+
+/// The title bar: the brand mark, the product's name, and the hairline under it.
+///
+/// The window's own controls are the platform's: this draws what the application owns, which is why
+/// there are no traffic lights and no maximise glyph here.
+pub fn title_bar(mut out: Vec<Paint>, l: nexus.ui.Layout) {
+    let height: u64 = nexus.ui.TITLE_BAR_HEIGHT
+    fill(mut out, Area.of(0u64, 0u64, l.width, height), 0u64, nexus.ui.Role.Canvas)
+    fill(mut out, Area.of(0u64, height - 1u64, l.width, 1u64), 0u64, nexus.ui.Role.Border)
+    let pad: u64 = nexus.ui.SPACE_LG
+    let mark: u64 = nexus.ui.SPACE_MD
+    let logo: Area = Area.of(pad, (height - mark) / 2u64, mark, mark)
+    fill(mut out, logo, mark / 2u64, nexus.ui.Role.Accent)
+    let label_x: u64 = Area.right(logo) + nexus.ui.SPACE_SM
+    let label = Area.of(label_x, (height - nexus.ui.TextStyle.line_height(.Title)) / 2u64, 240u64,
+        nexus.ui.TextStyle.line_height(.Title))
+    text(mut out, label, .Title, nexus.ui.Role.TextPrimary)
+}
+
+/// The sidebar: the rail or the labelled panel, its items, their badges, and the settings entry below a
+/// rule. Which of the two it is has already been decided by the layout, so this function only obeys it.
+pub fn sidebar(
+    mut out: Vec<Paint>,
+    l: nexus.ui.Layout,
+    section: nexus.ui.Section,
+    counts: nexus.ui.Counts,
+    e: Effects,
+) {
+    let top: u64 = nexus.ui.TITLE_BAR_HEIGHT
+    if l.sidebar_width == 0u64 || l.height <= top {
+        return
+    }
+    let panel: Area = Area.of(0u64, top, l.sidebar_width, l.height - top)
+    glass(mut out, panel, .Surface, e)
+    let sections: Vec<nexus.ui.Section> = nexus.ui.Section.sidebar()
+    let nav: nexus.ui.Navigation = nexus.ui.Navigation.open(counts)
+    let pad: u64 = nexus.ui.SPACE_SM
+    let item_h: u64 = nexus.ui.NAV_ITEM_HEIGHT
+    let width: u64 = if l.sidebar_width > pad * 2u64 { l.sidebar_width - pad * 2u64 } else { l.sidebar_width }
+    let y: u64 = top + pad
+    let i: u64 = 0u64
+    while i < sections.len() {
+        let item_section: nexus.ui.Section = sections[i]
+        if item_section is .Settings && y + item_h < l.height {
+            let rule = Area.of(pad, y, width, 1u64)
+            fill(mut out, rule, 0u64, nexus.ui.Role.Border)
+            y = y + nexus.ui.SPACE_SM
+        }
+        if y + item_h <= l.height {
+            let item = Area.of(pad, y, width, item_h)
+            nav_item(mut out, item, l.sidebar_labels, item_section == section, false,
+                nexus.ui.Navigation.badge(nav, item_section), e)
+        }
+        y = y + item_h + 2u64
+        i = i + 1u64
+    }
+}
+
+/// One navigation item: the wash and the accent rail when selected, the surface when hovered, an icon
+/// square, a label when the sidebar is labelled, and the badge count when there is one.
+pub fn nav_item(
+    mut out: Vec<Paint>,
+    area: Area,
+    labelled: bool,
+    selected: bool,
+    hot: bool,
+    badge: Option<u64>,
+    e: Effects,
+) {
+    if Area.is_empty(area) {
+        return
+    }
+    let radius: u64 = nexus.ui.RADIUS_SM
+    if selected {
+        fill(mut out, area, radius, nexus.ui.Role.AccentTint)
+        let rail = Area.of(area.x, area.y + nexus.ui.SPACE_SM, 2u64, area.height - nexus.ui.SPACE_SM * 2u64)
+        fill(mut out, rail, 1u64, nexus.ui.Role.Accent)
+    } else if hot {
+        fill(mut out, area, radius, nexus.ui.Role.SurfaceRaised)
+    }
+    let icon: u64 = nexus.ui.ICON_MD
+    let icon_x: u64 = if labelled {
+        area.x + nexus.ui.SPACE_MD
+    } else if area.width > icon {
+        area.x + (area.width - icon) / 2u64
+    } else {
+        area.x
+    }
+    let icon_y: u64 = area.y + (area.height - icon) / 2u64
+    fill(mut out, Area.of(icon_x, icon_y, icon, icon), nexus.ui.RADIUS_SM / 2u64,
+        if selected { nexus.ui.Role.Accent } else { nexus.ui.Role.TextTertiary })
+    match badge {
+        .Some(count) => {
+            let wide: u64 = if count < 10u64 { 22u64 } else if count < 100u64 { 28u64 } else { 34u64 }
+            if area.width > wide + nexus.ui.SPACE_SM {
+                let pill = Area.of(Area.right(area) - wide - nexus.ui.SPACE_XS,
+                    area.y + (area.height - 18u64) / 2u64, wide, 18u64)
+                fill(mut out, pill, nexus.ui.RADIUS_PILL, nexus.ui.Role.SurfaceRaised)
+                text(mut out, pill, .Caption, nexus.ui.Role.TextSecondary)
+            }
+        }
+        .None => {}
+    }
+    if labelled {
+        let label_x: u64 = icon_x + icon + nexus.ui.SPACE_MD
+        if area.width > label_x - area.x + nexus.ui.SPACE_XL {
+            let width: u64 = Area.right(area) - label_x - nexus.ui.SPACE_XL
+            let line: u64 = nexus.ui.TextStyle.line_height(.Label)
+            if width > 0u64 && area.height > line {
+                let label = Area.of(label_x, area.y + (area.height - line) / 2u64, width, line)
+                let role: nexus.ui.Role = if selected { nexus.ui.Role.TextPrimary } else {
+                    nexus.ui.Role.TextSecondary
+                }
+                text(mut out, label, .Label, role)
+            }
+        }
+    }
+}
+
+/// The toolbar: the section's title on the left, the search field and the primary action on the right.
+///
+/// Both right-hand controls are dropped rather than crushed when the window is too narrow for them,
+/// which is the same rule the layout already applies to the sidebar's labels.
+pub fn toolbar(mut out: Vec<Paint>, v: View) {
+    let l: nexus.ui.Layout = v.layout
+    let top: u64 = nexus.ui.TITLE_BAR_HEIGHT
+    let height: u64 = nexus.ui.TOOLBAR_HEIGHT
+    let content_width: u64 = nexus.ui.Layout.content_width(l)
+    if content_width == 0u64 {
+        return
+    }
+    let bar = Area.of(l.sidebar_width, top, content_width, height)
+    fill(mut out, bar, 0u64, nexus.ui.Role.Canvas)
+    fill(mut out, Area.of(bar.x, top + height - 1u64, bar.width, 1u64), 0u64, nexus.ui.Role.Border)
+    let pad: u64 = l.content_padding
+    let line: u64 = nexus.ui.TextStyle.line_height(.Display)
+    if bar.height > line {
+        let title = Area.of(bar.x + pad, bar.y + (height - line) / 2u64, 320u64, line)
+        text(mut out, title, .Display, nexus.ui.Role.TextPrimary)
+    }
+    let action_w: u64 = 104u64
+    let action_h: u64 = nexus.ui.CONTROL_HEIGHT
+    let field_w: u64 = 220u64
+    let room: u64 = pad * 3u64 + action_w + nexus.ui.SPACE_MD + field_w
+    if bar.width > room {
+        let add = Area.of(Area.right(bar) - pad - action_w, bar.y + (height - action_h) / 2u64,
+            action_w, action_h)
+        button(mut out, add, true, Control.rest(), v.effects)
+        if l.search_visible {
+            let field_h: u64 = nexus.ui.FIELD_HEIGHT
+            let field = Area.of(add.x - nexus.ui.SPACE_MD - field_w, bar.y + (height - field_h) / 2u64,
+                field_w, field_h)
+            glass(mut out, field, .Raised, v.effects)
+            let line_h: u64 = nexus.ui.TextStyle.line_height(.Body)
+            if field.width > nexus.ui.SPACE_LG * 2u64 && field.height > line_h {
+                let placeholder = Area.of(field.x + nexus.ui.SPACE_MD,
+                    field.y + (field.height - line_h) / 2u64,
+                    field.width - nexus.ui.SPACE_LG * 2u64, line_h)
+                text(mut out, placeholder, .Body, nexus.ui.Role.TextTertiary)
+            }
+        }
+    }
+}
+
+/// The content pane: the list when there is one, a placeholder when there is not.
+///
+/// The list is clipped to the pane, so a row that overflows is cut by the backend rather than drawn over
+/// the window's edge, and only the rows that fit are emitted.
+pub fn content(
+    mut out: Vec<Paint>,
+    l: nexus.ui.Layout,
+    screen: nexus.ui.Screen,
+    rows: Vec<nexus.ui.Row>,
+    selected: Option<u64>,
+    details: bool,
+    e: Effects,
+) {
+    let top: u64 = nexus.ui.TITLE_BAR_HEIGHT + nexus.ui.TOOLBAR_HEIGHT
+    let width: u64 = nexus.ui.Layout.content_width(l)
+    if width == 0u64 || l.height <= top {
+        return
+    }
+    // The details panel takes its share of the pane before the list does, so the two never overlap and
+    // the list is never drawn under a panel that is in front of it.
+    let panel: Area = details_area(l)
+    let list_width: u64 = if details && width > panel.width { width - panel.width } else { width }
+    let pane = Area.of(l.sidebar_width, top, list_width, l.height - top)
+    if !nexus.ui.Screen.shows_list(screen) {
+        placeholder(mut out, pane, l, e)
+    } else {
+        clip(mut out, pane)
+        let i: u64 = 0u64
+        while i < rows.len() && i < l.visible_rows {
+            let area = Area.of(pane.x, pane.y + i * l.row_height, pane.width, l.row_height)
+            download_row(mut out, area, rows[i], is_selected(selected, rows[i].id), l, e)
+            i = i + 1u64
+        }
+        clip(mut out, Area.of(0u64, 0u64, l.width, l.height))
+    }
+    if details {
+        let found: u64 = rows.len()
+        let k: u64 = 0u64
+        while k < rows.len() {
+            if is_selected(selected, rows[k].id) && found == rows.len() {
+                found = k
+            }
+            k = k + 1u64
+        }
+        if found < rows.len() {
+            detail_panel(mut out, panel, true, rows[found], e)
+        } else {
+            detail_panel(mut out, panel, false, empty_row(), e)
+        }
+    }
+}
+
+/// A placeholder: one lifted card, centred, with a line of explanation in it.
+///
+/// The card replaces the list rather than covering one, so the two are never both drawn — the same rule
+/// the layout applies to `Screen.Placeholder`.
+pub fn placeholder(mut out: Vec<Paint>, pane: Area, l: nexus.ui.Layout, e: Effects) {
+    let pad: u64 = l.content_padding
+    let width: u64 = if pane.width > pad * 4u64 { pane.width - pad * 4u64 } else { pane.width }
+    let height: u64 = if pane.height > pad * 4u64 { pane.height - pad * 4u64 } else { pane.height }
+    if width == 0u64 || height == 0u64 {
+        return
+    }
+    let card = Area.of(pane.x + pad * 2u64, pane.y + pad * 2u64, width, height)
+    glass(mut out, card, .Raised, e)
+    let line: u64 = nexus.ui.TextStyle.line_height(.Title)
+    if card.height > line + pad * 2u64 && card.width > pad * 2u64 {
+        let label = Area.of(card.x + pad, card.y + (card.height - line) / 2u64,
+            card.width - pad * 2u64, line)
+        text(mut out, label, .Title, nexus.ui.Role.TextSecondary)
+    }
+}
+
+/// One download row: the name, the source when the layout keeps it, the progress track, and the status.
+///
+/// An unknown size draws the track with no fill. That is not a missing feature: a percentage invented
+/// for a response that never stated its length is exactly the fabrication this project refuses.
+pub fn download_row(
+    mut out: Vec<Paint>,
+    area: Area,
+    row: nexus.ui.Row,
+    selected: bool,
+    l: nexus.ui.Layout,
+    e: Effects,
+) {
+    if Area.is_empty(area) {
+        return
+    }
+    if selected {
+        fill(mut out, area, 0u64, nexus.ui.Role.AccentTint)
+    }
+    fill(mut out, Area.of(area.x, area.y + area.height - 1u64, area.width, 1u64), 0u64,
+        nexus.ui.Role.Border)
+    let pad: u64 = nexus.ui.SPACE_MD
+    let body: u64 = nexus.ui.TextStyle.line_height(.Body)
+    let caption: u64 = nexus.ui.TextStyle.line_height(.Caption)
+    let status_w: u64 = 132u64
+    let text_w: u64 = if area.width > pad * 2u64 + status_w + nexus.ui.SPACE_XL {
+        area.width - pad * 2u64 - status_w - nexus.ui.SPACE_XL
+    } else {
+        0u64
+    }
+    if text_w == 0u64 || area.height < body + pad {
+        return
+    }
+    let name = Area.of(area.x + pad, area.y + pad / 2u64, text_w, body)
+    text(mut out, name, .Body, nexus.ui.Role.TextPrimary)
+    if l.show_source && area.height > body + caption + pad {
+        let source = Area.of(area.x + pad, area.y + pad / 2u64 + body, text_w, caption)
+        text(mut out, source, .Caption, nexus.ui.Role.TextSecondary)
+    }
+    let track_w: u64 = if text_w > status_w { text_w - status_w } else { text_w }
+    let track_y: u64 = area.y + area.height - pad
+    if area.height > pad + nexus.ui.PROGRESS_HEIGHT {
+        let track = Area.of(area.x + pad, track_y, track_w, nexus.ui.PROGRESS_HEIGHT)
+        match nexus.ui.Row.permille(row) {
+            .Some(done) => progress(mut out, track, done, row.status),
+            .None => progress(mut out, track, 0u64, row.status),
+        }
+    }
+    let status = Area.of(Area.right(area) - status_w, area.y + (area.height - caption) / 2u64,
+        status_w - pad, caption)
+    status_indicator(mut out, status, row.status)
+}
+
+/// A progress indicator: a track, and a fill in the status's own colour.
+pub fn progress(mut out: Vec<Paint>, area: Area, permille: u64, status: nexus.ui.Status) {
+    if Area.is_empty(area) {
+        return
+    }
+    let radius: u64 = area.height / 2u64
+    fill(mut out, area, radius, nexus.ui.Role.SurfaceRaised)
+    let width: u64 = area.width * if permille > 1000u64 { 1000u64 } else { permille } / 1000u64
+    if width > 0u64 {
+        let done = Area.of(area.x, area.y, width, area.height)
+        fill(mut out, done, radius, nexus.ui.Status.role(status))
+    }
+}
+
+/// A status indicator: a dot in the status's colour, and a short label beside it.
+pub fn status_indicator(mut out: Vec<Paint>, area: Area, status: nexus.ui.Status) {
+    if Area.is_empty(area) {
+        return
+    }
+    let dot: u64 = nexus.ui.STATUS_DOT
+    let line: u64 = nexus.ui.TextStyle.line_height(.Caption)
+    fill(mut out, Area.of(area.x, area.y + (area.height - dot) / 2u64, dot, dot), dot / 2u64,
+        nexus.ui.Status.role(status))
+    let label_x: u64 = area.x + dot + nexus.ui.SPACE_SM
+    if Area.right(area) > label_x + nexus.ui.SPACE_SM {
+        let label = Area.of(label_x, area.y + (area.height - line) / 2u64,
+            Area.right(area) - label_x, line)
+        text(mut out, label, .Caption, nexus.ui.Role.TextSecondary)
+    }
+}
+
+/// The primary and secondary button, in one function: the accent fill, or a raised surface with an edge.
+///
+/// A disabled control is dimmed rather than hidden — 380/1000 of the fill, the design's own opacity — so
+/// the interface keeps its shape when the queue is empty and the buttons cannot be used.
+pub fn button(mut out: Vec<Paint>, area: Area, primary: bool, c: Control, e: Effects) {
+    if Area.is_empty(area) {
+        return
+    }
+    let radius: u64 = nexus.ui.RADIUS_SM
+    let ring: u64 = nexus.ui.FOCUS_RING
+    if c.focused {
+        fill(mut out, area, radius + ring, nexus.ui.Role.Focus)
+    }
+    let face: Area = if c.focused { Area.inset(area, ring) } else { area }
+    if Area.is_empty(face) {
+        return
+    }
+    let line: u64 = nexus.ui.TextStyle.line_height(.Label)
+    if primary {
+        let role: nexus.ui.Role = if c.pressed {
+            nexus.ui.Role.AccentPressed
+        } else if c.hovered {
+            nexus.ui.Role.AccentHover
+        } else {
+            nexus.ui.Role.Accent
+        }
+        let alpha: u64 = if c.disabled { 380u64 } else { OPAQUE }
+        fill_alpha(mut out, face, radius, role, alpha)
+        if face.height > line && face.width > nexus.ui.SPACE_LG * 2u64 {
+            let label = Area.of(face.x + nexus.ui.SPACE_LG, face.y + (face.height - line) / 2u64,
+                face.width - nexus.ui.SPACE_LG * 2u64, line)
+            text(mut out, label, .Label, nexus.ui.Role.AccentText)
+        }
+        return
+    }
+    glass(mut out, face, .Raised, e)
+    if face.height > line && face.width > nexus.ui.SPACE_LG * 2u64 {
+        let label = Area.of(face.x + nexus.ui.SPACE_LG, face.y + (face.height - line) / 2u64,
+            face.width - nexus.ui.SPACE_LG * 2u64, line)
+        let role: nexus.ui.Role = if c.disabled { nexus.ui.Role.TextTertiary } else {
+            nexus.ui.Role.TextPrimary
+        }
+        text(mut out, label, .Label, role)
+    }
+}
+
+/// An icon button: a raised glass square with one glyph square in the middle.
+pub fn icon_button(mut out: Vec<Paint>, area: Area, c: Control, e: Effects) {
+    if Area.is_empty(area) {
+        return
+    }
+    glass(mut out, area, .Raised, e)
+    if c.hovered {
+        fill_alpha(mut out, area, nexus.ui.RADIUS_SM, nexus.ui.Role.SurfaceRaised, 620u64)
+    }
+    let glyph: u64 = nexus.ui.CONTROL_HEIGHT / 2u64
+    if area.width > glyph && area.height > glyph {
+        let mark = Area.of(area.x + (area.width - glyph) / 2u64, area.y + (area.height - glyph) / 2u64,
+            glyph, glyph)
+        let role: nexus.ui.Role = if c.disabled { nexus.ui.Role.TextTertiary } else {
+            nexus.ui.Role.TextSecondary
+        }
+        fill(mut out, mark, glyph / 4u64, role)
+    }
+}
+
+/// The details panel: the selected download, its destination, its size, its speed and its status, with
+/// the two actions that apply to it.
+pub fn detail_panel(mut out: Vec<Paint>, area: Area, has: bool, row: nexus.ui.Row, e: Effects) {
+    if Area.is_empty(area) {
+        return
+    }
+    glass(mut out, area, .Raised, e)
+    let pad: u64 = nexus.ui.SPACE_XL
+    if area.width <= pad * 2u64 || area.height <= pad * 2u64 {
+        return
+    }
+    let inner_w: u64 = area.width - pad * 2u64
+    let title_h: u64 = nexus.ui.TextStyle.line_height(.Title)
+    let body: u64 = nexus.ui.TextStyle.line_height(.Body)
+    let caption: u64 = nexus.ui.TextStyle.line_height(.Caption)
+    // The row is a borrow: the panel reads it and stores nothing, so the list keeps owning its rows.
+    let line_y: u64 = area.y + pad
+    text(mut out, Area.of(area.x + pad, line_y, inner_w, title_h), .Title, nexus.ui.Role.TextPrimary)
+    line_y = line_y + title_h
+    if area.height > line_y - area.y + caption + pad {
+        text(mut out, Area.of(area.x + pad, line_y, inner_w, caption), .Caption,
+            nexus.ui.Role.TextSecondary)
+        line_y = line_y + caption + nexus.ui.SPACE_MD
+    }
+    let row_i: u64 = 0u64
+    while row_i < 4u64 {
+        if area.height <= line_y - area.y + body + nexus.ui.SPACE_SM {
+            return
+        }
+        let half: u64 = inner_w / 2u64
+        text(mut out, Area.of(area.x + pad, line_y, half, body), .Caption,
+            nexus.ui.Role.TextTertiary)
+        text(mut out, Area.of(area.x + pad + half, line_y, half - pad, body), .Body,
+            nexus.ui.Role.TextPrimary)
+        line_y = line_y + body + nexus.ui.SPACE_SM
+        row_i = row_i + 1u64
+    }
+    if has && area.height > line_y - area.y + nexus.ui.PROGRESS_HEIGHT + nexus.ui.SPACE_LG {
+        let track = Area.of(area.x + pad, line_y, inner_w, nexus.ui.PROGRESS_HEIGHT)
+        match nexus.ui.Row.permille(row) {
+            .Some(done) => progress(mut out, track, done, row.status),
+            .None => progress(mut out, track, 0u64, row.status),
+        }
+    }
+    let action_h: u64 = nexus.ui.CONTROL_HEIGHT
+    let action_w: u64 = (inner_w - nexus.ui.SPACE_MD) / 2u64
+    let actions_y: u64 = Area.bottom(area) - pad - action_h
+    if actions_y > area.y + pad && action_w > 0u64 {
+        button(mut out, Area.of(area.x + pad, actions_y, action_w, action_h), true,
+            Control.rest(), e)
+        button(mut out, Area.of(area.x + pad + action_w + nexus.ui.SPACE_MD, actions_y, action_w,
+            action_h), false, Control.rest(), e)
+    }
+}
+
+/// A dialog in front of the window: a scrim, a glass card, a title, two lines of body, and the pair of
+/// buttons that decides it. The scrim is the canvas role at 620/1000, not black: a dialog dims the
+/// window it belongs to rather than greying it out.
+pub fn dialog(mut out: Vec<Paint>, l: nexus.ui.Layout, e: Effects) {
+    let screen = Area.of(0u64, 0u64, l.width, l.height)
+    fill_alpha(mut out, screen, 0u64, nexus.ui.Role.Canvas, 620u64)
+    let pad: u64 = nexus.ui.SPACE_XL
+    let width: u64 = if l.width > 640u64 { 560u64 } else { l.width - nexus.ui.SPACE_3XL }
+    let height: u64 = if l.height > 420u64 { 260u64 } else { l.height / 2u64 }
+    if width == 0u64 || height == 0u64 || width > l.width || height > l.height {
+        return
+    }
+    let card = Area.of((l.width - width) / 2u64, (l.height - height) / 2u64, width, height)
+    glass(mut out, card, .Overlay, e)
+    let title_h: u64 = nexus.ui.TextStyle.line_height(.Title)
+    let body: u64 = nexus.ui.TextStyle.line_height(.Body)
+    if card.height > pad * 2u64 + title_h + body * 2u64 + nexus.ui.CONTROL_HEIGHT {
+        text(mut out, Area.of(card.x + pad, card.y + pad, width - pad * 2u64, title_h), .Title,
+            nexus.ui.Role.TextPrimary)
+        text(mut out, Area.of(card.x + pad, card.y + pad + title_h + nexus.ui.SPACE_SM,
+            width - pad * 2u64, body), .Body, nexus.ui.Role.TextSecondary)
+        text(mut out, Area.of(card.x + pad, card.y + pad + title_h + nexus.ui.SPACE_SM + body,
+            width - pad * 2u64, body), .Body, nexus.ui.Role.TextSecondary)
+        let action_w: u64 = 104u64
+        let action_h: u64 = nexus.ui.CONTROL_HEIGHT
+        let y: u64 = Area.bottom(card) - pad - action_h
+        let primary_x: u64 = Area.right(card) - pad - action_w
+        button(mut out, Area.of(primary_x, y, action_w, action_h), true, Control.hover(), e)
+        button(mut out, Area.of(primary_x - nexus.ui.SPACE_MD - action_w, y, action_w, action_h),
+            false, Control.rest(), e)
+    }
+}
+
+/// A menu anchored under a rectangle: a glass card, three items, and the separator that closes the group.
+pub fn menu(mut out: Vec<Paint>, anchor: Area, e: Effects) {
+    let pad: u64 = nexus.ui.SPACE_SM
+    let item_h: u64 = nexus.ui.CONTROL_HEIGHT
+    let width: u64 = 224u64
+    let height: u64 = pad * 2u64 + item_h * 4u64 + nexus.ui.SPACE_SM
+    if anchor.width == 0u64 {
+        return
+    }
+    let card = Area.of(anchor.x, anchor.y, width, height)
+    glass(mut out, card, .Overlay, e)
+    let line: u64 = nexus.ui.TextStyle.line_height(.Label)
+    let i: u64 = 0u64
+    while i < 4u64 {
+        let y: u64 = card.y + pad + i * item_h
+        if i == 3u64 {
+            fill(mut out, Area.of(card.x + pad, y + item_h / 2u64, width - pad * 2u64, 1u64), 0u64,
+                nexus.ui.Role.Border)
+        } else if width > pad * 2u64 && item_h > line {
+            let item = Area.of(card.x + pad, y + (item_h - line) / 2u64, width - pad * 2u64, line)
+            let role: nexus.ui.Role = if i == 0u64 { nexus.ui.Role.TextPrimary } else {
+                nexus.ui.Role.TextSecondary
+            }
+            text(mut out, item, .Label, role)
+        }
+        i = i + 1u64
+    }
+}
+
+/// The area the details panel occupies: the right-hand fifth of the content pane, full height.
+pub fn details_area(l: nexus.ui.Layout) -> Area {
+    let top: u64 = nexus.ui.TITLE_BAR_HEIGHT
+    let width: u64 = nexus.ui.Layout.content_width(l)
+    let panel: u64 = if width > 460u64 { 320u64 } else { width / 3u64 }
+    let height: u64 = if l.height > top { l.height - top } else { 0u64 }
+    let x: u64 = l.width - panel
+    Area.of(x, top, panel, height)
+}
+
+/// Where the menu opens: under the primary action in the toolbar.
+pub fn menu_anchor(l: nexus.ui.Layout) -> Area {
+    let top: u64 = nexus.ui.TITLE_BAR_HEIGHT + nexus.ui.TOOLBAR_HEIGHT
+    let width: u64 = nexus.ui.Layout.content_width(l)
+    let x: u64 = if width > 140u64 { l.sidebar_width + width - 140u64 } else { l.sidebar_width }
+    Area.of(x, top + nexus.ui.SPACE_SM, 224u64, 0u64)
+}
+
+/// A row of zeroes, for a details panel with nothing selected. It draws the panel's frame, never a
+/// fabricated download.
+fn empty_row() -> nexus.ui.Row {
+    nexus.ui.Row {
+        id: 0u64,
+        name: "",
+        source: "",
+        size: .None,
+        status: nexus.ui.Status.Queued,
+        written: 0u64,
+        speed: .None,
+        order: 0u64,
+    }
+}
+
+/// Whether the row with this id is the selected one.
+fn is_selected(selected: Option<u64>, id: u64) -> bool {
+    match selected {
+        .Some(chosen) => chosen == id,
+        .None => false,
+    }
+}

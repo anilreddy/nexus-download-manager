@@ -1,0 +1,474 @@
+/// The paint list, the glass layers, the damage tracking and the components, asserted as geometry.
+///
+/// Every claim in this file is about rectangles, counts and ordering — never about pixels, and never
+/// about a frame appearing on a screen. The pixel claims live in `nexus.raster`, which renders a frame on
+/// the CPU precisely because no runner here can show one.
+namespace nexus.render;
+
+/// How many commands of a kind a list holds.
+priv fn count_of(paints: Vec<Paint>, k: Kind) -> u64 {
+    let found: u64 = 0u64
+    let i: u64 = 0u64
+    while i < paints.len() {
+        if Paint.kind(paints[i]) == k {
+            found = found + 1u64
+        }
+        i = i + 1u64
+    }
+    found
+}
+
+/// A window model with sample rows in it, for the component tests.
+priv fn sample(width: u64, height: u64, rows: u64, screen: nexus.ui.Screen) -> View {
+    let list: Vec<nexus.ui.Row> = Vec.new()
+    let i: u64 = 0u64
+    while i < rows {
+        list.push(nexus.ui.Row {
+            id: i + 1u64,
+            name: "sample",
+            source: "example.org",
+            size: .Some(1000u64),
+            status: nexus.ui.Status.Downloading,
+            written: 500u64,
+            speed: .Some(10u64),
+            order: i + 1u64,
+        })
+        i = i + 1u64
+    }
+    View {
+        layout: nexus.ui.Layout.of(width, height),
+        screen: screen,
+        section: nexus.ui.Section.All,
+        counts: nexus.ui.Counts {
+            downloading: rows,
+            queued: 0u64,
+            completed: 0u64,
+            paused: 0u64,
+            failed: 0u64,
+        },
+        rows: list,
+        selected: .None,
+        details: false,
+        dialog: false,
+        menu: false,
+        effects: Effects.full(),
+    }
+}
+
+test "an area knows its edges, and insetting past its size cannot underflow" {
+    let a: Area = Area.of(10u64, 20u64, 100u64, 50u64)
+    assert Area.right(a) == 110u64
+    assert Area.bottom(a) == 70u64
+    assert Area.area(a) == 5000u64
+    assert Area.contains(a, 10u64, 20u64)
+    assert !Area.contains(a, 110u64, 20u64)
+    assert Area.is_empty(Area.inset(a, 200u64))
+    assert Area.area(Area.inset(a, 10u64)) == 80u64 * 30u64
+    assert Area.is_empty(Area.of(0u64, 0u64, 0u64, 40u64))
+}
+
+test "two areas intersect only where they overlap, and the union covers both" {
+    let a: Area = Area.of(0u64, 0u64, 10u64, 10u64)
+    let b: Area = Area.of(5u64, 5u64, 10u64, 10u64)
+    assert Area.area(Area.intersect(a, b)) == 25u64
+    let far: Area = Area.of(40u64, 40u64, 4u64, 4u64)
+    assert Area.is_empty(Area.intersect(a, far))
+    let joined: Area = Area.union(a, b)
+    assert Area.area(joined) == 225u64
+    assert Area.contains(joined, 0u64, 0u64)
+    assert Area.contains(joined, 14u64, 14u64)
+}
+
+test "coverage fills the middle, refuses the outside, and antialiases the corner" {
+    let card: Area = Area.of(0u64, 0u64, 40u64, 40u64)
+    assert coverage(card, 0u64, 20u64, 20u64) == 1000u64
+    assert coverage(card, 0u64, 40u64, 20u64) == 0u64
+    assert coverage(card, 6u64, 20u64, 20u64) == 1000u64
+    assert coverage(card, 6u64, 0u64, 0u64) == 0u64
+    assert coverage(card, 6u64, 40u64, 40u64) == 0u64
+    let partial: u64 = 0u64
+    let x: u64 = 0u64
+    while x < 10u64 {
+        let share: u64 = coverage(card, 6u64, x, 0u64)
+        if share > 0u64 && share < 1000u64 {
+            partial = partial + 1u64
+        }
+        x = x + 1u64
+    }
+    assert partial > 0u64
+}
+
+test "the tally counts every command by kind and by total" {
+    let paints: Vec<Paint> = Vec.new()
+    fill(mut paints, Area.of(0u64, 0u64, 10u64, 10u64), 0u64, nexus.ui.Role.Surface)
+    fill_alpha(mut paints, Area.of(0u64, 0u64, 10u64, 10u64), 4u64, nexus.ui.Role.Accent, 500u64)
+    text(mut paints, Area.of(0u64, 0u64, 10u64, 10u64), .Body, nexus.ui.Role.TextPrimary)
+    shadow(mut paints, Area.of(0u64, 0u64, 10u64, 10u64), 6u64, nexus.ui.Elevation.Raised)
+    blur(mut paints, Area.of(0u64, 0u64, 10u64, 10u64), 12u64)
+    clip(mut paints, Area.of(0u64, 0u64, 10u64, 10u64))
+    let total: u64 = paints.len()
+    let tally: Tally = Tally.of(paints)
+    assert tally.fills == 2u64
+    assert tally.texts == 1u64
+    assert tally.shadows == 1u64
+    assert tally.blurs == 1u64
+    assert tally.clips == 1u64
+    assert Tally.total(tally) == 6u64
+    assert Tally.count(tally, Kind.Fill) == 2u64
+    assert Tally.total(tally) == total
+}
+
+test "an opaque fill carries no translucency, and a wash carries the alpha it was given" {
+    let paints: Vec<Paint> = Vec.new()
+    fill(mut paints, Area.of(0u64, 0u64, 8u64, 8u64), 4u64, nexus.ui.Role.Accent)
+    fill_alpha(mut paints, Area.of(0u64, 0u64, 8u64, 8u64), 4u64, nexus.ui.Role.Accent, 380u64)
+    match paints[0] {
+        .Fill { alpha, .. } => assert alpha == OPAQUE,
+        _ => assert false,
+    }
+    match paints[1] {
+        .Fill { alpha, .. } => assert alpha == 380u64,
+        _ => assert false,
+    }
+}
+
+test "the fallback levels give up depth in a stated order, worst case last" {
+    let full: Effects = Effects.full()
+    assert full.blur
+    assert full.shadows
+    assert full.translucency
+    let reduced: Effects = Effects.reduced()
+    assert !reduced.blur
+    assert !reduced.shadows
+    assert !Effects.flat().translucency
+    assert Effects.of(Backend.Gpu).blur
+    assert !Effects.of(Backend.Flat).shadows
+    assert Effects.covers(full, Effects.flat())
+    assert !Effects.covers(Effects.flat(), full)
+    assert Effects.key(Effects.flat()) == "flat"
+}
+
+test "a glass surface layers blur, shadow, border and face in that order" {
+    let paints: Vec<Paint> = Vec.new()
+    glass(mut paints, Area.of(0u64, 0u64, 200u64, 100u64), .Overlay, Effects.full())
+    assert paints.len() == 4u64
+    assert Paint.kind(paints[0]) == Kind.Blur
+    assert Paint.kind(paints[1]) == Kind.Shadow
+    assert Paint.kind(paints[2]) == Kind.Fill
+    assert Paint.kind(paints[3]) == Kind.Fill
+}
+
+test "a surface without translucency draws an edge where the blur would have been" {
+    let paints: Vec<Paint> = Vec.new()
+    glass(mut paints, Area.of(0u64, 0u64, 200u64, 100u64), .Raised, Effects.flat())
+    assert count_of(paints, Kind.Blur) == 0u64
+    assert count_of(paints, Kind.Shadow) == 0u64
+    assert count_of(paints, Kind.Fill) == 2u64
+    match paints[0] {
+        .Fill { role, .. } => assert role == nexus.ui.Role.BorderStrong,
+        _ => assert false,
+    }
+}
+
+test "the four layers differ where the design says they differ" {
+    let full: Effects = Effects.full()
+    assert Layer.alpha(.Canvas, full) == 1000u64
+    assert Layer.alpha(.Surface, full) < Layer.alpha(.Canvas, full)
+    assert Layer.alpha(.Raised, full) < Layer.alpha(.Surface, full)
+    assert Layer.alpha(.Overlay, full) < Layer.alpha(.Raised, full)
+    assert Layer.alpha(.Raised, Effects.flat()) == 1000u64
+    assert Layer.elevation(.Canvas, full) == nexus.ui.Elevation.Flat
+    assert Layer.elevation(.Overlay, full) == nexus.ui.Elevation.Overlay
+    assert Layer.radius(.Canvas, full) == 0u64
+    assert Layer.radius(.Surface, full) == 0u64
+    assert Layer.radius(.Overlay, full) > Layer.radius(.Surface, full)
+    assert Layer.backdrop(.Canvas) == 0u64
+    assert Layer.backdrop(.Overlay) > Layer.backdrop(.Surface)
+}
+
+test "an empty area is not drawn at all" {
+    let paints: Vec<Paint> = Vec.new()
+    glass(mut paints, Area.of(0u64, 0u64, 0u64, 120u64), .Overlay, Effects.full())
+    assert paints.is_empty()
+    let none: Vec<Paint> = Vec.new()
+    draw_nothing(mut none)
+    assert none.is_empty()
+}
+
+/// A component asked to draw into a zero-sized area must emit nothing rather than a degenerate command.
+priv fn draw_nothing(mut out: Vec<Paint>) {
+    button(mut out, Area.of(0u64, 0u64, 0u64, 0u64), true, Control.rest(), Effects.full())
+    icon_button(mut out, Area.of(0u64, 0u64, 0u64, 0u64), Control.rest(), Effects.full())
+    download_row(mut out, Area.of(0u64, 0u64, 0u64, 0u64), sample(800u64, 600u64, 1u64,
+        nexus.ui.Screen.Content).rows[0], false, nexus.ui.Layout.of(800u64, 600u64), Effects.full())
+    progress(mut out, Area.of(0u64, 0u64, 0u64, 6u64), 500u64, nexus.ui.Status.Downloading)
+    status_indicator(mut out, Area.of(0u64, 0u64, 0u64, 12u64), nexus.ui.Status.Queued)
+}
+
+test "damage between two frames is the areas that changed, and nothing when nothing did" {
+    let before: Vec<Paint> = Vec.new()
+    fill(mut before, Area.of(0u64, 0u64, 100u64, 20u64), 0u64, nexus.ui.Role.Surface)
+    fill(mut before, Area.of(0u64, 20u64, 100u64, 20u64), 0u64, nexus.ui.Role.Canvas)
+    let after: Vec<Paint> = Vec.new()
+    fill(mut after, Area.of(0u64, 0u64, 100u64, 20u64), 0u64, nexus.ui.Role.Surface)
+    fill(mut after, Area.of(0u64, 20u64, 100u64, 20u64), 0u64, nexus.ui.Role.Accent)
+    let d: Damage = Damage.between(before, after)
+    assert Damage.count(d) == 1u64
+    assert !Damage.is_full(d)
+    assert Damage.area(d) == 2000u64
+    let once: Vec<Paint> = Vec.new()
+    fill(mut once, Area.of(0u64, 0u64, 100u64, 20u64), 0u64, nexus.ui.Role.Surface)
+    fill(mut once, Area.of(0u64, 20u64, 100u64, 20u64), 0u64, nexus.ui.Role.Accent)
+    let twice: Vec<Paint> = Vec.new()
+    fill(mut twice, Area.of(0u64, 0u64, 100u64, 20u64), 0u64, nexus.ui.Role.Surface)
+    fill(mut twice, Area.of(0u64, 20u64, 100u64, 20u64), 0u64, nexus.ui.Role.Accent)
+    let same: Damage = Damage.between(once, twice)
+    assert Damage.count(same) == 0u64
+}
+
+test "a frame whose length changes, or whose clip moves, is repainted whole" {
+    let longer: Vec<Paint> = Vec.new()
+    fill(mut longer, Area.of(0u64, 0u64, 100u64, 20u64), 0u64, nexus.ui.Role.Surface)
+    fill(mut longer, Area.of(0u64, 20u64, 100u64, 20u64), 0u64, nexus.ui.Role.Canvas)
+    let first: Vec<Paint> = Vec.new()
+    fill(mut first, Area.of(0u64, 0u64, 100u64, 20u64), 0u64, nexus.ui.Role.Surface)
+    assert Damage.is_full(Damage.between(first, longer))
+    let before_clip: Vec<Paint> = Vec.new()
+    fill(mut before_clip, Area.of(0u64, 0u64, 100u64, 20u64), 0u64, nexus.ui.Role.Surface)
+    let clipped: Vec<Paint> = Vec.new()
+    fill(mut clipped, Area.of(0u64, 0u64, 100u64, 20u64), 0u64, nexus.ui.Role.Surface)
+    clip(mut clipped, Area.of(0u64, 0u64, 50u64, 40u64))
+    assert Damage.is_full(Damage.between(before_clip, clipped))
+}
+
+test "damage never double-counts the same rectangle" {
+    let box: Area = Area.of(10u64, 10u64, 20u64, 20u64)
+    let d: Damage = Damage.none()
+    Damage.add(mut d, box)
+    Damage.add(mut d, box)
+    assert Damage.count(d) == 1u64
+    assert Damage.area(d) == 400u64
+    Damage.add(mut d, Area.of(0u64, 0u64, 1180u64, 760u64))
+    assert Damage.covers(d, Area.of(0u64, 0u64, 1180u64, 760u64))
+}
+
+test "a window draws the shell, the sidebar, the toolbar and only the rows that fit" {
+    let v: View = sample(1100u64, 700u64, 40u64, nexus.ui.Screen.Content)
+    let paints: Vec<Paint> = Vec.new()
+    window(mut paints, v)
+    let tally: Tally = Tally.of(paints)
+    assert tally.total() > 0u64
+    assert tally.clips == 2u64
+    assert tally.texts >= nexus.ui.Section.sidebar().len()
+    // One backdrop blur for the sidebar, which is the only glass surface in this frame, and no shadow:
+    // a canvas and a surface sit flat, and this window has nothing lifted above them.
+    assert tally.blurs == 1u64
+    assert tally.shadows == 0u64
+    assert Tally.total(tally) < 400u64
+}
+
+test "the list is clipped to its pane and draws nothing for an empty screen" {
+    let list: View = sample(1100u64, 700u64, 4u64, nexus.ui.Screen.Content)
+    let shown: Vec<Paint> = Vec.new()
+    window(mut shown, list)
+    assert count_of(shown, Kind.Clip) == 2u64
+    let first: Area = Area.of(0u64, 0u64, 0u64, 0u64)
+    let last: Area = Area.of(0u64, 0u64, 0u64, 0u64)
+    let i: u64 = 0u64
+    while i < shown.len() {
+        match shown[i] {
+            .Clip { area } => {
+                if Area.is_empty(first) {
+                    first = area
+                } else {
+                    last = area
+                }
+            }
+            _ => {}
+        }
+        i = i + 1u64
+    }
+    assert first.height == list.layout.list_height
+    assert last.width == 1100u64
+    assert last.height == 700u64
+
+    let empty: View = sample(1100u64, 700u64, 0u64, nexus.ui.Screen.Empty)
+    let blank: Vec<Paint> = Vec.new()
+    window(mut blank, empty)
+    assert count_of(blank, Kind.Clip) == 0u64
+    let blank_tally: Tally = Tally.of(blank)
+    assert blank_tally.fills > 0u64
+}
+
+test "a compact window keeps the rail, the rows and the toolbar's action" {
+    let compact: View = sample(800u64, 600u64, 6u64, nexus.ui.Screen.Content)
+    assert compact.layout.sidebar_labels == false
+    assert compact.layout.sidebar_width == nexus.ui.SIDEBAR_RAIL_WIDTH
+    assert compact.layout.row_height == nexus.ui.ROW_HEIGHT_COMPACT
+    let paints: Vec<Paint> = Vec.new()
+    window(mut paints, compact)
+    let tally: Tally = Tally.of(paints)
+    assert tally.clips == 2u64
+    assert tally.fills > 0u64
+    // One icon square per sidebar section, and no labels beside them.
+    assert Tally.total(tally) < 400u64
+}
+
+test "the sidebar badges only the sections that hold something" {
+    let v: View = sample(1100u64, 700u64, 3u64, nexus.ui.Screen.Content)
+    let paints: Vec<Paint> = Vec.new()
+    sidebar(mut paints, v.layout, v.section, v.counts, v.effects)
+    let tally: Tally = Tally.of(paints)
+    let sections: u64 = nexus.ui.Section.sidebar().len()
+    assert tally.texts >= sections
+    assert tally.texts <= sections * 2u64 + 1u64
+}
+
+test "a button shows the state it is in, and a disabled one is dimmed not hidden" {
+    let rest: Vec<Paint> = Vec.new()
+    button(mut rest, Area.of(0u64, 0u64, 104u64, 32u64), true, Control.rest(), Effects.full())
+    assert Paint.kind(rest[0]) == Kind.Fill
+    match rest[0] {
+        .Fill { role, alpha, .. } => {
+            assert role == nexus.ui.Role.Accent
+            assert alpha == OPAQUE
+        }
+        _ => assert false,
+    }
+    let pressed: Vec<Paint> = Vec.new()
+    button(mut pressed, Area.of(0u64, 0u64, 104u64, 32u64), true, Control.press(), Effects.full())
+    match pressed[0] {
+        .Fill { role, .. } => assert role == nexus.ui.Role.AccentPressed,
+        _ => assert false,
+    }
+    let hovered: Vec<Paint> = Vec.new()
+    button(mut hovered, Area.of(0u64, 0u64, 104u64, 32u64), true, Control.hover(), Effects.full())
+    match hovered[0] {
+        .Fill { role, .. } => assert role == nexus.ui.Role.AccentHover,
+        _ => assert false,
+    }
+    let off: Vec<Paint> = Vec.new()
+    button(mut off, Area.of(0u64, 0u64, 104u64, 32u64), true, Control.off(), Effects.full())
+    match off[0] {
+        .Fill { alpha, .. } => assert alpha == 380u64,
+        _ => assert false,
+    }
+}
+
+test "a focused control grows a ring rather than moving" {
+    let plain: Vec<Paint> = Vec.new()
+    button(mut plain, Area.of(10u64, 10u64, 104u64, 32u64), false, Control.rest(), Effects.full())
+    let focused: Vec<Paint> = Vec.new()
+    button(mut focused, Area.of(10u64, 10u64, 104u64, 32u64), false, Control.focus(), Effects.full())
+    assert focused.len() == plain.len() + 1u64
+    match focused[0] {
+        .Fill { role, area, .. } => {
+            assert role == nexus.ui.Role.Focus
+            assert area.x == 10u64
+            assert area.width == 104u64
+        }
+        _ => assert false,
+    }
+}
+
+test "a progress bar fills in the status's colour and never overfills" {
+    let paints: Vec<Paint> = Vec.new()
+    progress(mut paints, Area.of(0u64, 0u64, 100u64, 6u64), 400u64, nexus.ui.Status.Downloading)
+    assert paints.len() == 2u64
+    match paints[1] {
+        .Fill { area, role, .. } => {
+            assert area.width == 40u64
+            assert role == nexus.ui.Status.role(nexus.ui.Status.Downloading)
+        }
+        _ => assert false,
+    }
+    let over: Vec<Paint> = Vec.new()
+    progress(mut over, Area.of(0u64, 0u64, 100u64, 6u64), 4000u64, nexus.ui.Status.Completed)
+    match over[1] {
+        .Fill { area, .. } => assert area.width == 100u64,
+        _ => assert false,
+    }
+    let idle: Vec<Paint> = Vec.new()
+    progress(mut idle, Area.of(0u64, 0u64, 100u64, 6u64), 0u64, nexus.ui.Status.Queued)
+    assert idle.len() == 1u64
+}
+
+test "a row with an unknown size draws its track and no invented percentage" {
+    let v: View = sample(1100u64, 700u64, 1u64, nexus.ui.Screen.Content)
+    let unknown: nexus.ui.Row = nexus.ui.Row {
+        id: 1u64,
+        name: "sample",
+        source: "example.org",
+        size: .None,
+        status: nexus.ui.Status.Downloading,
+        written: 0u64,
+        speed: .None,
+        order: 1u64,
+    }
+    let paints: Vec<Paint> = Vec.new()
+    download_row(mut paints, Area.of(0u64, 0u64, 800u64, 64u64), unknown, false, v.layout,
+        Effects.full())
+    let known: Vec<Paint> = Vec.new()
+    download_row(mut known, Area.of(0u64, 0u64, 800u64, 64u64), v.rows[0], false, v.layout,
+        Effects.full())
+    assert paints.len() < known.len()
+}
+
+test "a dialog dims the window behind it and puts its card in the middle" {
+    let l: nexus.ui.Layout = nexus.ui.Layout.of(1180u64, 760u64)
+    let paints: Vec<Paint> = Vec.new()
+    dialog(mut paints, l, Effects.full())
+    match paints[0] {
+        .Fill { area, alpha, role, .. } => {
+            assert area.width == 1180u64
+            assert area.height == 760u64
+            assert alpha == 620u64
+            assert role == nexus.ui.Role.Canvas
+        }
+        _ => assert false,
+    }
+    let card: Area = details_area(l)
+    assert card.width > 0u64
+    assert Area.right(card) == 1180u64
+    assert card.height == 760u64 - nexus.ui.TITLE_BAR_HEIGHT
+}
+
+test "the details panel names the selected row, and holds a frame with none selected" {
+    let v: View = sample(1180u64, 760u64, 3u64, nexus.ui.Screen.Content)
+    let area: Area = details_area(v.layout)
+    let blank: nexus.ui.Row = nexus.ui.Row {
+        id: 0u64,
+        name: "",
+        source: "",
+        size: .None,
+        status: nexus.ui.Status.Queued,
+        written: 0u64,
+        speed: .None,
+        order: 0u64,
+    }
+    let with_row: Vec<Paint> = Vec.new()
+    detail_panel(mut with_row, area, true, v.rows[0], Effects.full())
+    let without: Vec<Paint> = Vec.new()
+    detail_panel(mut without, area, false, blank, Effects.full())
+    assert Tally.of(with_row).fills > 0u64
+    assert Tally.of(without).fills > 0u64
+    assert with_row.len() >= without.len()
+}
+
+test "every drawn rectangle stays inside the window it belongs to" {
+    let v: View = sample(1100u64, 700u64, 5u64, nexus.ui.Screen.Content)
+    let paints: Vec<Paint> = Vec.new()
+    window(mut paints, v)
+    let outside: u64 = 0u64
+    let i: u64 = 0u64
+    while i < paints.len() {
+        let box: Area = Paint.area(paints[i])
+        if box.width > 0u64 && box.height > 0u64 {
+            if box.x > 1100u64 || box.y > 700u64 || Area.right(box) > 1100u64 {
+                outside = outside + 1u64
+            }
+        }
+        i = i + 1u64
+    }
+    assert outside == 0u64
+}

@@ -235,33 +235,6 @@ jobs:
           fi
           echo "active workspace (${{ matrix.os }}): no Cargo.toml, no Cargo.lock, no .rs, no build.rs"
 
-      - name: Probe the toolchain's own surface
-        # TEMPORARY (Phase 2.42d): the questions this phase has to answer — is there a thread, a channel,
-        # a GPU surface, any window verb — are answered by the pinned compiler or not at all. Read back
-        # from check-run annotations, then reverted.
-        if: matrix.os == 'ubuntu-latest'
-        shell: bash
-        run: |
-          set +e
-          e() { printf '::notice title=probe %s::%s\n' "$1" "$(printf '%s' "$2" | head -c 4000 | tr '\n' ' | ')"; }
-          e verbs "$(blood --help-all 2>&1)"
-          e search-thread "$(blood pkg search thread 2>&1)"
-          e search-sync "$(blood pkg search sync 2>&1)"
-          e search-gpu "$(blood pkg search gpu 2>&1)"
-          e search-window "$(blood pkg search window 2>&1)"
-          e search-sys "$(blood pkg search sys 2>&1)"
-          e stdstore "$(ls -1 "${BLOOD_STD_STORE:-/nonexistent}" 2>&1)"
-          e stddocs "$(ls -1 "${BLOOD_STD_STORE:-/nonexistent}"/docs 2>&1 | head -60)"
-          names="$(find "${BLOOD_STD_STORE:-/nonexistent}" -name 'std.names' | head -1)"
-          catalog="$(find "${BLOOD_STD_STORE:-/nonexistent}" -name 'std.catalog.index' | head -1)"
-          e names-grep "$(tr -d '\000' < "$names" 2>/dev/null | grep -aiE 'thread|sync|channel|spawn|async|task|sched' | head -40)"
-          e names-head "$(tr -d '\000' < "$names" 2>/dev/null | head -c 3000)"
-          e catalog "$(tr -d '\000' < "$catalog" 2>/dev/null | head -c 2000)"
-          e gpu-search "$(blood pkg show gpu 2>&1 | head -c 2000)"
-          ( cd "${WORKSPACE_DIR:-blood}" && blood lint 2>&1 | grep -a 'warning lint' | head -6 | cut -c1-240 ) > /tmp/warns.txt || true
-          e warnings "$(cat /tmp/warns.txt)"
-          exit 0
-
       - name: Run the Blood checks
         shell: bash
         working-directory: ${{ env.WORKSPACE_DIR }}
@@ -316,7 +289,7 @@ jobs:
           # Load the pinned workspace and the release's precompiled standard library store, then
           # run every check the phase documents.
           blood_step load load .
-          blood_step check check
+          blood_step check --all-errors check
           blood_step lint lint
           blood_step test test
           printf '::notice title=Blood test verdict (%s)::%s\n' "${{ matrix.os }}" "$(tail -n 4 test.log | tr '\n' ' ')"
@@ -377,11 +350,89 @@ jobs:
             fi
           done
 
+          # Phase 2.46: the renderer, executed. `nexus.plates` builds the design's own models, turns
+          # them into paint lists and evaluates them on the CPU into PNG files. What is checked here is
+          # that the program runs on every host, that it writes seven frames, that each one is a PNG by
+          # its signature rather than by its name, and that a second run reproduces the first byte for
+          # byte -- the whole determinism claim. It is a CPU reference render of synthetic sample rows:
+          # no window is opened, no GPU is involved, and the text in the frames is greeked.
+          mkdir -p dist/plates
+          blood_step plates_1 run nexus.plates.main
+          if ! grep -qF "plates: engine=cpu-reference effects=reduced blur=none shadow=none text=greeked rows=synthetic" plates_1.log; then
+            annotate "the plates program did not state its own limits (${{ matrix.os }})" "$(head -c 6000 plates_1.log)"
+            failures=$((failures + 1))
+          fi
+          if ! grep -qF "plates: written=7 of=7" plates_1.log; then
+            annotate "the plates program did not write seven frames (${{ matrix.os }})" "$(head -c 6000 plates_1.log)"
+            failures=$((failures + 1))
+          fi
+          rendered="$(find dist/plates -name '*.png' -type f | wc -l | tr -d ' ')"
+          if [ "$rendered" != "7" ]; then
+            annotate "expected seven rendered frames, found $rendered (${{ matrix.os }})" "$(ls -l dist/plates 2>&1 | head -c 3000)"
+            failures=$((failures + 1))
+          fi
+          for frame in dist/plates/*.png; do
+            signature="$(od -An -tx1 -N8 "$frame" | tr -d ' \n')"
+            if [ "$signature" != "89504e470d0a1a0a" ]; then
+              annotate "a rendered frame is not a PNG: $frame (${{ matrix.os }})" "signature=$signature"
+              failures=$((failures + 1))
+            fi
+          done
+          mv dist/plates dist/plates-first
+          mkdir -p dist/plates
+          blood_step plates_2 run nexus.plates.main
+          # Two runs of the same program on the same host must produce the same bytes. A difference
+          # means the renderer depends on something it should not, and the frames are not evidence.
+          # A frame is a function of its model, so two different models must not produce the same bytes:
+          # a light frame identical to a dark one would mean the palette never reached the renderer.
+          if cmp -s dist/plates/01-library-light.png dist/plates/02-library-dark.png; then
+            annotate "the dark frame is byte-identical to the light one (${{ matrix.os }})" "the renderer ignored the theme"
+            failures=$((failures + 1))
+          fi
+          # The header says how big the frame is; a render that wrote the wrong geometry would still be
+          # a valid PNG, so the dimensions are read back out of the file rather than trusted.
+          # BSD od wraps its output over several lines, GNU od does not; both are squeezed to one
+          # record of eight numbers first, so the same awk reads the same eight fields on every host.
+          frame_size() {
+            od -An -tu1 -j16 -N8 "$1" | tr -s '[:space:]' ' ' | awk '{ w = $1 * 16777216 + $2 * 65536 + $3 * 256 + $4
+                                                                     h = $5 * 16777216 + $6 * 65536 + $7 * 256 + $8
+                                                                     printf "%dx%d", w, h }'
+          }
+          for expect in "01-library-light.png:1180x760" "04-compact-rail.png:800x560"; do
+            frame="dist/plates/${expect%%:*}"
+            want="${expect##*:}"
+            got="$(frame_size "$frame")"
+            if [ "$got" != "$want" ]; then
+              annotate "a rendered frame has the wrong size: $frame (${{ matrix.os }})" "expected $want, header says $got"
+              failures=$((failures + 1))
+            fi
+          done
+          for frame in dist/plates-first/*.png; do
+            name="$(basename "$frame")"
+            if ! cmp -s "$frame" "dist/plates/$name"; then
+              annotate "a rendered frame is not deterministic: $name (${{ matrix.os }})" "$(ls -l "$frame" "dist/plates/$name" 2>&1 | head -c 3000)"
+              failures=$((failures + 1))
+            fi
+          done
+          printf '::notice title=Rendered frames (%s)::%s\n' "${{ matrix.os }}" "$(ls -l dist/plates | head -c 900 | tr '\n' ' ')"
+
           if [ "$failures" -ne 0 ]; then
             printf '::error title=Blood foundation (%s)::%s Blood check(s) failed on %s. This job is red on purpose: passing checks are not claimed to cover the failing ones.\n' "${{ matrix.os }}" "$failures" "${{ matrix.os }}"
             exit 1
           fi
-          printf '::notice::Blood (%s): load, check, lint, test, bootstrap, deterministic conformance, build and the window host run all passed.\n' "${{ matrix.os }}"
+          printf '::notice::Blood (%s): load, check, lint, test, bootstrap, deterministic conformance, build, the window host run and seven deterministic rendered frames all passed.\n' "${{ matrix.os }}"
+
+      - name: Publish the rendered frames
+        # The frames are the phase's only visual evidence, so a person reviewing the run can open them
+        # instead of trusting a log line. They are CPU renders of synthetic sample rows -- not
+        # screenshots of an application, which this workspace cannot run.
+        if: matrix.os == 'ubuntu-latest' && always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nexus-plates
+          path: ${{ env.WORKSPACE_DIR }}/dist/plates
+          if-no-files-found: warn
+          retention-days: 14
 
       - name: Report the outcome
         if: always()

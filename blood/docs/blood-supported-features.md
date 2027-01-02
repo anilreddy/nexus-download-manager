@@ -87,6 +87,25 @@ is a value the code returns rather than a silent failure.
 - No window, no renderer, no FFI, no screenshot, and no fabricated statistic. See
   `phase2-desktop-ui.md`.
 
+### Rendering (Phase 2.46)
+
+- A **paint list**: five commands (`Fill`, `Text`, `Clip`, `Shadow`, `Blur`), each naming a colour
+  *role* rather than a hex value, with a countable tally and a geometry type (`Area`) whose
+  antialiasing contract every backend shares. Pure: no clock, no file, no device.
+- A **glass stack** of four layers, each deciding its own alpha, radius, elevation and border, at three
+  effect levels (`full`, `reduced`, `flat`) that give up depth in a stated order.
+- **Eleven components** — window shell, title bar, sidebar, navigation item, toolbar, download row,
+  progress, status dot, button, details panel, dialog and menu — drawn from the layout and the tokens,
+  with no hard-coded size or colour, and every one tested for the case it gets wrong (a zero-sized
+  area draws nothing; a row of unknown length draws no percentage; a focused control grows a ring
+  rather than moving).
+- A **CPU reference backend** (`nexus.raster`) that evaluates a paint list into an RGB image as a pure
+  function, with integer source-over compositing and 4×4 corner coverage, and a **PNG encoder** written
+  against `std.bytes` — signature, `IHDR`, one stored-deflate `IDAT`, `IEND`, CRC-32 and Adler-32.
+- **Seven plates** (`nexus.plates`), the design's own screens rendered to `dist/plates/*.png` on every
+  runner, asserted to be PNGs by their signature and byte-identical across two runs, and published as
+  the `nexus-plates` artifact. They are rendered output of synthetic sample rows — not screenshots.
+
 ## Unsupported
 
 - **HTTPS.** No TLS stack is available at Blood 0.0.30. Measured in Phase 2.33, stated in every
@@ -97,6 +116,9 @@ is a value the code returns rather than a silent failure.
   exchanges into the same destination are not coordinated beyond the overwrite policy and the
   partial-file rules.
 - **Torrents, magnet links, multi-source downloads.** Out of scope for every Blood phase.
+- **A window, a GPU renderer, a font, or an animation player.** Phase 2.46 renders frames on the CPU
+  with no blur, no shadow and no glyphs; the text in a plate is a greeked bar. Nothing in the workspace
+  opens a window or presents a frame to a screen.
 - **A user interface.** No native desktop UI has been started in Blood; the Rust application is
   untouched and separate.
 - **Automatic retry.** A failure returns a failure and, where useful, a record. When to try again is

@@ -1,0 +1,35 @@
+/// `nexus.render`: the BloodFlow rendering layer — a paint list a backend consumes, the Liquid Glass
+/// surface stack, damage tracking, and the components the desktop interface is assembled from.
+///
+/// Phase 2.46. Phase 2.45 built the window layer (`nexus.window`): the lifecycle, the frame pump, input
+/// intents and a **layout** scene of three primitives whose whole purpose is to be countable. This
+/// member is the layer above it, and it is deliberately not the same list. A layout scene answers "which
+/// rectangles exist"; a paint list answers "what does the device draw", and that needs what a layout
+/// scene refuses: corner radii, translucency, shadows, backdrop blur and type styles. Keeping the two
+/// apart is what lets `nexus.window` stay free of graphics vocabulary and its counts stay stable.
+///
+/// What is here, and what each file is for:
+///
+/// - `paint.blood` — `Area`, `Paint`, `Kind` and `Tally`: one command list, in draw order, with roles
+///   rather than colours, so the same list renders in both appearances and no component knows a hex.
+/// - `effects.blood` — what a backend is allowed to spend on depth: blur, translucency, shadows, radii.
+///   The design is identical at every level; only the cost changes.
+/// - `glass.blood` — the Liquid Glass stack: canvas, surface, raised, overlay, each with an alpha, a
+///   radius, a border and a shadow, and a documented fallback when the backend has no blur.
+/// - `damage.blood` — what changed between two paint lists, as rectangles, so a backend can repaint a
+///   row instead of a window.
+/// - `component.blood` — the eleven components the desktop interface is made of, from the window shell
+///   and the sidebar down to a status dot, each emitting a paint list and nothing else.
+///
+/// What is deliberately **not** here: no window, no device, no swap chain, no glyph rasterizer, no
+/// animation playback, and no capability at all (`caps: []`). It is arithmetic over rectangles and
+/// roles, which is what makes it testable on a runner with no display — and what a GPU backend and the
+/// CPU reference backend in `nexus.raster` both consume without change.
+Package {
+    name: "nexus.render"
+    caps: []
+    test_caps: []
+    deps: [
+        Dep { name: "nexus.ui", caps: [] }
+    ]
+}
