@@ -188,12 +188,25 @@ The frames from the second run are published as the `nexus-plates` artifact.
 
 ## 9. What was verified, and what is still only planned
 
+The first green run of this phase was `53263797832` on `94803a3`, all three runners:
+
+| Runner | Verdict |
+| --- | --- |
+| `ubuntu-latest` | pass |
+| `windows-latest` | pass |
+| `macos-latest` | pass |
+
+`blood check --all-errors`, `lint`, `test` (`listed=0 picked=982 executed=982 passed=982 failed=0
+skipped=0 refused=0` across the whole workspace; the phase adds 38 assertions in two suites — 24 in
+`nexus.render`, 14 in `nexus.raster` — plus 6 in `nexus.ui` for the brand tokens), the two existing
+programs run twice byte-identically, `build`, and the new plate step.
+
 | Claim | State |
 | --- | --- |
-| The paint list, glass layers, damage tracking and components type-check and pass their tests on all three runners | **Verified** — see §10. |
-| The CPU backend produces an image whose pixels are the arithmetic it claims | **Verified by test** — canvas, coverage, compositing, clipping, greeked text. |
-| The encoder writes a structurally valid PNG | **Verified by test**, at the byte level. |
-| Seven frames render, are PNGs, and reproduce byte for byte on two runs on each host | **Verified in CI.** |
+| The paint list, glass layers, damage tracking and components type-check and pass their tests on all three runners | **Verified** — 24 tests. |
+| Seven frames render, are PNGs, and reproduce byte for byte on two runs on each host | **Verified in CI**: seven files per host, each with the PNG signature `89 50 4E 47 0D 0A 1A 0A`, byte-identical between the two runs, and published as the `nexus-plates` artifact. |
+| The frames differ when the model differs, and carry the geometry they were asked for | **Verified in CI**: the dark frame is not byte-identical to the light one, and the `IHDR` header of a 1180×760 plate and of the 800×560 one is read back out of the file and compared. |
+| The reference backend's pixel arithmetic, including corner coverage and clipping | **Verified** — 14 tests. |
 | A GPU backend exists | **No.** Nothing here calls `ui`, wgpu, Metal or D3D12, and no runner has a GPU. |
 | A window opens, or a frame is presented to a screen | **No.** Phase 2.45's finding stands unchanged. |
 | Text is rendered as glyphs | **No.** Greeked bars. |
@@ -213,4 +226,22 @@ blood run nexus.plates.main       # again: compare the two runs with cmp
 ```
 
 The workflow does exactly that on Linux, Windows and macOS, and publishes the frames. The numbers this
-document quotes about tests come from that run's own log.
+document quotes about tests come from that run's own log, and the frames it describes are the ones that
+run uploaded: about 2.6 MB each for the six full-size plates and 1.3 MB for the compact one, because a
+stored-deflate stream costs exactly the pixels it carries.
+
+## 11. Defects this phase found in its own first draft
+
+Recorded because a phase that only reports what worked is not a report:
+
+- **A namespace collision.** `at` existed twice in `nexus.raster` — the pixel reader and a test helper —
+  and Blood has no overloading, so the loader refused the whole member.
+- **A method on a type that did not exist.** `Glass.surface` hung off a `Glass` type that was never
+  declared; it is a free function now.
+- **Two moves out of a borrowed list.** The details panel built an owned `Option<Row>` from a borrowed
+  list, and a program propagated a file error past the `try` that meant to catch it. Both were refused
+  by the access checker, and both are fixed by borrowing and by `?`.
+- **Three tests that asserted the wrong design.** A `Surface` layer has no corner radius; a border
+  sample taken at the middle of a small card with a large radius lands outside the rounded corner; a
+  window holding only a canvas and a surface casts no shadow. The code was right and the expectations
+  were wrong, which is the useful direction for that mistake to run.

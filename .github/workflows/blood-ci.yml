@@ -383,6 +383,28 @@ jobs:
           blood_step plates_2 run nexus.plates.main
           # Two runs of the same program on the same host must produce the same bytes. A difference
           # means the renderer depends on something it should not, and the frames are not evidence.
+          # A frame is a function of its model, so two different models must not produce the same bytes:
+          # a light frame identical to a dark one would mean the palette never reached the renderer.
+          if cmp -s dist/plates/01-library-light.png dist/plates/02-library-dark.png; then
+            annotate "the dark frame is byte-identical to the light one (${{ matrix.os }})" "the renderer ignored the theme"
+            failures=$((failures + 1))
+          fi
+          # The header says how big the frame is; a render that wrote the wrong geometry would still be
+          # a valid PNG, so the dimensions are read back out of the file rather than trusted.
+          frame_size() {
+            od -An -tu1 -j16 -N8 "$1" | awk '{ w = $1 * 16777216 + $2 * 65536 + $3 * 256 + $4
+                                              h = $5 * 16777216 + $6 * 65536 + $7 * 256 + $8
+                                              printf "%dx%d", w, h }'
+          }
+          for expect in "01-library-light.png:1180x760" "04-compact-rail.png:800x560"; do
+            frame="dist/plates/${expect%%:*}"
+            want="${expect##*:}"
+            got="$(frame_size "$frame")"
+            if [ "$got" != "$want" ]; then
+              annotate "a rendered frame has the wrong size: $frame (${{ matrix.os }})" "expected $want, header says $got"
+              failures=$((failures + 1))
+            fi
+          done
           for frame in dist/plates-first/*.png; do
             name="$(basename "$frame")"
             if ! cmp -s "$frame" "dist/plates/$name"; then
