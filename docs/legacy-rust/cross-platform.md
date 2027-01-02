@@ -1,5 +1,11 @@
 # Cross-platform support
 
+> **ARCHIVED — describes the retired Rust implementation.**
+>
+> Active development of BloodFlow is the Blood workspace in [`blood/`](../../blood/workspace.blood).
+> This document is kept as a historical record: it is not maintained, and it describes no shipped
+> feature. See [`LEGACY-RUST.md`](../../LEGACY-RUST.md) for what was archived and where it lives.
+
 BloodFlow targets Windows 10/11, Linux and macOS. Hosted-runner results are not a
 substitute for validation on each shipped OS version or a manual graphical UI
 review.

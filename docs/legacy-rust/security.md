@@ -1,5 +1,11 @@
 # Security and safety notes
 
+> **ARCHIVED — describes the retired Rust implementation.**
+>
+> Active development of BloodFlow is the Blood workspace in [`blood/`](../../blood/workspace.blood).
+> This document is kept as a historical record: it is not maintained, and it describes no shipped
+> feature. See [`LEGACY-RUST.md`](../../LEGACY-RUST.md) for what was archived and where it lives.
+
 This is an implementation and validation reference, not a completed security
 audit. The Phase 3 implementation baseline at commit `b93877a` passed CI run
 [`52264319285`](https://github.com/anilreddy/nexus-download-manager/actions/runs/52264319285),

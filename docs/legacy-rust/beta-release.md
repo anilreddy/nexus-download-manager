@@ -1,5 +1,11 @@
 # Beta desktop release pipeline
 
+> **ARCHIVED — describes the retired Rust implementation.**
+>
+> Active development of BloodFlow is the Blood workspace in [`blood/`](../../blood/workspace.blood).
+> This document is kept as a historical record: it is not maintained, and it describes no shipped
+> feature. See [`LEGACY-RUST.md`](../../LEGACY-RUST.md) for what was archived and where it lives.
+
 The beta pipeline builds BloodFlow from the Rust workspace using the native GPUI
 application. It does not introduce Electron, Tauri, or a second runtime.
 

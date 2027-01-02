@@ -1,4 +1,10 @@
 #!/usr/bin/env bash
+# ARCHIVED — the Rust implementation's CI helpers.
+#
+# Part of the retired Rust tree (LEGACY-RUST.md). No workflow invokes this script: the only active
+# workflow is `.github/workflows/blood-ci.yml`, which runs Blood verbs and no cargo. Kept as the
+# record of what the retired pipeline checked.
+
 # Exercise the real BloodFlow window on a private X11 server. This is a graphical
 # smoke test, not a substitute for manual validation on every shipped OS.
 set -euo pipefail

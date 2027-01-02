@@ -1,5 +1,11 @@
 # Dependency reference
 
+> **ARCHIVED — describes the retired Rust implementation.**
+>
+> Active development of BloodFlow is the Blood workspace in [`blood/`](../../blood/workspace.blood).
+> This document is kept as a historical record: it is not maintained, and it describes no shipped
+> feature. See [`LEGACY-RUST.md`](../../LEGACY-RUST.md) for what was archived and where it lives.
+
 Dependencies are pinned in `Cargo.lock`; the workspace uses Rust 1.100.0 (or a
 compatible newer stable toolchain). Phase 3 CI run
 [`52264319285`](https://github.com/anilreddy/nexus-download-manager/actions/runs/52264319285)
@@ -35,7 +41,7 @@ tests. A separate zbus 6.10.0 registry package remains in the lockfile.
 `cargo-audit` scans registry sources, not this local path package. CI therefore
 checks the lockfile source explicitly, runs the backport tests and does not hide
 the patch with an advisory ignore. See [Security](security.md) and
-[`vendor/zbus/BACKPORT.md`](../vendor/zbus/BACKPORT.md).
+[`vendor/zbus/BACKPORT.md`](../../vendor/zbus/BACKPORT.md).
 
 ### Live torrent rate-limit backport
 
@@ -44,7 +50,7 @@ the patch with an advisory ignore. See [Security](security.md) and
 shared limiter per managed torrent and exposes live rate updates, including
 after pause/resume. The root patch entries keep BloodFlow's direct bencode/core
 dependencies on the same crate identities. See
-[`vendor/rqbit/BACKPORT.md`](../vendor/rqbit/BACKPORT.md); the Apache-2.0 license
+[`vendor/rqbit/BACKPORT.md`](../../vendor/rqbit/BACKPORT.md); the Apache-2.0 license
 is retained in that directory.
 
 The locked registry `zbus` and `zvariant` packages are `6.10.0` and `5.15.2`

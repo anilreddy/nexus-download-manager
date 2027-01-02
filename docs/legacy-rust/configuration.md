@@ -1,5 +1,11 @@
 # Configuration reference (Phase 3)
 
+> **ARCHIVED — describes the retired Rust implementation.**
+>
+> Active development of BloodFlow is the Blood workspace in [`blood/`](../../blood/workspace.blood).
+> This document is kept as a historical record: it is not maintained, and it describes no shipped
+> feature. See [`LEGACY-RUST.md`](../../LEGACY-RUST.md) for what was archived and where it lives.
+
 Settings are stored in two places: `config.toml` in the application
 directory is the fallback, and `UserSettings` persisted in SQLite is
 authoritative once the application has run. Invalid values are rejected

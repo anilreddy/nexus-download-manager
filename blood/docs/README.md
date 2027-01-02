@@ -209,6 +209,10 @@ error, or a database.
   against the capabilities Blood `0.0.30` was verified to have — and an explicit statement that none of
   it is implemented.
 
+- [`bloodflow-release-plan.md`](bloodflow-release-plan.md) — Phase 2.45: the first official release —
+  the semver line BloodFlow starts on and why it is not NEXUS's `0.6.0`, the platform artifact matrix,
+  the eight gates with their states (a native window and TLS are closed, the packaging pipeline does
+  not exist), and the release procedure that refuses to create a release until a job has closed a gate.
 - [`phase2-branding-bloodflow.md`](phase2-branding-bloodflow.md) — Phase 2.44: the branding migration
   — NEXUS Download Manager becomes BloodFlow Download Manager, powered by Blood: the identity module
   and its five tests, the mark and the seven-entry icon regenerated from geometry with no image

@@ -71,4 +71,26 @@ records how the beta was built — which is archived under this directory, not d
 
 Filled in after the API calls, from the API, not from this document's intentions:
 
-<!-- CONFIRMATION -->
+Deleted on 2026-12-30 with `DELETE /repos/anilreddy/nexus-download-manager/releases/{id}`, both
+returning **204 No Content**:
+
+| Call | Result |
+| --- | --- |
+| `DELETE /releases/502650448` (`v0.5.0-beta.2`) | 204 |
+| `DELETE /releases/501004336` (`v0.1.0-beta.1`) | 204 |
+
+Read back afterwards, from the API:
+
+| Check | Result |
+| --- | --- |
+| `GET /releases?per_page=100` | `[]` — zero releases, draft or published |
+| `GET /releases/tags/v0.5.0-beta.2` | 404 Not Found |
+| `GET /releases/assets/966074037` (`…-windows-x64-setup.exe`) | 404 |
+| `GET /releases/assets/959824892` (`…-windows-x64-setup.exe`) | 404 |
+| `GET /releases/assets/966073684` (`…-linux-x64.AppImage`) | 404 |
+| `GET /tags` | `v0.5.0-beta.2 → 4910e8f`, `v0.1.0-beta.1 → 55e4e0f` — both retained |
+| `GET /commits/4910e8f`, `/55e4e0f`, `/a0fb763` | all resolve to their merge commits |
+
+The release records and all 19 assets are gone; the tags, commits, branches and pull requests are
+not. Every asset download URL that pointed at a `NEXUS-*` beta now returns 404, which is the only
+sense in which "deleted" is claimed here.
