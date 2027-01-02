@@ -205,7 +205,8 @@ declare nothing and are pure; only the packages that touch the outside world ask
 
 | Layer | Packages | Responsibility |
 | --- | --- | --- |
-| Leaves | `bloodflow.core`, `bloodflow.config`, `bloodflow.ui` | Domain types and validation, the configuration tree with its `BLOODFLOW_*` overrides, and the presentation contracts. No dependency and no capability at all. |
+| Leaves | `bloodflow.core`, `bloodflow.ui` | Domain types and validation, and the presentation contracts. No dependency and no capability at all. |
+| Configuration | `bloodflow.config` | The configuration tree: types, defaults, range rules and the `BLOODFLOW_*` overrides. Depends only on `core`, for the limits it validates against; no capability. |
 | Contracts | `bloodflow.engine`, `bloodflow.http`, `bloodflow.transport`, `bloodflow.storage` | The engine, request, transport and storage service contracts, over the leaves. No capability. |
 | Transport | `bloodflow.net`, `bloodflow.wire` | One linear TCP connection with name resolution; HTTP/1.1 response parsing with its four framings and a bounded streaming body. |
 | Storage | `bloodflow.disk` | Real files: the path rule, the staging file, `fsync`, and publish-by-rename. |

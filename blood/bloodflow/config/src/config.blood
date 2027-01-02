@@ -156,11 +156,11 @@ pub fn Config.issues(cfg: Config) -> Vec<ConfigError> {
         })
     }
     if cfg.downloads.max_segments_per_download == 0u64
-        || cfg.downloads.max_segments_per_download > MAX_CONNECTIONS
+        || cfg.downloads.max_segments_per_download > bloodflow.core.MAX_CONNECTIONS
     {
         issues.push(ConfigError {
             field: "downloads.max_segments_per_download",
-            message: "segments per download must be between 1 and $MAX_CONNECTIONS",
+            message: "segments per download must be between 1 and ${bloodflow.core.MAX_CONNECTIONS}",
         })
     }
     if cfg.downloads.max_global_connections < cfg.downloads.max_segments_per_download {

@@ -70,7 +70,7 @@ not a review — is what says a package cannot open a socket or read a file.
 | Package | Responsibility | Capabilities | Depends on |
 | --- | --- | --- | --- |
 | `bloodflow.core` | domain types, validation, identifiers, capability set | none | — |
-| `bloodflow.config` | the configuration tree: types, defaults, range rules, `BLOODFLOW_*` overrides | none | — |
+| `bloodflow.config` | the configuration tree: types, defaults, range rules, `BLOODFLOW_*` overrides | none | core |
 | `bloodflow.ui` | design system and interface state: tokens, themes, metrics, rows, layout, states | none | — |
 | `bloodflow.engine` | the `DownloadEngine` service contract and its fixture | none | core |
 | `bloodflow.http` | the HTTP request/destination contract and its validation | none | core |
@@ -98,10 +98,11 @@ Three boundaries are worth stating, because they are what the grouping is for:
 - **Nothing depends on the interface except the interface's own shallow consumers.** `core` and `ui`
   depend on nothing; `desktop` and the four render/window packages sit above them; no contract knows a
   window exists.
-- **Configuration is its own leaf.** `bloodflow.config` holds the types, the defaults, the range rules
-  and the environment overrides; `bloodflow.core` holds the domain and nothing else, so a package that
-  only reads a setting no longer depends on the domain, and the domain does not carry a settings tree it
-  never uses. See [`architecture.md`](architecture.md) §1.
+- **Configuration is its own package.** `bloodflow.config` holds the types, the defaults, the range
+  rules and the environment overrides; `bloodflow.core` holds the domain and nothing else, so a package
+  that only reads a setting no longer has to reach into the domain, and the domain does not carry a
+  settings tree it never uses. The single edge back — `config` → `core` — is the connection ceiling the
+  segment rule names, not a general licence. See [`architecture.md`](architecture.md) §1.
 - **There is no torrent package.** There is no torrent engine in this workspace, and no empty
   `bloodflow.torrent` shell that would suggest one: the protocol is recognised in `core`, and the engine
   is a planned row in the migration register, not a directory.

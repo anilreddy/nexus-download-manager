@@ -15,7 +15,7 @@ or unproven, and only one of them was a file move:
 
 | Finding | Why it mattered | What changed |
 | --- | --- | --- |
-| **Configuration lived in two unrelated packages** — the types and range rules in `bloodflow.core`, the environment overrides in `bloodflow.session` | A leaf concern was at the bottom of the domain package, and its other half was inside the lifecycle package. Anything that only wanted to read a setting had to depend on the domain or on the application. | The new leaf `bloodflow.config` owns both halves: `Config`, its sections, its defaults, `ConfigError`, `Config.issues`, the `BLOODFLOW_*` overrides and the retired `NEXUS_*` aliases. It depends on nothing and declares no capability. |
+| **Configuration lived in two unrelated packages** — the types and range rules in `bloodflow.core`, the environment overrides in `bloodflow.session` | A leaf concern was at the bottom of the domain package, and its other half was inside the lifecycle package. Anything that only wanted to read a setting had to depend on the domain or on the application. | The new leaf `bloodflow.config` owns both halves: `Config`, its sections, its defaults, `ConfigError`, `Config.issues`, the `BLOODFLOW_*` overrides and the retired `NEXUS_*` aliases. It declares no capability, and its only dependency is `bloodflow.core`, for the connection ceiling its segment rule names. |
 | **`bloodflow.desktop` declared a dependency on `bloodflow.core` that no file used** | An unused edge is coupling nobody chose; it also hid which package the application layer actually reads. | Removed. `bloodflow.app` and `bloodflow.conformance` lost the same dead edge once `Config` moved. |
 | **Shutdown order was written twice** — `Session.stop` and `Session.stop_with_engine` each recorded the request, entered the drain and set the phase | Two copies of "the order is the contract" drift; the one nobody re-read is the one that is wrong. | One `Session.begin_stop`, called by both. The order (request → drain → phase → settle → publish → close) is defined once. |
 | **Nothing enforced the declaration, only the use** | `blood check` proves a package uses only what it declares. It cannot prove the declaration is right: a cycle, a leaf with a dependency, a contract that asks for `.Fs`, a member missing from the workspace, a dependency nobody uses. | `check_architecture.py`: nine rules, all data-driven, run in CI. |
@@ -26,23 +26,20 @@ count the tree has.
 
 ## 2. The dependency graph
 
-Read it bottom-up. A package may depend on anything at its own rank or below, never above, so the graph
-is acyclic by construction — and the checker still walks it, because a table of ranks is a thing people
-edit.
+Read it bottom-up. A package may depend on anything in its own rank or a lower one, never above, so the
+graph is acyclic by construction — and the checker still walks it, because a table of ranks is a thing
+people edit.
 
 ```
-rank 5  programs and proofs   app          conformance     windowhost     plates      audit
-                                 │               │               │            │
-rank 4  application services  session ─────── desktop ──────────┐            │
-                                 │               │              │            │
-rank 3  platform integration  download ──────── disk            │            │
-                                 │               │              │            │
-rank 2  composition           pipeline         raster ─────────┼────────────┘
-                                 │               │              │
-rank 1  contracts             engine  http  transport  storage │  render  window
-                                 │      │       │         │     │    │       │
-rank 0  leaves                core ── config   ui ─────────────┴────┴───────┘
+rank 5  programs and proofs   app        conformance   windowhost   plates    audit
+rank 4  application services  session    desktop
+rank 3  platform integration  download   disk          wire → net   net
+rank 2  composition           pipeline   raster
+rank 1  contracts             engine     http  transport  storage  render  window   config → core
+rank 0  leaves                core       ui
 ```
+
+The authoritative edge list is the table below; the sketch above is only the shape.
 
 The same graph, package by package, with the edges that exist and no others
 (`python3 blood/docs/tools/check_architecture.py --verbose` prints this from the manifests):
@@ -50,31 +47,37 @@ The same graph, package by package, with the edges that exist and no others
 | Rank | Package | Depends on | Capabilities |
 | --- | --- | --- | --- |
 | 0 | `bloodflow.core` | — | none |
-| 0 | `bloodflow.config` | — | none |
 | 0 | `bloodflow.ui` | — | none |
+| 1 | `bloodflow.config` | core | none |
 | 1 | `bloodflow.engine` | core | none |
 | 1 | `bloodflow.http` | core | none |
-| 1 | `bloodflow.transport` | core, http | none |
-| 1 | `bloodflow.storage` | core, http, transport | none |
 | 1 | `bloodflow.render` | ui | none |
+| 1 | `bloodflow.storage` | core, http, transport | none |
+| 1 | `bloodflow.transport` | core, http | none |
 | 1 | `bloodflow.window` | ui | none |
 | 2 | `bloodflow.pipeline` | core, http, transport, storage | none |
-| 2 | `bloodflow.raster` | ui, render | none |
-| 3 | `bloodflow.net` | — | `.Net` |
-| 3 | `bloodflow.wire` | net | `.Net` |
-| 3 | `bloodflow.disk` | core, storage, transport (+ http in tests only) | `.Fs` |
-| 3 | `bloodflow.download` | core, disk, http, net, storage, transport, wire | `.Fs`, `.Net` |
-| 4 | `bloodflow.runtime` | config, core | `.Clock`, `.Stdio` |
-| 4 | `bloodflow.session` | config, core, engine, runtime | `.Clock`, `.Env`, `.Stdio` |
-| 4 | `bloodflow.desktop` | disk, download, http, storage, ui, wire | `.Fs`, `.Net` |
-| 5 | `bloodflow.app` | config, session, runtime | `.Clock`, `.Env`, `.Stdio` |
-| 5 | `bloodflow.conformance` | config, engine, runtime, session | `.Clock`, `.Env`, `.Stdio` |
-| 5 | `bloodflow.windowhost` | ui, window | `.Stdio` |
-| 5 | `bloodflow.plates` | ui, render, raster | `.Fs`, `.Stdio` |
-| 5 | `bloodflow.audit` | — | `.Clock`, `.Env`, `.Fs`, `.Net`, `.Scheduler` |
+| 2 | `bloodflow.raster` | render, ui | none |
+| 3 | `bloodflow.disk` | core, http, storage, transport | .Fs |
+| 3 | `bloodflow.download` | core, disk, http, net, storage, transport, wire | .Fs, .Net |
+| 3 | `bloodflow.net` | — | .Net |
+| 3 | `bloodflow.wire` | net | .Net |
+| 4 | `bloodflow.desktop` | disk, download, http, storage, ui, wire | .Fs, .Net |
+| 4 | `bloodflow.runtime` | config, core | .Clock, .Stdio |
+| 4 | `bloodflow.session` | config, core, engine, runtime | .Clock, .Env, .Stdio |
+| 5 | `bloodflow.app` | config, session, runtime | .Clock, .Env, .Stdio |
+| 5 | `bloodflow.audit` | — | .Clock, .Env, .Fs, .Net, .Scheduler |
+| 5 | `bloodflow.conformance` | config, engine, runtime, session | .Clock, .Env, .Stdio |
+| 5 | `bloodflow.plates` | raster, render, ui | .Fs, .Stdio |
+| 5 | `bloodflow.windowhost` | window, ui | .Stdio |
 
-Twenty-three members, 51 declared edges, five leaves (`core`, `config`, `ui`, `net`, `audit` — a package
-with no dependency and, for `net` and `audit`, a capability instead) and four program roots. The graph is
+That table is generated: `python3 blood/docs/tools/check_architecture.py --table` prints it from
+the manifests, so it cannot drift from the packages it describes.
+
+Twenty-three members, 52 declared edges, four leaves (`core`, `ui`, `net`, `audit` — a package with no
+dependency and, for the last two, a capability instead) and four program roots. `bloodflow.config` sits
+at rank 1 with a single edge to `core`: the segment ceiling it validates against is a domain fact
+(`MAX_CONNECTIONS`), and restating the number in the configuration package would be a second source of
+truth for it. The graph is
 the same on all three platforms: no package is conditional, and nothing is behind a `target_os` switch
 because Blood 0.0.30 has no such switch. Platform differences live *inside* `disk`, `net` and the
 key map in `desktop`, behind the same interface on every host.
@@ -123,8 +126,9 @@ and reading a diff — not remembering a convention.
 5. **The declared dependencies are exactly the ones the code uses.** An unused edge is coupling nobody
    chose; an undeclared one would fail the compiler anyway, and this makes the printed graph the real
    graph. A test-only edge is allowed only through `TEST_ONLY_DEPS`, with its reason beside it.
-6. **Leaves are leaves.** `core`, `config` and `ui` declare no dependency, so the domain and the
-   presentation contract cannot reach the host, the filesystem or each other.
+6. **Leaves are leaves.** `core` and `ui` declare no dependency, so the domain and the presentation
+   contract cannot reach the host, the filesystem or each other. `config` may depend on `core` and on
+   nothing else: a setting is validated against the domain's limits, not against a platform.
 7. **A dependency points at an equal or lower rank.** Contracts cannot depend on platform integration;
    platform integration cannot depend on the application layer; nothing depends on a program.
 8. **Pure packages declare no capability.** `core`, `config`, `ui`, `engine`, `http`, `transport`,
@@ -221,8 +225,10 @@ Written down because a document that only lists what is clean is a document that
 2. **`Destination` lives in `bloodflow.http`.** It is a storage target, but `DownloadMetadata` embeds
    it, so the cheapest honest place today is the request contract. The consequence is the single
    test-only edge in the workspace (`bloodflow.disk` → `bloodflow.http`), recorded in `TEST_ONLY_DEPS`.
-   Moving `Destination` down to `bloodflow.core` would remove the edge and touch 12 files; that is a
-   change to the request contract, not a tidy-up, so it is queued rather than smuggled in.
+   The generated table above lists it, because a manifest cannot say "tests only" — the checker is where
+   that distinction lives. Moving `Destination` down to `bloodflow.core` would remove the edge and touch
+   12 files; that is a change to the request contract, not a tidy-up, so it is queued rather than
+   smuggled in.
 3. **`bloodflow.desktop` is the application layer, not the UI layer.** The queue, settings, shortcuts,
    notices and interaction states live there; `bloodflow.ui` is the presentation contract and
    `bloodflow.app` is the entry point. The name follows the phase that created it. Renaming it to

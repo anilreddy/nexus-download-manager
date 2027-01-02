@@ -27,16 +27,16 @@ import sys
 # ---------------------------------------------------------------- the rules, as data
 
 # A leaf declares no dependency at all. Adding one is an architecture change, not a detail.
-LEAVES = ("bloodflow.core", "bloodflow.config", "bloodflow.ui")
+LEAVES = ("bloodflow.core", "bloodflow.ui")
 
 # One rank per package. A dependency may only point at a rank that is lower or equal, so a cycle is
 # impossible by construction and the "who may see whom" table is readable at a glance.
 RANKS = {
     # 0 — leaves: no dependencies, no capability.
     "bloodflow.core": 0,
-    "bloodflow.config": 0,
     "bloodflow.ui": 0,
     # 1 — contracts: pure values and service interfaces over the leaves.
+    "bloodflow.config": 1,
     "bloodflow.engine": 1,
     "bloodflow.http": 1,
     "bloodflow.transport": 1,
@@ -143,6 +143,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", default="blood", help="the directory holding workspace.blood")
     parser.add_argument("--graph", action="store_true", help="print the graph as DOT and exit")
+    parser.add_argument("--table", action="store_true", help="print the Markdown table for the architecture document and exit")
     parser.add_argument("--verbose", action="store_true", help="print every package and its deps")
     args = parser.parse_args()
 
@@ -274,6 +275,16 @@ def main() -> int:
             for dep in packages[name]["deps"]:
                 print(f'  "{name}" -> "{dep}";')
         print("}")
+        return 0
+
+    if args.table:
+        print("| Rank | Package | Depends on | Capabilities |")
+        print("| --- | --- | --- | --- |")
+        for name in sorted(packages, key=lambda n: (RANKS.get(n, 99), n)):
+            meta = packages[name]
+            deps = ", ".join(d.replace("bloodflow.", "") for d in meta["deps"]) or "—"
+            caps = ", ".join(meta["caps"]) or "none"
+            print(f"| {RANKS.get(name, '?')} | `{name}` | {deps} | {caps} |")
         return 0
 
     if args.verbose:
